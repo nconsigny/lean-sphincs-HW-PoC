@@ -12,6 +12,12 @@
 #                            tests/emu/speculos_faults.sh. It is never put in dist/, and this script
 #                            fails if a build of dist/ contains the injector.
 #
+#   LSF_OUT_DIR=<dir> scripts/build.sh   the same files into <dir> in place of dist/ (dist/ keeps the
+#                            builds it has; every work before the release builds this way).
+# Every command inside the image runs through scripts/in-rootfs-overlay.sh with the writable layer
+# env/full-app/overlay (scripts/setup-overlay.sh adds the tools of the checks to it): the shared image
+# is never written.
+#
 # NOT approved for loading: scripts/load.sh loads a build only once its hashes are listed in
 # scripts/APPROVED-SHA256, which the user fills after review (legacy-p99r/SAFETY.md).
 set -euo pipefail
@@ -22,7 +28,8 @@ IMAGE_DIGEST="sha256:442b6fa0407e243333a1be723f6d817c775ac78db198b56f63b833acf09
 SDK_COMMIT="d56084c98523794c7920ca5c5b55a703381ba680"  # ledger-secure-sdk, branch API_LEVEL_26
 SDK_DIR="$ROOT/.sdk"
 APP="$ROOT/ledger-app"
-OUT="$ROOT/dist"
+OUT="${LSF_OUT_DIR:-$ROOT/dist}"
+OVL="${LSF_OVERLAY:-$ENVDIR/full-app/overlay}"
 BIN="$APP/build/nanos2/bin"
 
 "$ROOT/scripts/oci-pull.sh" "$IMAGE_REPO" "$IMAGE_DIGEST" "$ENVDIR/builder"
@@ -35,8 +42,8 @@ fi
 # One build of the app: build_one <LSF_TEST_MODE> <LSF_FAULT_HOOK>, into $BIN.
 build_one() {
     rm -rf "$APP/glyphs" && mkdir -p "$APP/glyphs"
-    "$ROOT/scripts/in-rootfs.sh" "$ENVDIR/builder" -b "$ROOT:/work" -b "$(readlink -f "$SDK_DIR"):/sdk" -w /work/ledger-app \
-        -e BOLOS_SDK=/sdk -e TARGET=nanos2 -e LSF_TEST_MODE="$1" -e LSF_FAULT_HOOK="$2" -- \
+    "$ROOT/scripts/in-rootfs-overlay.sh" "$ENVDIR/builder" "$OVL" -b "$ROOT:/work" -b "$(readlink -f "$SDK_DIR"):/sdk" -w /work/ledger-app \
+        -e BOLOS_SDK=/sdk -e TARGET=nanos2 -e PYTHONDONTWRITEBYTECODE=1 -e LSF_TEST_MODE="$1" -e LSF_FAULT_HOOK="$2" -- \
         bash -c "set -o pipefail; make APP_DIR=/work clean >/dev/null 2>&1 && make APP_DIR=/work -j 2>&1 | grep -v 'No names found'"
 }
 
@@ -53,6 +60,8 @@ fi
 [ $# -eq 0 ] || { echo "usage: $0 [fault]" >&2; exit 2; }
 
 mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+case "$OUT/" in "$ROOT"/*) OUTREL="${OUT#"$ROOT"/}" ;; *) OUTREL="$OUT" ;; esac
 rm -f "$OUT"/leansphincs-final-*.apdu "$OUT"/leansphincs-final-*.elf "$OUT"/budget-*.txt
 for mode in test device; do   # device last
     if [ "$mode" = test ]; then t=1; else t=0; fi
@@ -66,7 +75,7 @@ for mode in test device; do   # device last
     fi
     if [ -x "$ENVDIR/venv/bin/python" ]; then
         # Relative paths, so that the budget files do not depend on where the repository is.
-        (cd "$ROOT" && { "$ENVDIR/venv/bin/python" scripts/elf-budget.py "dist/$name.elf"
+        (cd "$ROOT" && { "$ENVDIR/venv/bin/python" scripts/elf-budget.py "$OUTREL/$name.elf"
           "$ENVDIR/venv/bin/python" scripts/stack-estimate.py ledger-app; }) > "$OUT/budget-$mode.txt" 2>&1 || true
     fi
 done
