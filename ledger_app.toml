@@ -1,0 +1,18 @@
+[app]
+build_directory = "./ledger-app/"
+sdk = "C"
+devices = ["nanos+"]
+
+[use_cases]                      # development and tests only; Ledger's deployment never uses them
+test          = "LSF_TEST_MODE=1"
+fault         = "LSF_TEST_MODE=1 LSF_FAULT_HOOK=1"
+lifetime3     = "LSF_TEST_MODE=1 LSF_LIFETIME=3"
+flash_seed    = "LSF_SEED_SOURCE=flash"
+no_precompute = "LSF_PRECOMPUTE=0"
+stack         = "DEBUG_OS_STACK_CONSUMPTION=1"
+
+[unit_tests]
+directory = "./unit-tests/"
+
+[pytest.standalone]
+directory = "./tests/standalone/"
