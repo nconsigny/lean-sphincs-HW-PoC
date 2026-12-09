@@ -45,6 +45,8 @@ CFLAGS += -fstack-usage
 
 ICON_NANOSP = icons/pqbench_14px.gif
 ICON_HOME_NANO = glyphs/home_pqbench_14px.gif
+# The SDK's glyph rule writes ICON_HOME_NANO but does not create its directory (a fresh clone has none).
+$(shell mkdir -p glyphs)
 ENABLE_NBGL_FOR_NANO_DEVICES = 1
 
 include $(BOLOS_SDK)/Makefile.standard_app
