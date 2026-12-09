@@ -1,12 +1,13 @@
-"""The fault countermeasures of the final-set app under Speculos, through its APDUs. Run by
+"""The fault countermeasures of the app (0.6.0, the h = 28 variant) under Speculos, through its APDUs. Run by
 tests/emu/speculos_faults.sh in phases that share one NVM image:
 
   --phase 1   the fault-injection build (scripts/build.sh fault; APDU 0B arms one fault for the next
               signature): key generation of vector key 0; A signed (the first signature under its top
               leaf); B, under the same top leaf, with a faulted middle tree: refused (B003), nothing
               to read, counter unchanged; B without the fault: its top key signs what A's did; a
-              faulted FORS key, bottom tree, counter search, and a faulted middle tree at a top
-              leaf's first signature: each refused; a power cut right after the tag write of D
+              faulted FORS key, bottom tree, counter search, a faulted middle tree at a top leaf's
+              first signature (either computation), and a disturbed top path (its first node, its
+              last surrogate): each refused; a power cut right after the tag write of D
   --phase 2   the same build, image reloaded: the counter; D signs under the tag written before the
               cut; A with a faulted middle tree is refused (the tag survived the restart); A without
               the fault gives the same bytes as before
@@ -33,8 +34,9 @@ sys.path.insert(0, str(ROOT / "tests" / "signer"))
 import ref  # noqa: E402
 
 FORS_KEY, BOTTOM_ROOT, MIDDLE_ROOT, COUNTER0, CUT_AFTER_TAG = 1, 2, 3, 4, 9
+MIDDLE_ROOT2, TOP_SIBLING, SURROGATE = 10, 11, 12       # lsf_dev.h, LSF_FP_*
 TAG_OFF, TAG_SLOT, TAGS_PER_PG, PAGE = 36352, 32, 16, 512
-L2 = 18 + 3240 + 2 * (4 + 36 * 18) + (6 + 6) * 18
+L2 = 18 + 3240 + 2 * (4 + 36 * 18) + (6 + 6) * 18     # offset of the top layer in a signature (the same at any top height)
 TOP_WOTS = slice(L2, L2 + 4 + 36 * 18)
 SW_STORE, SW_FAULT, SW_SEQUENCE = 0xB002, 0xB003, 0xB005
 
@@ -129,7 +131,10 @@ def main():
         ph = [int.from_bytes(st[4 + 4 * q:8 + 4 * q], "big") for q in range(9)]
         check(ph[7] == 35391, "  the middle tree was built once (the tag covers it): trees again %d permutations" % ph[7])
         for what, point, m in (("FORS key", FORS_KEY, C), ("bottom tree", BOTTOM_ROOT, C), ("counter search of the middle layer", COUNTER0 + 1, C),
-                               ("middle tree at a top leaf's first signature", MIDDLE_ROOT, E)):
+                               ("middle tree at a top leaf's first signature", MIDDLE_ROOT, E),
+                               ("middle tree at a top leaf's first signature, its second computation", MIDDLE_ROOT2, E),
+                               ("top path (its first node, from the kept subtree)", TOP_SIBLING, C),
+                               ("top path (its last node, a surrogate)", SURROGATE, C)):
             sf, sw = sign(dev, m, point)
             check(sf is None and sw == SW_FAULT and info(dev)["count"] == 2, "a faulted %s: refused (B003), counter 2" % what)
         sc, _ = sign(dev, C)

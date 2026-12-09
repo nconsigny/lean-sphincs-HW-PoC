@@ -1,4 +1,4 @@
-"""Stack high-water mark of the final-set app under Speculos, by the method of speculos_stack.py: after
+"""Stack high-water mark of the app (ledger-app) under Speculos, by the method of speculos_stack.py: after
 boot the untouched part of the stack area is filled with 0xA5 through /proc/<qemu>/mem, a key generation
 and signatures run through the APDUs, and the lowest overwritten byte gives the deepest stack reached.
 Emulated: Speculos runs syscalls in host code and models no interrupt frames.

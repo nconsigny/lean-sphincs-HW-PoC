@@ -1,14 +1,20 @@
 #pragma once
 
-// leanSphincs, the final parameter set (lean-sphincs 3219d4a, parameters.tex; the reference is
-// evm/gen.py's Scheme, copied as tests/signer/ref.py): hash and scheme primitives, the verifier,
-// and the resumable signer of a hardware wallet that keeps the first 2^9 leaves of the top layer.
+// leanSphincs, the h = 28 variant: lean-sphincs 3219d4a (parameters.tex; the reference is
+// evm/gen.py's Scheme, copied as tests/signer/ref.py) with ONE change, the height of the top layer,
+// 16 in place of 22 (the layers of the h = 28 page of sphincs.art, "144 multi trees"). Hash and
+// scheme primitives, the verifier, and the resumable signer of a hardware wallet that keeps the
+// first 2^9 leaves of the top layer.
 //
-//   n = 18 bytes; hypertree of 3 layers, heights 6, 6, 22 (bottom first), h = 34;
+//   n = 18 bytes; hypertree of 3 layers, heights 6, 6, 16 (bottom first), h = 28;
 //   FORS 18 trees of height 9; WOTS+C 36 chains of 16 (4-bit digits), target sum 340, 4-byte counter;
 //   Th(P, ADRS, x) = Keccak-256(P || ADRS || x)[0..18), FIPS 205's 32-byte address;
 //   secrets: SHAKE256(P || ADRS || SK.seed), 7 secrets of 18 bytes per call;
-//   signature 5,826 bytes, public key P || root, 36 bytes, message 36 bytes.
+//   signature 5,718 bytes, public key P || root, 36 bytes, message 36 bytes.
+//
+// Everything that depends on the top height is derived from LSF_HTOP: the signature's size, the top
+// authentication path, the surrogates, the fields of the digest (the index has h bits), the store's
+// header. One build is one height.
 //
 // No SDK dependency and no malloc. Every hash goes through keccak.h's permutation (the assembly
 // on the device); g_lsf_perms counts the permutations.
@@ -24,7 +30,7 @@
 #define LSF_LAYERS     3u
 #define LSF_H0         6u   // bottom layer
 #define LSF_H1         6u   // middle layer
-#define LSF_HTOP       22u  // top layer
+#define LSF_HTOP       16u  // top layer: the one parameter that differs from lean-sphincs 3219d4a (22)
 #define LSF_H          (LSF_H0 + LSF_H1 + LSF_HTOP)
 #define LSF_K          18u
 #define LSF_A          9u
@@ -34,8 +40,13 @@
 #define LSF_PER        7u   // secrets per derivation
 #define LSF_KEPT_B     9u   // the kept subtree of the top layer: leaves 0 .. 2^9 - 1
 #define LSF_KEPT       (1u << LSF_KEPT_B)
+// Signatures per key. 427,315 is an ESTIMATE, not a proved limit: the figure the page gives for the
+// Ledger profile (kept 9, reach 21) at h = 28, marked "estimate" in its data. (At h = 34 the limit
+// was 715,800, proved in Lean: lean-sphincs scripts/scheme.py LIMITS[21].) The page computed it for
+// its own set, whose target sum is 338; it is used here at LSF_T = 340 on the assumption that the
+// attack it is derived from (the cover attack) does not depend on the target sum: not checked.
 #ifndef LSF_LIFETIME
-#define LSF_LIFETIME   715800u  // scripts/scheme.py LIMITS[reach(9) = 21]: signatures per key, proved at 143 bits
+#define LSF_LIFETIME   427315u
 #endif
 
 #define LSF_FORS_BYTES   (LSF_K * (LSF_A + 1u) * LSF_N)        // 3,240
@@ -47,7 +58,18 @@
 #define LSF_OFF_LAYER2   (LSF_OFF_LAYER1 + LSF_LAYER_BYTES(LSF_H1))
 
 #define LSF_STATIC_ASSERT(cond, name) typedef char lsf_static_assert_##name[(cond) ? 1 : -1]
-LSF_STATIC_ASSERT(LSF_SIG_BYTES == 5826u, signature_is_5826_bytes);
+LSF_STATIC_ASSERT(LSF_SIG_BYTES == 5718u, signature_is_5718_bytes);
+
+// The fields of the digest (ref.py, Scheme.fields; FIPS 205's layout, the index first): the index
+// of the bottom tree (h - h0 = 22 bits) in whole bytes, big-endian, its low bits kept; the leaf of
+// that tree (h0 = 6 bits) likewise; then the 18 FORS indices of 9 bits, most significant bit first.
+#define LSF_DIGEST_TB    ((LSF_H - LSF_H0 + 7u) / 8u)   // 3 bytes of tree index
+#define LSF_DIGEST_LB    ((LSF_H0 + 7u) / 8u)           // 1 byte of leaf
+#define LSF_DIGEST_FORS  (8u * (LSF_DIGEST_TB + LSF_DIGEST_LB))  // the first bit of the FORS indices: 32
+LSF_STATIC_ASSERT(LSF_DIGEST_TB == 3u && LSF_DIGEST_LB == 1u, digest_index_is_3_and_1_bytes);
+LSF_STATIC_ASSERT(LSF_H - LSF_H0 < 32u && LSF_H0 < 32u, digest_index_masks_are_defined);
+LSF_STATIC_ASSERT(LSF_DIGEST_FORS + LSF_K * LSF_A <= 256u, digest_fields_fit_32_bytes);
+LSF_STATIC_ASSERT(LSF_HTOP > LSF_KEPT_B, the_kept_subtree_is_below_the_top_root);
 
 // Address types (evm/gen.py).
 enum {
@@ -136,7 +158,7 @@ void lsf_wots_leaf(const lsf_key_t *k, uint32_t layer, uint32_t tree, uint32_t l
 bool lsf_wots_counter(const uint8_t P[LSF_N], uint32_t layer, uint32_t tree, uint32_t leaf, const uint8_t msg[LSF_N],
                       uint32_t *counter, uint32_t limit, uint8_t x[LSF_V]);
 
-// The surrogate node of the top layer at `level` (9 .. 21): Th(P, ADRS(0, 0, SURROGATE, 0, level), SK.seed).
+// The surrogate node of the top layer at `level` (9 .. 15): Th(P, ADRS(0, 0, SURROGATE, 0, level), SK.seed).
 void lsf_surrogate(const lsf_key_t *k, uint32_t level, uint8_t out[LSF_N]);
 
 // A Merkle tree built leaf by leaf (a stack of at most height + 1 nodes), which collects the
@@ -163,7 +185,7 @@ void lsf_treehash_push(lsf_treehash_t *th, lsf_tpl_t *t_node, const uint8_t leaf
 void lsf_rand_init(const lsf_key_t *k, const uint8_t m[LSF_MSG_BYTES], uint8_t R0[LSF_N], uint8_t step[LSF_N]);
 void lsf_rand_next(uint8_t R[LSF_N], const uint8_t step[LSF_N]);
 
-// The digest of (P, root, m, R): its tree-leaf index (34 bits) and the 18 FORS leaves. A context
+// The digest of (P, root, m, R): its tree-leaf index (28 bits) and the 18 FORS leaves. A context
 // holds the fixed part of the digest's block, so that a grinding attempt is one permutation.
 typedef struct {
     lsf_tpl_t t;
@@ -175,7 +197,7 @@ void lsf_digest(lsf_digest_t *d, const uint8_t R[LSF_N], uint64_t *idx, uint16_t
 // The verifier: true if sig is a signature of m under pk (P || root).
 bool lsf_verify(const uint8_t pk[LSF_PK_BYTES], const uint8_t m[LSF_MSG_BYTES], const uint8_t sig[LSF_SIG_BYTES]);
 
-// The same, and what the verifier itself derived from the signature: its index (34 bits) and the
+// The same, and what the verifier itself derived from the signature: its index (28 bits) and the
 // value its top one-time key signs (the root of the middle tree, recomputed from the signature's
 // lower layers). The signer records and compares these, not its own working values (lsf_dev.h).
 bool lsf_verify_top(const uint8_t pk[LSF_PK_BYTES], const uint8_t m[LSF_MSG_BYTES], const uint8_t sig[LSF_SIG_BYTES],

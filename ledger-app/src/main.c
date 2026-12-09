@@ -1,7 +1,9 @@
-// leanSPHINCS final: the Ledger Nano S Plus signer of leanSphincs at its final parameter set
-// (lean-sphincs 3219d4a: 3 layers 22 + 6 + 6, n = 18, FORS 18 x 9, WOTS+C 36 x 16, T = 340;
-// signature 5,826 bytes, public key 36). The key keeps the first 2^9 leaves of the top layer
-// (src/crypto/lsf_dev.h); a counter refuses to sign past the key's lifetime of 715,800 signatures.
+// leanSPHINCS final: the Ledger Nano S Plus signer of leanSphincs at the h = 28 variant
+// (lean-sphincs 3219d4a with the top layer's height 16 in place of 22: 3 layers 16 + 6 + 6, n = 18,
+// FORS 18 x 9, WOTS+C 36 x 16, T = 340; signature 5,718 bytes, public key 36; the layers of the
+// h = 28 page of sphincs.art, "144 multi trees"). The key keeps the first 2^9 leaves of the top
+// layer (src/crypto/lsf_dev.h); a counter refuses to sign past 427,315 signatures, that page's
+// ESTIMATE of the lifetime for this profile at h = 28 (not a proved limit; src/crypto/lsf.h).
 // Fault countermeasures (lsf_dev.h, LSF_CM_*): the values the one-time keys sign are computed twice
 // or compared with a record in flash, the counter searches are run twice, and the signature is
 // verified, before anything can be read.
@@ -15,7 +17,7 @@
 // and the host may choose a step budget up to the cap. Each build loads only keys of its own mode.
 //
 // APDUs (CLA 0xE0, integers big-endian):
-//   01 INFO        -> version (3) | n, layers 22 6 6, k, a, v, chain, T (2), kept bits | key status |
+//   01 INFO        -> version (3) | n, layers 16 6 6, k, a, v, chain, T (2), kept bits | key status |
 //                     signatures made (4) | flags | key-generation pages done | countermeasures
 //                     (bit 0 top tags, 1 double middle, 2 double bottom, 3 double FORS, 4 counter
 //                     re-check; bit 7: a fault-injection build, never loaded on a device)
@@ -24,7 +26,9 @@
 //   03 GET_PUBKEY  -> P (18) | root (18)
 //   04 SIGN        P1 = 0 begin, message (36), and a first step; 1 step [test: budget (4)]
 //                  -> 1 more / 0 ready [test: | permutations of this APDU (4) | total (4)]
-//   05 GET_SIG     P1 = chunk i -> signature bytes [240 i, 240 i + 240)
+//   05 GET_SIG     P1 = chunk i -> signature bytes [240 i, 240 i + 240). The last released signature
+//                  stays readable until a SIGN begins; a SIGN refused at its begin (B001, the key
+//                  is at its lifetime) begins nothing and leaves that signature readable
 //   06 GET_STATS   test build: permutations of the last operation, total and per phase (grinding,
 //                  FORS, counters, lower trees, top key, verification, FORS again, trees again,
 //                  counters again)
@@ -33,9 +37,10 @@
 //   0B FAULT       only in the emulator's fault-injection build (LSF_FAULT_HOOK=1, scripts/build.sh
 //                  fault; not in dist/): P1 = the point where the next signature is disturbed
 //
-// One APDU never works longer than about 45 s: a step stops before the unit that would pass its
+// One APDU never works longer than about 45 s: a step ends with the first unit that reaches its
 // budget (the app's own: 60,000 permutations, about 10 s; a test build's: at most STEP_BUDGET_MAX),
-// and a unit is at most 15,500 permutations (one page of 28 leaves at key generation).
+// and a unit is at most 15,462 permutations (one page of 28 leaves at key generation; in signing
+// at most 4,097).
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -78,7 +83,7 @@ enum {
 #define SW_WRONG_P1P2      0x6A86
 #define SW_INS_UNSUPPORTED 0x6D00
 #define SW_CLA_UNSUPPORTED 0x6E00
-#define SW_LIFETIME        0xB001  // the key has made its 715,800 signatures
+#define SW_LIFETIME        0xB001  // the key has made its 427,315 signatures (LSF_LIFETIME: an estimate, lsf.h)
 #define SW_STORE           0xB002  // a stored page failed its check
 #define SW_FAULT           0xB003  // a fault check failed, nothing released
 #define SW_CEILING         0xB004  // 2^24 attempts without success

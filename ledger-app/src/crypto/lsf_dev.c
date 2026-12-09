@@ -1,4 +1,4 @@
-// The hardware-wallet signer of leanSphincs, final set (lsf_dev.h).
+// The hardware-wallet signer of leanSphincs, the h = 28 variant (lsf_dev.h).
 
 #include <string.h>
 
@@ -67,12 +67,31 @@ static void check8(const char tag[4], const uint8_t *P, uint32_t index, const ui
 }
 
 // ---- The header ----
-//   0 magic "LSF1" | 4 version 1 | 5 mode | 6 status | 7 0 | 8 seq | 12 kg_pages | 16 seed (32) | 48 P (18)
-//   | 66 SK.prf (32) | 98 root (18) | 116 surrogates (13 x 18) | 350 check (8) | 358
+//   0 magic "LSF1" | 4 version 2 | 5 mode | 6 status | 7 0 | 8 seq | 12 kg_pages | 16 seed (32) | 48 P (18)
+//   | 66 SK.prf (32) | 98 root (18) | 116 surrogates (7 x 18) | 242 check (8) | 250
+// Version 2 is this layout (top height 16: 7 surrogates). Version 1 was app 0.5.0's (top height 22:
+// 13 surrogates, the check at 350, 358 bytes): hdr_read takes a version-1 header for no header at
+// all, so a store written by 0.5.0 has no key here; nothing of it is read as a key, and a new key
+// generation writes every page it then reads. (Its check would fail too: it is over other bytes.)
+// A header write is HDR_BYTES long: after a key generation over a 0.5.0 store, bytes 250 .. 357 of
+// the two header pages still hold the end of the 0.5.0 header (surrogates, public; its check).
+// They are never read; lsf_dev_reset zeroes the two pages whole.
+//
+// The version stands for the PARAMETER SET, not only for this layout: a store is read by one set
+// only. A build with any other parameter (a layer's height, k, a, the chains, the target sum, n,
+// the kept height) must have another HDR_VERSION, even if its header has the same layout. With
+// another target sum, for instance, P, the kept subtree and the root of a seed are the same, the
+// header would load, and the lower one-time keys would sign the roots they have signed with other
+// counters: second codewords. The assertion below stops such a build.
 #define HDR_MAGIC   0x3146534Cu  // "LSF1" little-endian
-#define HDR_VERSION 1u
-#define HDR_DATA    350u
-#define HDR_BYTES   358u
+#define HDR_VERSION 2u
+#define HDR_SUR     116u
+#define HDR_DATA    (HDR_SUR + LSF_SURROGATES * LSF_N)
+#define HDR_BYTES   (HDR_DATA + 8u)
+LSF_STATIC_ASSERT(HDR_DATA == 242u && HDR_BYTES == 250u && HDR_BYTES <= LSF_PAGE, header_layout);
+LSF_STATIC_ASSERT(HDR_VERSION == 2u && LSF_N == 18u && LSF_HTOP == 16u && LSF_H1 == 6u && LSF_H0 == 6u && LSF_K == 18u
+                      && LSF_A == 9u && LSF_V == 36u && LSF_CHAIN == 16u && LSF_T == 340u && LSF_KEPT_B == 9u,
+                  header_version_2_is_this_parameter_set);
 #define MODE_BYTE   ((uint8_t) (LSF_TEST_MODE ? 0x54 : 0x44))  // 'T' or 'D'
 
 static void hdr_write(lsf_dev_t *d) {
@@ -89,7 +108,7 @@ static void hdr_write(lsf_dev_t *d) {
     memcpy(h + 48, d->key.P, LSF_N);
     memcpy(h + 66, d->key.prf, LSF_PRF_BYTES);
     memcpy(h + 98, d->key.root, LSF_N);
-    memcpy(h + 116, d->sur, sizeof(d->sur));
+    memcpy(h + HDR_SUR, d->sur, sizeof(d->sur));
     check8("LSFH", NULL, d->seq, h, HDR_DATA, h + HDR_DATA);
     lsf_store_write(LSF_HDR_OFF + (d->seq & 1u) * LSF_PAGE, h, HDR_BYTES);
     lsf_wipe(h, sizeof(h));
@@ -317,7 +336,7 @@ void lsf_dev_init(lsf_dev_t *d) {
     memcpy(d->key.P, h[pick] + 48, LSF_N);
     memcpy(d->key.prf, h[pick] + 66, LSF_PRF_BYTES);
     memcpy(d->key.root, h[pick] + 98, LSF_N);
-    memcpy(d->sur, h[pick] + 116, sizeof(d->sur));
+    memcpy(d->sur, h[pick] + HDR_SUR, sizeof(d->sur));
     lsf_wipe(h, sizeof(h));
     if (d->key_status == LSF_KEY_KEYGEN) {
         d->op = LSF_OP_KEYGEN;  // resumes at page kg_pages
@@ -335,8 +354,10 @@ void lsf_dev_init(lsf_dev_t *d) {
 }
 
 void lsf_dev_reset(lsf_dev_t *d) {
-    lsf_store_write(LSF_HDR_OFF, NULL, HDR_BYTES);
-    lsf_store_write(LSF_HDR_OFF + LSF_PAGE, NULL, HDR_BYTES);
+    // The two header pages whole: a header of another format version (app 0.5.0's was 358 bytes) is
+    // erased to its last byte too.
+    lsf_store_write(LSF_HDR_OFF, NULL, LSF_PAGE);
+    lsf_store_write(LSF_HDR_OFF + LSF_PAGE, NULL, LSF_PAGE);
     for (uint32_t p = 0; p < LSF_TREE_PAGES; p++) {
         lsf_store_write(page_off(p), NULL, LSF_PAGE);
     }
@@ -584,8 +605,8 @@ static int sign_unit(lsf_dev_t *d) {
         case LSF_PH_GRIND: {
             lsf_digest_t dg;
             lsf_digest_init(&dg, d->key.P, d->key.root, d->u.s.m);
-            // A run of attempts (one permutation each), at most 4,096 per unit.
-            for (uint32_t n = 0; n < 4096u; n++) {
+            // A run of attempts (one permutation each), at most LSF_GRIND_UNIT (4,096) per unit.
+            for (uint32_t n = 0; n < LSF_GRIND_UNIT; n++) {
                 lsf_digest(&dg, d->u.s.R, &d->u.s.idx, d->u.s.leaves);
                 if ((d->u.s.idx >> (LSF_H0 + LSF_H1)) < LSF_KEPT) {
                     memcpy(d->sig, d->u.s.R, LSF_N);
@@ -729,7 +750,7 @@ static int sign_unit(lsf_dev_t *d) {
             }
             layer_pos(d, d->u.s.layer, &tree, &leaf);
             lsf_wots_leaf(&d->key, d->u.s.layer, tree, j, NULL, NULL, lv);
-            if (j == (leaf ^ 1u) && d->u.s.layer == 0 && fault_at(LSF_FP_BOTTOM_ROOT2)) {
+            if (j == (leaf ^ 1u) && fault_at(d->u.s.layer == 0 ? LSF_FP_BOTTOM_ROOT2 : LSF_FP_MIDDLE_ROOT2)) {
                 lv[0] ^= 1u;
             }
             lsf_tpl_init(&t, d->key.P, d->u.s.layer, tree, LSF_TREE);
@@ -770,6 +791,12 @@ static int sign_unit(lsf_dev_t *d) {
                 } else {
                     memcpy(path + z * LSF_N, d->sur[z - LSF_KEPT_B], LSF_N);
                 }
+            }
+            if (fault_at(LSF_FP_TOP_SIBLING)) {
+                path[0] ^= 1u;  // test only: the level-0 node of the path, in the signature
+            }
+            if (fault_at(LSF_FP_SURROGATE)) {
+                path[LSF_HTOP * LSF_N - 1u] ^= 1u;  // test only: the last surrogate (the signature's last byte)
             }
             d->u.s.phase = LSF_PH_VERIFY;
             return LSF_MORE;

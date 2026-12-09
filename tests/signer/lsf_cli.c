@@ -1,5 +1,5 @@
-// Native harness of the final-set signer (ledger-app/src/crypto/lsf_dev.c) over a byte-array
-// store. Reads commands from stdin, one per line, and answers one line each:
+// Native harness of the signer (ledger-app/src/crypto/lsf_dev.c; the h = 28 variant, 16 + 6 + 6)
+// over a byte-array store. Reads commands from stdin, one per line, and answers one line each:
 //   keygen SEED BUDGET RESTART   key generation in steps of BUDGET permutations; RESTART 1: the device
 //                                state is dropped and re-read from the store after every step (a reset)
 //                                -> "pk HEX perms N steps S"
@@ -10,6 +10,8 @@
 //   poke OFF XOR                 store[OFF] ^= XOR
 //   peek OFF LEN                 -> "peek HEX"
 //   fill OFF LEN BYTE            store[OFF .. OFF + LEN) = BYTE (an erased or overwritten region)
+//   put HEX OFF                  store[OFF ..) = the bytes HEX, at most one page (a store image written
+//                                by another build, page by page: tests/signer/oldstore.py)
 //   kgbegin SEED                 lsf_dev_keygen_begin only (no step): as if the power was cut right after
 //   reset                        lsf_dev_reset
 //   walk M                       the index the randomizer walk lands on for M under the loaded key
@@ -171,6 +173,17 @@ int main(void) {
                 continue;
             }
             memset(store + off, (int) v, len);
+            printf("ok\n");
+        } else if (strcmp(cmd, "put") == 0) {
+            static uint8_t pg[LSF_PAGE];
+            size_t         len = strlen(a) / 2;
+            unsigned long  off = strtoul(b, NULL, 10);
+            if (n != 3 || len == 0 || len > LSF_PAGE || off > LSF_STORE_BYTES || len > LSF_STORE_BYTES - off
+                || unhex(a, pg, len)) {
+                printf("err range\n");
+                continue;
+            }
+            memcpy(store + off, pg, len);
             printf("ok\n");
         } else if (strcmp(cmd, "kgbegin") == 0) {
             uint8_t seed[32];

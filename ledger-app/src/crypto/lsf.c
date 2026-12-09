@@ -1,5 +1,6 @@
-// leanSphincs, final parameter set: hashes, scheme pieces and the verifier (lsf.h).
-// Every function computes what tests/signer/ref.py (lean-sphincs evm/gen.py, 3219d4a) computes.
+// leanSphincs, the h = 28 variant (16 + 6 + 6): hashes, scheme pieces and the verifier (lsf.h).
+// Every function computes what tests/signer/ref.py computes: lean-sphincs evm/gen.py's Scheme at
+// 3219d4a with the top layer's height 16 in place of 22.
 
 #include <string.h>
 
@@ -396,13 +397,21 @@ void lsf_digest(lsf_digest_t *d, const uint8_t R[LSF_N], uint64_t *idx, uint16_t
     copy_bytes(v + LSF_N, d->P6, 6);
     tpl_run(&d->t, 0, var, 6, D, 32);
     {
-        uint32_t tree = (((uint32_t) D[0] << 24) | ((uint32_t) D[1] << 16) | ((uint32_t) D[2] << 8) | D[3])
-                        & ((1u << (LSF_H - LSF_H0)) - 1u);
-        uint32_t leaf = D[4] & ((1u << LSF_H0) - 1u);
+        // Scheme.fields: LSF_DIGEST_TB bytes of tree index (3: 24 bits, the low 22 kept), then
+        // LSF_DIGEST_LB bytes of leaf (1: the low 6 bits kept).
+        uint32_t tree = 0, leaf = 0;
+        for (uint32_t i = 0; i < LSF_DIGEST_TB; i++) {
+            tree = (tree << 8) | D[i];
+        }
+        tree &= (1u << (LSF_H - LSF_H0)) - 1u;
+        for (uint32_t i = 0; i < LSF_DIGEST_LB; i++) {
+            leaf = (leaf << 8) | D[LSF_DIGEST_TB + i];
+        }
+        leaf &= (1u << LSF_H0) - 1u;
         *idx = ((uint64_t) tree << LSF_H0) | leaf;
     }
     for (uint32_t c = 0; c < LSF_K; c++) {
-        uint32_t bit = 40u + LSF_A * c;
+        uint32_t bit = LSF_DIGEST_FORS + LSF_A * c;
         uint32_t w = ((uint32_t) D[bit / 8] << 8) | D[bit / 8 + 1];
         leaves[c] = (uint16_t) ((w >> (16u - (bit % 8u) - LSF_A)) & ((1u << LSF_A) - 1u));
     }

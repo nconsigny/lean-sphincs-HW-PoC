@@ -21,7 +21,7 @@ Ethereum), per second, measured during SPHINCS+ signing
 Signatures match the test vectors. Raw data: `results/*.json`; table: `host/rates.py`.
 
 The leanSPHINCS signer for the Nano S Plus (pruned key, signing state on the device) is
-described in [`README.md`](README.md) (final parameter set) and [`legacy-p99r/README.md`](legacy-p99r/README.md) (the P99r PoC).
+described in [`README.md`](README.md) (lean-sphincs 3219d4a with the top height 16: h = 28) and [`legacy-p99r/README.md`](legacy-p99r/README.md) (the P99r PoC).
 
 ## The scheme
 

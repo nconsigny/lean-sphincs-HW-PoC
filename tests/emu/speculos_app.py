@@ -1,4 +1,4 @@
-"""The final-set app (ledger-app) under Speculos, against tests/signer/vectors.json. Run by
+"""The app (ledger-app, 0.6.0: the h = 28 variant, hypertree 16 + 6 + 6) under Speculos, against tests/signer/vectors.json. Run by
 tests/emu/speculos_app.sh in phases that share one NVM image:
 
   --phase 1   test build: INFO; key generation begun and left after two steps (the emulator is then stopped)
@@ -31,7 +31,7 @@ CLA = 0xE0
 INFO, KEYGEN, PUBKEY, SIGN, GET_SIG, STATS, NOP, RESET, FAULT = 1, 2, 3, 4, 5, 6, 8, 0x0A, 0x0B
 PHASES = ["grind", "fors", "counters", "lower_trees", "top", "verify", "fors_again", "trees_again", "counters_again"]
 CM_ALL = 0x1F   # INFO's last byte: tags, double middle, double bottom, double FORS, counter re-check (0x80: the fault injector)
-SIG_BYTES, CHUNK = 5826, 240
+SIG_BYTES, CHUNK = 5718, 240     # 24 GET_SIG APDUs
 FAILS = []
 MAX_APDU = 0  # the most permutations one APDU did (test build)
 
@@ -119,7 +119,8 @@ def main():
     elif args.phase == 1:
         check(name == "leanSPHINCS final TEST", "test build: app name %r, version %s" % (name, version))
         i = info(dev)
-        check(i["params"] == [18, 22, 6, 6, 18, 9, 36, 16, 1, 84, 9] and i["flags"] & 1, "INFO: the final set, test build")
+        check(i["version"] == (0, 6, 0) and version == "0.6.0", "INFO: app version 0.6.0")
+        check(i["params"] == [18, 16, 6, 6, 18, 9, 36, 16, 1, 84, 9] and i["flags"] & 1, "INFO: n 18, layers 16 6 6, FORS 18 x 9, WOTS+C 36 x 16, T 340, kept 9; test build")
         check(i["cm"] == CM_ALL, "INFO: every fault countermeasure, no fault injector (%#04x)" % i["cm"])
         check(sw_of(lambda: dev.apdu(CLA, FAULT, 1)) == 0x6D00, "no fault-injection APDU in this build (6D00)")
         check(sw_of(lambda: dev.apdu(CLA, KEYGEN, 0, 0, b"")) == 0xB006, "a test build makes no key from the device's generator")

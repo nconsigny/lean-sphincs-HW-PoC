@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the final-set app (ledger-app, app 0.5.0: with the fault countermeasures) into dist/, the way legacy-p99r/scripts/build-dist.sh
+# Builds the app (ledger-app, app 0.6.0: the h = 28 variant, hypertree 16 + 6 + 6, with the fault countermeasures) into dist/, the way legacy-p99r/scripts/build-dist.sh
 # builds the P99r app into legacy-p99r/dist/, with Ledger's pinned builder image and SDK (the same pins
 # as legacy-p99r/scripts/build-rootless.sh; this script fetches them on first use):
 #
@@ -71,7 +71,8 @@ for mode in test device; do   # device last
     fi
 done
 { echo "app version $(sed -n 's/^APPVERSION_[MNP] = //p' "$APP/Makefile" | paste -sd.), built by scripts/build.sh"
-  echo "leanSphincs final set (lean-sphincs 3219d4a), KECCAK_PERM=2; no BENCH command"
+  echo "leanSphincs, h = 28 variant: lean-sphincs 3219d4a with the top layer's height 16 in place of 22 (hypertree 16 + 6 + 6, signature 5,718 bytes), KECCAK_PERM=2; no BENCH command"
+  echo "lifetime limit 427,315 signatures: the estimate of the h = 28 page of sphincs.art (144 multi trees) for this profile, computed there at target sum 338; not a proved limit; store format version 2 (a 0.5.0 store has no key)"
   echo "fault countermeasures (src/crypto/lsf_dev.h): top tags, double middle, double bottom, double FORS, counter re-check: all on; no fault injector"
   echo "NOT approved for loading until listed in scripts/APPROVED-SHA256 (scripts/load.sh); see legacy-p99r/SAFETY.md."; } > "$OUT/BUILD-INFO.txt"
 (cd "$OUT" && sha256sum leansphincs-final-test.apdu leansphincs-final-test.elf \

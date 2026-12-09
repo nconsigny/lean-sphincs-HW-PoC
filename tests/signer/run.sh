@@ -1,9 +1,20 @@
 #!/usr/bin/env bash
-# The final-set signer (ledger-app/src/crypto: lsf.c, lsf_dev.c) against the reference vectors
-# (tests/signer/vectors.json, from tests/signer/ref.py = lean-sphincs evm/gen.py at 3219d4a):
+# The signer (ledger-app/src/crypto: lsf.c, lsf_dev.c; the h = 28 variant, hypertree 16 + 6 + 6) against the
+# reference vectors (tests/signer/vectors.json, from tests/signer/ref.py = lean-sphincs evm/gen.py's Scheme at
+# 3219d4a with the top layer's height 16 in place of 22):
 #   native, -O2 with every warning an error            all keys, signatures, steps and resets, the store checks
 #   native, AddressSanitizer + UBSan                   the same
+#   native, a store of app 0.5.0 (tests/signer/oldstore.py)   the 0.5.0 signer (h = 34) is built from git, its store
+#                                                      given to this signer: no key, nothing signed, a key
+#                                                      generation then works; also under ASan+UBSan and qemu.
+#                                                      Needs commit c1f3b4d3a8732ed27422fac784c407447a88fbf4 in the
+#                                                      git history (a full clone); without it the script stops
+#                                                      there. LSF_OLDSTORE=0 leaves these checks out, loudly.
 #   native, LSF_LIFETIME=3                             the counter refuses the 4th signature, also after a reset
+#   native, LSF_GRIND_UNIT=16                          the randomizer walk in units of 16 attempts in place of 4,096
+#                                                      (the walk is 128 attempts expected at h = 28, so no vector
+#                                                      reaches a second unit of the app's size): every vector's
+#                                                      walk crosses units, and steps; also under ASan+UBSan
 #   native, fault injection (tests/signer/faults.py)   with the test-only injector (-DLSF_FAULT_HOOK=1): every
 #                                                      injected fault refused; the tag records (empty at key
 #                                                      generation, a power cut after a tag write, damaged and
@@ -27,6 +38,15 @@ CC="${CC:-gcc}"
 mkdir -p "$OUT"
 SRC="$T/lsf_cli.c $S/lsf.c $S/lsf_dev.c $S/keccak.c"
 WARN="-std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror"
+NOT_RUN=""
+oldstore() {  # oldstore <oldstore.py arguments>: the checks on a store of app 0.5.0, unless LSF_OLDSTORE=0
+    if [ "${LSF_OLDSTORE:-1}" = 1 ]; then
+        $PY -I "$T/oldstore.py" "$@" --build "$OUT/app-0.5.0"
+    else
+        echo "SKIPPED: a store of app 0.5.0 (LSF_OLDSTORE=0)"
+        case "$NOT_RUN" in *0.5.0-store*) ;; *) NOT_RUN="${NOT_RUN:+$NOT_RUN, }the 0.5.0-store checks (LSF_OLDSTORE=0)" ;; esac
+    fi
+}
 
 echo "== native, -O2"
 $CC $WARN -O2 -I "$S" $SRC -o "$OUT/lsf_cli"
@@ -34,9 +54,19 @@ $PY -I "$T/check.py" --cli "$OUT/lsf_cli"
 echo "== native, AddressSanitizer and UBSan"
 $CC $WARN -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -I "$S" $SRC -o "$OUT/lsf_cli_san"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_san" --quick
+echo "== native, a store written by app 0.5.0 (h = 34)"
+oldstore --cli "$OUT/lsf_cli"
+echo "== native, a store written by app 0.5.0, under AddressSanitizer and UBSan"
+oldstore --cli "$OUT/lsf_cli_san"
 echo "== native, LSF_LIFETIME=3"
 $CC $WARN -O2 -DLSF_LIFETIME=3u -I "$S" $SRC -o "$OUT/lsf_cli_life3"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_life3" --lifetime 3
+echo "== native, LSF_GRIND_UNIT=16: the randomizer walk in units of 16 attempts"
+$CC $WARN -O2 -DLSF_GRIND_UNIT=16u -I "$S" $SRC -o "$OUT/lsf_cli_grind16"
+$PY -I "$T/check.py" --cli "$OUT/lsf_cli_grind16" --grind-unit 16
+echo "== native, LSF_GRIND_UNIT=16 under AddressSanitizer and UBSan"
+$CC $WARN -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -DLSF_GRIND_UNIT=16u -I "$S" $SRC -o "$OUT/lsf_cli_grind16_san"
+$PY -I "$T/check.py" --cli "$OUT/lsf_cli_grind16_san" --grind-unit 16 --quick
 echo "== native, fault injection (every countermeasure)"
 $CC $WARN -O2 -DLSF_FAULT_HOOK=1 -I "$S" $SRC -o "$OUT/lsf_cli_fault"
 $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_fault"
@@ -61,6 +91,7 @@ if [ "${LSF_THUMB2:-1}" = 1 ]; then
     BUILDER=${LS_BUILDER_IMAGE:-$ENVDIR/builder}
     if [ ! -x "$QEMU" ] || [ ! -x "$BUILDER/rootfs/usr/bin/arm-none-eabi-gcc" ]; then
         echo "SKIPPED: thumb2: no $QEMU or no $BUILDER/rootfs/usr/bin/arm-none-eabi-gcc"
+        NOT_RUN="${NOT_RUN:+$NOT_RUN, }the Thumb-2 part (no qemu-arm or no arm-none-eabi-gcc)"
     else
         echo "== the device's code path: Cortex-M33 Thumb-2, assembly Keccak (KECCAK_PERM=2), under qemu-arm"
         mkdir -p "$OUT/thumb2"
@@ -83,6 +114,10 @@ SH
         "$ROOT/scripts/in-rootfs.sh" "$BUILDER" -b "$ROOT:/app" -b "$OUT/thumb2:/work" -- sh /work/build.sh
         $PY -I "$T/check.py" --cli "$OUT/thumb2/lsf_cli" --run "$QEMU -cpu cortex-m33" --quick
         $PY -I "$T/faults.py" --cli "$OUT/thumb2/lsf_cli_fault" --run "$QEMU -cpu cortex-m33"
+        oldstore --cli "$OUT/thumb2/lsf_cli" --run "$QEMU -cpu cortex-m33"
     fi
+else
+    echo "SKIPPED: thumb2 (LSF_THUMB2=0)"
+    NOT_RUN="${NOT_RUN:+$NOT_RUN, }the Thumb-2 part (LSF_THUMB2=0)"
 fi
-echo "== ALL PASS (final set)"
+echo "== ALL PASS (h = 28 variant, 16 + 6 + 6)${NOT_RUN:+; NOT RUN: $NOT_RUN}"

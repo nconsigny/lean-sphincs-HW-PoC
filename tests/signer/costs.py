@@ -2,11 +2,13 @@
 """Keccak-f permutations of a signature, by phase, measured on lsf_cli over N messages under vector
 key 0, and what each fault countermeasure adds (ledger-app/src/crypto/lsf_dev.h, LSF_CM_*).
 
-    python3 -I tests/signer/costs.py --cli tests/signer/build/lsf_cli [--n 400] [--json FILE]
+    env/venv/bin/python -I tests/signer/costs.py --cli tests/signer/build/lsf_cli [--n 400] [--json FILE]
+    (a Python with pycryptodome, which tests/signer/ref.py imports)
 
-The fixed parts are exact; the grinding into the kept subtree (2^13 attempts expected) and the three
-WOTS+C counter searches (about 1,719 attempts each) vary by message, so the expected signature is
-the fixed parts plus those expectations, and the measured means are printed next to it.
+The fixed parts are exact; the grinding into the kept subtree (2^7 = 128 attempts expected at the top
+height 16; 2^13 at 3219d4a's 22) and the three WOTS+C counter searches (about 1,719 attempts each) vary
+by message, so the expected signature is the fixed parts plus those expectations, and the measured
+means are printed next to it.
 """
 import argparse
 import hashlib
@@ -20,7 +22,7 @@ sys.path.insert(0, HERE)
 from check import Cli  # noqa: E402
 
 PHASES = "grind fors counter tree top verify fors2 tree2 recheck".split()
-GRIND = 1 << 13          # expected attempts of the randomizer walk: 2^22 / 2^9
+GRIND = 1 << 7           # expected attempts of the randomizer walk: 2^16 / 2^9
 
 
 def n_sum(v, q, s):

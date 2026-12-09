@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Test vectors of the final set from the reference (ref.py): keys and signatures, with the randomizer walk
-length, the index and the WOTS+C counters of each signature.
+"""Test vectors of the h = 28 variant (hypertree 16 + 6 + 6) from the reference (ref.py: lean-sphincs evm/gen.py's
+Scheme at 3219d4a, whose only deviation here is the top layer's height, 16 in place of 22): keys and signatures,
+with the randomizer walk length, the index and the WOTS+C counters of each signature.
 
-    python3 -I tests/signer/gen_vectors.py > tests/signer/vectors.json     (needs pycryptodome)
+    env/venv/bin/python -I tests/signer/gen_vectors.py > tests/signer/vectors.json     (a Python with pycryptodome)
 """
 import json
 import os
@@ -49,8 +50,9 @@ def main():
         keys.append(dict(seed=seed.hex(), P=s.P.hex(), prf=s.prf.hex(), root=s.root.hex(), pk=pk.hex(),
                          leaf0=s.top_levels[0][0].hex(), kept_root=s.top_levels[s.kept][0].hex(),
                          surrogates=[x.hex() for x in s.surrogates], sigs=sigs))
-    json.dump(dict(source="lean-sphincs evm/gen.py at 3219d4a60eff6f85cf652e95063f60d66f98b703 (tests/signer/ref.py)",
-                   n=s.n, layers=s.layers, w=s.w, T=s.T, k=s.k, a=s.a, kept=s.kept, sig_bytes=s.sig_size, keys=keys),
+    json.dump(dict(source="lean-sphincs evm/gen.py's Scheme at 3219d4a60eff6f85cf652e95063f60d66f98b703 (tests/signer/ref.py) "
+                          "with layers 16 + 6 + 6: the only deviation from 3219d4a is the top layer's height, 16 in place of 22",
+                   n=s.n, h=s.h, layers=s.layers, w=s.w, T=s.T, k=s.k, a=s.a, kept=s.kept, sig_bytes=s.sig_size, keys=keys),
               sys.stdout, indent=1)
     sys.stdout.write("\n")
 

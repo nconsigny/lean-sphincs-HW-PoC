@@ -1,15 +1,18 @@
 #pragma once
 
-// The hardware-wallet signer of leanSphincs (final set, lsf.h): key generation and signing as
-// resumable state machines over a small flash store, a signature counter, fault checks.
+// The hardware-wallet signer of leanSphincs (the h = 28 variant, 16 + 6 + 6: lsf.h): key generation
+// and signing as resumable state machines over a small flash store, a signature counter, fault checks.
 //
 // Profile (lean-sphincs parameters.tex, "Signers", standard users): the key keeps the first
-// 2^9 leaves of the top layer; the 13 levels above them are surrogates; the two lower trees are
-// rebuilt at every signature. The whole kept subtree (1,023 nodes) is cached in flash.
+// 2^9 leaves of the top layer; the 7 levels above them (16 - 9) are surrogates; the two lower trees
+// are rebuilt at every signature. The whole kept subtree (1,023 nodes) is cached in flash. The
+// randomizer walk lands in the kept subtree after 2^(16 - 9) = 128 attempts expected.
 //
 // Store (offsets in bytes; pages of 512):
 //   0, 512       the key header, two slots written alternately (a sequence number picks the
-//                newest valid one, so a torn header write leaves the previous one)
+//                newest valid one, so a torn header write leaves the previous one). Format
+//                version 2: it holds 7 surrogates. A header of version 1 (app 0.5.0, h = 34,
+//                13 surrogates) is not a header for this app: such a store has no key.
 //   1,024        the kept subtree: 37 pages of 28 nodes (level by level, leaves first) and a check
 //   19,968       the signature counter: a ring of 32 one-record pages; the newest valid record counts
 //   36,352       the top-layer tags: 32 pages of 16 records of 32 bytes, one record per kept top leaf
@@ -17,8 +20,9 @@
 //
 // Fault countermeasures (each a compile-time flag, 1 by default; README.md, "Fault countermeasures").
 // In this profile one-time keys sign more than once: a kept top key signs the root of its middle
-// tree about 1,400 times over the lifetime, a middle key the root of its bottom tree about 22 times,
-// a bottom key its FORS key whenever its leaf is drawn again. One transient fault in the value such a
+// tree about 835 times over the lifetime (427,315 / 2^9), a middle key the root of its bottom tree
+// about 13 times (427,315 / 2^15), a bottom key its FORS key whenever its leaf is drawn again (2^21
+// leaves). One transient fault in the value such a
 // key signs, or in its least-counter search, would make it sign a second codeword in a signature
 // that verifies, which verification before release cannot see. So:
 //   LSF_CM_TOP_TAGS           trust on first use for the top layer. Every kept top leaf has a record
@@ -68,7 +72,7 @@
 #define LSF_TAGS_PER_PG   (LSF_PAGE / LSF_TAG_SLOT)            // 16
 #define LSF_TAG_PAGES     (LSF_KEPT / LSF_TAGS_PER_PG)         // 32
 #define LSF_STORE_BYTES   (LSF_TAG_OFF + LSF_TAG_PAGES * LSF_PAGE)
-#define LSF_SURROGATES    (LSF_HTOP - LSF_KEPT_B)              // 13
+#define LSF_SURROGATES    (LSF_HTOP - LSF_KEPT_B)              // 7
 
 LSF_STATIC_ASSERT(LSF_TAG_OFF == 36352u && LSF_STORE_BYTES == 52736u, store_layout);
 
@@ -90,9 +94,12 @@ LSF_STATIC_ASSERT(LSF_TAG_OFF == 36352u && LSF_STORE_BYTES == 52736u, store_layo
 
 // A test-only fault injector (native tests, and an emulator-only build of the app that is never in
 // dist/: scripts/build.sh fault). When the signer reaches point g_lsf_fault it injects one transient
-// fault of the kind verification cannot see, then disarms. The tree points flip a bit in the leaf
-// next to the opened one, so the tree, its root and the released path stay consistent with each
-// other; the counter points skip the least counter once (a larger valid counter is used).
+// fault, then disarms. Points 1 to 8 and 10 are of the kind verification cannot see: the tree points
+// flip a bit in the leaf next to the opened one, so the tree, its root and the released path stay
+// consistent with each other; the counter points skip the least counter once (a larger valid
+// counter is used). Points 11 and 12 flip a bit of the top authentication path as it is copied into
+// the signature (a node of the kept subtree, a surrogate): the verification before release must
+// refuse it.
 #ifndef LSF_FAULT_HOOK
 #define LSF_FAULT_HOOK 0
 #endif
@@ -105,16 +112,29 @@ enum {
     LSF_FP_FORS_KEY2 = 7,    // FORS tree 0, second computation
     LSF_FP_BOTTOM_ROOT2 = 8, // the bottom tree, second computation
     LSF_FP_CUT_AFTER_TAG = 9,  // not a fault: signing stops right after the tag write (a power cut there)
+    LSF_FP_MIDDLE_ROOT2 = 10,  // the middle tree, second computation (at a top leaf's first signature)
+    LSF_FP_TOP_SIBLING = 11,   // the top path's first node (level 0, from the kept subtree), in the signature
+    LSF_FP_SURROGATE = 12,     // the top path's last node (level 15, a surrogate), in the signature
     LSF_FP_N
 };
 #if LSF_FAULT_HOOK
 extern uint32_t g_lsf_fault;
 #endif
 
-// Permutations of one step unless the caller asks for fewer: about 10 s at 5,800/s. A step stops
-// before the unit that would pass the budget and always does one unit (the largest: 4,600
-// permutations, the last pages of the kept subtree at key generation).
+// Permutations of one step unless the caller asks for fewer: about 10 s at 5,800/s. A step does
+// whole units and ends with the first unit that reaches its budget (so it always does one unit, and
+// passes the budget by less than one unit). The largest unit is one page of 28 leaves at key
+// generation (15,462 permutations); in signing, a run of LSF_GRIND_UNIT attempts of the walk and
+// the tag read (4,097), or a run of 4,096 counters.
 #define LSF_SLICE 60000u
+// Attempts of the randomizer walk in one unit of signing (one permutation each). An option for the
+// tests only (tests/signer/run.sh): the walk takes 128 attempts expected, so no vector reaches a
+// second unit of 4,096; with a small unit every walk crosses units and steps. The app's builds use
+// the default.
+#ifndef LSF_GRIND_UNIT
+#define LSF_GRIND_UNIT 4096u
+#endif
+LSF_STATIC_ASSERT(LSF_GRIND_UNIT >= 1u && LSF_GRIND_UNIT <= 4096u, a_grinding_unit_is_1_to_4096_attempts);
 #define LSF_MAX_GRIND (1u << 24)
 
 void lsf_store_read(uint32_t off, uint8_t *dst, uint32_t len);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The final-set app under Speculos (tests/emu/speculos_app.py): the test build over three emulator
+# The app (0.6.0, the h = 28 variant) under Speculos (tests/emu/speculos_app.py): the test build over three emulator
 # runs that share one NVM image (key generation interrupted by a restart; the key and the counter
 # surviving a restart), the device build on that image (key refused), then the device build alone
 # (a key from its random generator, signatures verified by tests/signer/ref.py).

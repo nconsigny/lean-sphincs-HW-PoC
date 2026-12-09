@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The fault countermeasures of the final-set app under Speculos (tests/emu/speculos_faults.py): the
+# The fault countermeasures of the app (0.6.0, the h = 28 variant) under Speculos (tests/emu/speculos_faults.py): the
 # emulator's fault-injection build over two runs that share one NVM image (injected faults refused;
 # the tags across a restart and across a power cut after a tag write), then the TEST build of dist/
 # on that image with one tag record damaged (that top leaf refuses, others sign).

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Device measurements of the final-set app (ledger-app, TEST build "leanSPHINCS final TEST",
-scripts/load.sh test): key generation and signatures timed over USB, every signature checked.
+"""Device measurements of the app (ledger-app 0.6.0, the h = 28 variant, hypertree 16 + 6 + 6; TEST build
+"leanSPHINCS final TEST", scripts/load.sh test): key generation and signatures timed over USB, every signature
+checked.
 
     .venv/bin/python host/bench.py [--sigs 20] [--again 10] [--out results/session-final/final-<time>.json]
     env/venv-speculos/bin/python host/bench.py --speculos PORT     # rehearsal under Speculos
@@ -9,7 +10,8 @@ scripts/load.sh test): key generation and signatures timed over USB, every signa
       permutations, about 10 s each): wall-clock per APDU, permutations, public key = the vector's
   F2  --sigs signatures: the 4 vector messages first (bytes = the vectors'), then messages H(i);
       each verified by tests/signer/ref.py; per signature the wall-clock of the computing APDUs, of
-      reading the 5,826 bytes, the permutations and their split by phase (GET_STATS), and whether it
+      reading the 5,718 bytes, the permutations (of the signature and of each of its APDUs: the most
+      one APDU computes at the app's own step) and their split by phase (GET_STATS), and whether it
       was the first signature under its top leaf (the middle tree is then built twice and a tag
       written: about 35,400 permutations more). Then the first --again messages are signed a
       second time: their top leaves have signed, which is the steady state of a key in use; the
@@ -36,11 +38,11 @@ sys.path.insert(0, str(ROOT / "tests" / "signer"))
 import ref  # noqa: E402
 
 CLA, INFO, KEYGEN, PUBKEY, SIGN, GET_SIG, STATS = 0xE0, 1, 2, 3, 4, 5, 6
-SIG_BYTES, CHUNK = 5826, 240
+SIG_BYTES, CHUNK = 5718, 240
 PHASES = ["grind", "fors", "wots_counter", "lower_trees", "top", "verify", "fors_again", "trees_again", "counters_again"]
 # Expected permutations of a signature (tests/signer/costs.py): under a top leaf that has signed, the
 # first under a top leaf, and what the same signature costs without the fault countermeasures.
-EXPECT_LATER, EXPECT_FIRST, EXPECT_NO_CM = 165574, 200968, 105275
+EXPECT_LATER, EXPECT_FIRST, EXPECT_NO_CM = 157504, 192898, 97205
 CM_ALL = 0x1F
 
 
@@ -77,6 +79,8 @@ def main():
     info = dev.apdu(CLA, INFO)
     if len(info) < 22 or info[21] != CM_ALL:
         raise SystemExit(f"this is not the build with every fault countermeasure and no injector (INFO {info.hex()}): stop")
+    if list(info[3:7]) != [18, 16, 6, 6]:
+        raise SystemExit(f"this is not the h = 28 build (n 18, layers 16 6 6; INFO {info.hex()}): stop")
     v = json.loads((ROOT / "tests" / "signer" / "vectors.json").read_text())["keys"][0]
     s = ref.params()
     rec = dict(app=name, version=version, transport="speculos" if args.speculos else "usb",
@@ -88,9 +92,10 @@ def main():
     if pk.hex() != v["pk"]:
         raise SystemExit("F1: the public key differs from the vector's: stop (legacy-p99r/SAFETY.md)")
     rec["F1_keygen"] = dict(seconds=wall, permutations=perms, apdus=[dict(s=a, perms=p) for a, p in apdus],
-                            rate=perms / sum(a for a, _ in apdus))
+                            rate=perms / sum(a for a, _ in apdus), most_permutations_in_one_apdu=max(p for _, p in apdus))
     print(f"F1 key generation: {wall:.1f} s, {perms:,} permutations in {len(apdus)} APDUs "
-          f"(longest {max(a for a, _ in apdus):.1f} s), {rec['F1_keygen']['rate']:,.0f} permutations/s; public key = vector's")
+          f"(longest {max(a for a, _ in apdus):.1f} s, at most {max(p for _, p in apdus):,} permutations in one), "
+          f"{rec['F1_keygen']['rate']:,.0f} permutations/s; public key = vector's")
 
     def sign_one(label, m, vector_sig=None, same_as="vector"):
         apdus, perms, _ = run(dev, SIGN, m)
@@ -109,8 +114,8 @@ def main():
         if not ok or same is False:
             raise SystemExit("a signature failed its check: stop (legacy-p99r/SAFETY.md)")
         return dict(m=m.hex(), sig=sig.hex(), seconds=compute, read_seconds=t_read, permutations=perms, apdus=len(apdus),
-                    longest_apdu_s=max(a for a, _ in apdus), phases=phases, first_under_its_top_leaf=first,
-                    verified=ok, equals_vector=same)
+                    longest_apdu_s=max(a for a, _ in apdus), apdu_permutations=[p for _, p in apdus], phases=phases,
+                    first_under_its_top_leaf=first, verified=ok, equals_vector=same)
 
     sigs = []
     for i in range(args.sigs):
@@ -129,7 +134,9 @@ def main():
         del x["sig"]
     secs = [x["seconds"] for x in sigs]
     rate = sum(x["permutations"] for x in sigs) / sum(secs)
+    most = max(p for x in sigs + again for p in x["apdu_permutations"])
     rec["F2_signatures"] = dict(list=sigs, again=again, mean_s=statistics.mean(secs), max_s=max(secs), rate=rate,
+                                most_permutations_in_one_apdu=most,
                                 first_uses=sum(x["first_under_its_top_leaf"] for x in sigs),
                                 mean_first_s=statistics.mean([x["seconds"] for x in sigs if x["first_under_its_top_leaf"]] or [0]),
                                 mean_again_s=statistics.mean([x["seconds"] for x in again] or [0]),
@@ -142,6 +149,8 @@ def main():
           f"{rec['F2_signatures']['mean_again_s']:.2f} s; {rate:,.0f} permutations/s in signing. Expected at this rate: "
           f"{EXPECT_LATER / rate:.1f} s under a top leaf that has signed ({EXPECT_LATER:,} permutations), {EXPECT_FIRST / rate:.1f} s "
           f"the first under a top leaf ({EXPECT_FIRST:,}); without the fault countermeasures {EXPECT_NO_CM / rate:.1f} s ({EXPECT_NO_CM:,})")
+    print(f"F2: at most {most:,} permutations in one signing APDU, over {len(sigs) + len(again)} signatures "
+          f"(the code's bound at the app's own step: 64,097)")
     print(f"F3: counter {count}")
     out = pathlib.Path(args.out or ROOT / "results" / "session-final" /
                        f"final-{datetime.datetime.now().strftime('%Y%m%dT%H%M%S')}{'-speculos' if args.speculos else ''}.json")

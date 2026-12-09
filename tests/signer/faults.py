@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Fault injection against the final-set signer's countermeasures (ledger-app/src/crypto/lsf_dev.h,
+"""Fault injection against the signer's countermeasures (the h = 28 variant; ledger-app/src/crypto/lsf_dev.h,
 LSF_CM_*), through lsf_cli built with the test-only injector (-DLSF_FAULT_HOOK=1).
 
 Default build (every countermeasure): each injected fault is refused, nothing is released, the counter
 does not advance, no tag is written, and the same message then signs normally; the tag records survive
 a power cut between the tag write and the counter write, refuse when damaged or erased, and stay with
-the stored key while a new key generation has only begun.
+the stored key while a new key generation has only begun. The faults: the FORS key, the bottom tree and
+the middle tree (each in its first and in its second computation), the least counter of each layer, and
+the top authentication path as it is copied into the signature (its first node, from the kept subtree,
+and its last, a surrogate: these two the verification before release refuses).
 
     --off          a build with every LSF_CM_* = 0: the same faults release signatures that verify
-                   (the threat, shown on the signer itself: one top key signing two codewords)
+                   (the threat, shown on the signer itself: one top key signing two codewords); a
+                   fault in the top path is still refused (the verification is not an option)
     --no-middle    a build with LSF_CM_DOUBLE_MIDDLE=0: a fault at a top leaf's first use is released
                    and recorded; the leaf then refuses every honest signature (one codeword only:
                    availability is lost, not security)
     --no-tags      a build with LSF_CM_TOP_TAGS=0: the middle tree is built twice at every signature
 
-    python3 -I tests/signer/faults.py --cli PATH [--off | --no-middle | --no-tags] [--run "qemu-arm -cpu cortex-m33"]
+    env/venv/bin/python -I tests/signer/faults.py --cli PATH [--off | --no-middle | --no-tags] [--run "qemu-arm -cpu cortex-m33"]
 """
 import argparse
 import hashlib
@@ -28,9 +32,10 @@ import ref  # noqa: E402
 from check import Cli, check, finish  # noqa: E402
 
 FORS_KEY, BOTTOM_ROOT, MIDDLE_ROOT, COUNTER0, FORS_KEY2, BOTTOM_ROOT2, CUT_AFTER_TAG = 1, 2, 3, 4, 7, 8, 9
+MIDDLE_ROOT2, TOP_SIBLING, SURROGATE = 10, 11, 12       # lsf_dev.h, LSF_FP_*
 TAG_OFF, TAG_SLOT, TAGS_PER_PG, PAGE, KEPT = 36352, 32, 16, 512, 512
 KIND_EMPTY, KIND_TAG = 0xE5, 0x7A
-L2 = 18 + 3240 + 2 * (4 + 36 * 18) + (6 + 6) * 18     # offset of the top layer in a signature
+L2 = 18 + 3240 + 2 * (4 + 36 * 18) + (6 + 6) * 18     # offset of the top layer in a signature (the same at any top height)
 TOP_WOTS = slice(L2, L2 + 4 + 36 * 18)                  # its counter and one-time signature
 FAULT, STORE = -4, -3
 BIG = 1 << 30
@@ -127,6 +132,10 @@ def main():
             m = next(fresh)
             sf, _, _ = dev.sign(m, point)
             check(ok(sf, m), "OFF: a fault in the %s is released, and verifies" % name)
+        for name, point in (("first node (from the kept subtree)", TOP_SIBLING), ("last node (a surrogate)", SURROGATE)):
+            m = next(fresh)
+            sf, err, _ = dev.sign(m, point)
+            check(sf is None and err == FAULT, "OFF: a fault in the top path's %s is still refused (FAULT): the verification before release is always there" % name)
         cli.close()
         return finish()
 
@@ -168,10 +177,21 @@ def main():
     sb, _, pb = dev.sign(B)
     check(ok(sb, B) and sb[TOP_WOTS] == sa[TOP_WOTS] and dev.slot(top) == rec,
           "B again, no fault: released (%s permutations), its top key signs exactly what A's did" % f"{pb:,}")
+    # The top authentication path (16 nodes: 9 from the kept subtree, 7 surrogates), disturbed as it is
+    # copied into the signature, under this top leaf that has signed: the verification refuses it.
+    for name, point in (("first node (level 0, from the kept subtree)", TOP_SIBLING), ("last node (level 15, a surrogate: the signature's last byte)", SURROGATE)):
+        c0 = dev.count()
+        sf, err, _ = dev.sign(B, point)
+        check(sf is None and err == FAULT and dev.count() == c0 and dev.slot(top) == rec,
+              "B, the top path's %s disturbed: refused (FAULT), nothing released, counter %d, tag unchanged" % (name, c0))
+    check(dev.sign(B)[0] == sb, "  B without the fault: the same bytes as before")
     for name, point in (("FORS key (first computation)", FORS_KEY), ("FORS key (second computation)", FORS_KEY2),
                         ("bottom root (first computation)", BOTTOM_ROOT), ("bottom root (second computation)", BOTTOM_ROOT2),
-                        ("middle root at a top leaf's first use", MIDDLE_ROOT), ("layer-0 counter", COUNTER0),
-                        ("layer-1 counter", COUNTER0 + 1), ("top-layer counter", COUNTER0 + 2)):
+                        ("middle root at a top leaf's first use", MIDDLE_ROOT),
+                        ("middle root at a top leaf's first use (second computation)", MIDDLE_ROOT2),
+                        ("layer-0 counter", COUNTER0), ("layer-1 counter", COUNTER0 + 1), ("top-layer counter", COUNTER0 + 2),
+                        ("top path's first node (from the kept subtree), at a top leaf's first use", TOP_SIBLING),
+                        ("top path's last node (a surrogate), at a top leaf's first use", SURROGATE)):
         m = next(fresh)
         c0, before = dev.count(), dev.slot(top_of[m])
         sf, err, _ = dev.sign(m, point)

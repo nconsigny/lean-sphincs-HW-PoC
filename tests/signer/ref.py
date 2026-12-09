@@ -1,11 +1,20 @@
-"""Reference signer and verifier of leanSphincs, the final parameter set: the compatibility oracle of the
-Ledger port (ledger-app).
+"""Reference signer and verifier of leanSphincs at the h = 28 variant (hypertree 16 + 6 + 6): the
+compatibility oracle of the Ledger port (ledger-app).
 
 Copied verbatim from lean-sphincs evm/gen.py (class Scheme and the helpers above it) at commit
 3219d4a60eff6f85cf652e95063f60d66f98b703; only the import of scripts/scheme.py is replaced by the one
-constant Scheme reads (MESSAGE = 36) and `params()` below restates configs(): n = 18, layers (bottom first)
-6, 6, 22, WOTS+C 36 chains of 16 (w = 4) with target sum 340, FORS 18 x 9, the top layer's kept subtree of
-height 9. Do not edit the copied part: regenerate it from lean-sphincs if the scheme changes.
+constant Scheme reads (MESSAGE = 36) and `params()` below builds the set.
+
+THE ONLY DEVIATION FROM lean-sphincs 3219d4a IS THE HEIGHT OF THE TOP LAYER: 16 (3219d4a: 22), so h = 28
+(3219d4a: 34), as on the h = 28 page of sphincs.art ("144 multi trees"). Everything else is 3219d4a's
+configs(): n = 18, the two lower layers 6 and 6, WOTS+C 36 chains of 16 (w = 4) with target sum 340 (the page's
+data shows 338; this port keeps 3219d4a's 340), FORS 18 x 9, the top layer's kept subtree of height 9, the
+hashing, the addresses and the framing. Scheme is generic in the layer heights, so with layers (6, 6, 16),
+bottom first, it IS the definition of the variant: signatures of 5,718 bytes (6 hash values shorter), 7
+surrogates above the kept subtree (3219d4a: 13), and a digest cut as Scheme.fields gives it: 3 bytes of
+bottom-tree index (22 bits used; 3219d4a: 4 bytes, 28 bits), 1 byte of leaf (6 bits), then the 18 FORS
+indices of 9 bits from bit 32 (3219d4a: from bit 40).
+Do not edit the copied part: regenerate it from lean-sphincs if the scheme changes.
 """
 from Crypto.Hash import SHAKE256, keccak
 
@@ -240,8 +249,10 @@ class Scheme:
 
 
 def params():
-    """scripts/scheme.py's set as evm/gen.py's configs() builds it (3219d4a): N 18, LAYERS (22, 6, 6) top first,
-    CHAINS 36 of CHAIN_LENGTH 16, TARGET_SUM 340, FORS 18 x 9, DEVICES[0].kept 9."""
-    s = Scheme("LeanSphincs", [6, 6, 22], 4, 340, 18, 9, kept=9, n=18)
-    assert (s.v, s.c, s.per, s.sig_size) == (36, 16, 7, 5826)
+    """lean-sphincs 3219d4a's set as evm/gen.py's configs() builds it, with the top layer's height 16 in place of
+    22: N 18, LAYERS (16, 6, 6) top first, CHAINS 36 of CHAIN_LENGTH 16, TARGET_SUM 340, FORS 18 x 9,
+    DEVICES[0].kept 9."""
+    s = Scheme("LeanSphincs", [6, 6, 16], 4, 340, 18, 9, kept=9, n=18)
+    assert (s.v, s.c, s.per, s.sig_size) == (36, 16, 7, 5718)
+    assert (s.h, s.tb, s.lb) == (28, 3, 1)      # the digest: 3 bytes of tree index, 1 of leaf, FORS from bit 32
     return s

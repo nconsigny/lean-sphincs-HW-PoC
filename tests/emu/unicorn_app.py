@@ -1,4 +1,4 @@
-"""The final-set signer INSIDE THE BUILT APP (dist/leansphincs-final-test.elf: the SDK's clang, flags,
+"""The signer (app 0.6.0, the h = 28 variant) INSIDE THE BUILT APP (dist/leansphincs-final-test.elf: the SDK's clang, flags,
 byte-wise memcpy and PIC) under Unicorn, as legacy-p99r/tests/emu/run_app.py does for the P99r app: a whole key generation
 and the signatures of one vector key (each the first under its top leaf: every second computation of the fault
 countermeasures runs), checked against tests/signer/vectors.json, with the instructions executed per Keccak-f
@@ -25,8 +25,8 @@ from run_app import App, LINK, LOAD  # noqa: E402,F401
 from run_ls import DEVICE_NS_PER_INSTRUCTION  # noqa: E402
 # Expected permutations of a signature (tests/signer/costs.py: the fixed parts are exact, the walk and
 # the three counter searches at their expectations).
-EXPECTED = {"under a top leaf that has signed": 165574, "the first under a top leaf": 200968,
-            "without the fault countermeasures": 105275}
+EXPECTED = {"under a top leaf that has signed": 157504, "the first under a top leaf": 192898,
+            "without the fault countermeasures": 97205}
 BUF = 0x20000000
 OFF_P, OFF_ROOT = 32, 82  # lsf_key_t at the start of lsf_dev_t: seed (32), P (18), prf (32), root (18)
 
@@ -113,7 +113,7 @@ def main():
             n_all += n
         dp = app.perms()  # sign_begin resets the counter
         ptr, _ = app.call("lsf_dev_signature", app.dev, counting="none")
-        sig = bytes(app.uc.mem_read(ptr, 5826))
+        sig = bytes(app.uc.mem_read(ptr, 5718))
         assert r == 0 and sig.hex() == sv["sig"], "signature differs"
         print(f"signature (walk {sv['walk']}): vector's bytes; {n_all:,} instructions, {dp:,} permutations ({n_all / dp:,.1f} per permutation)")
         out["signatures"].append(dict(walk=sv["walk"], instructions=n_all, permutations=dp, ipp=n_all / dp))
