@@ -41,3 +41,7 @@ env/
 /.sdk
 /.venv
 /env
+
+# Unit tests and fuzzing (host builds, in the overlay)
+unit-tests/build/
+fuzzing/build/
