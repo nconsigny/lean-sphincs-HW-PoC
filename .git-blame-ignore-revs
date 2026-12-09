@@ -1,0 +1,3 @@
+# Commits that only reformat, for git blame --ignore-revs-file (git config blame.ignoreRevsFile .git-blame-ignore-revs)
+# ledger-app/src: formatted once with .clang-format
+46ff53d135f159f7f22fc4ee3c900ca2ee6f9d8f
