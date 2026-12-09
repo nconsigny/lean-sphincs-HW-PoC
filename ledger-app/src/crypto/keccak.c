@@ -8,11 +8,9 @@
 // bit-interleaved state (64-bit rotations become 32-bit ones), small enough for the core's
 // ~2 KB instruction cache, reading the round constants from a RAM copy of keccak_rc; and
 // the one-block hash and the WOTS chain around it (interleaving in and out, padding).
-void                  keccakf1600_asm(uint32_t s[50], const uint32_t *rc);
-void                  keccak256_oneblock16_asm(uint32_t out[4], const uint32_t block[16], uint32_t len,
-                                               const uint32_t *rc);
-void                  keccak256_chain16_asm(uint32_t val[4], const uint32_t head[8], uint32_t p, uint32_t steps,
-                                            const uint32_t *rc);
+void keccakf1600_asm(uint32_t s[50], const uint32_t *rc);
+void keccak256_oneblock16_asm(uint32_t out[4], const uint32_t block[16], uint32_t len, const uint32_t *rc);
+void keccak256_chain16_asm(uint32_t val[4], const uint32_t head[8], uint32_t p, uint32_t steps, const uint32_t *rc);
 extern const uint32_t keccak_rc[48];
 
 static uint32_t g_rc[48];
@@ -66,7 +64,7 @@ void keccak_wipe_words(uint32_t *p, uint32_t words) {
 // most 16 more: 96 words below the caller's stack pointer cover them.
 #define STACK_WIPE_WORDS 96
 typedef char keccak_stack_wipe_words_ok[KECCAK_WIPE_WORDS_OK(STACK_WIPE_WORDS) ? 1 : -1];  // a non-zero multiple of 3
-void keccak_stack_wipe(void) {
+void         keccak_stack_wipe(void) {
     keccak_stack_wipe_asm(STACK_WIPE_WORDS);
 }
 
@@ -135,16 +133,16 @@ void keccak256_chain16(uint32_t v[4], const uint32_t block[16], uint32_t p, uint
 // Portable C (host builds, tests/signer): plain 64-bit lanes, little-endian host.
 
 static const uint64_t RC[24] = {
-    0x0000000000000001ull, 0x0000000000008082ull, 0x800000000000808Aull, 0x8000000080008000ull,
-    0x000000000000808Bull, 0x0000000080000001ull, 0x8000000080008081ull, 0x8000000000008009ull,
-    0x000000000000008Aull, 0x0000000000000088ull, 0x0000000080008009ull, 0x000000008000000Aull,
-    0x000000008000808Bull, 0x800000000000008Bull, 0x8000000000008089ull, 0x8000000000008003ull,
-    0x8000000000008002ull, 0x8000000000000080ull, 0x000000000000800Aull, 0x800000008000000Aull,
+    0x0000000000000001ull, 0x0000000000008082ull, 0x800000000000808Aull, 0x8000000080008000ull, 0x000000000000808Bull,
+    0x0000000080000001ull, 0x8000000080008081ull, 0x8000000000008009ull, 0x000000000000008Aull, 0x0000000000000088ull,
+    0x0000000080008009ull, 0x000000008000000Aull, 0x000000008000808Bull, 0x800000000000008Bull, 0x8000000000008089ull,
+    0x8000000000008003ull, 0x8000000000008002ull, 0x8000000000000080ull, 0x000000000000800Aull, 0x800000008000000Aull,
     0x8000000080008081ull, 0x8000000000008080ull, 0x0000000080000001ull, 0x8000000080008008ull,
 };
 
 // Rotation of lane x + 5 y.
-static const uint8_t RHO[25] = {0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14};
+static const uint8_t RHO[25] = {0,  1,  62, 28, 27, 36, 44, 6,  55, 20, 3,  10, 43,
+                                25, 39, 41, 45, 15, 21, 8,  18, 2,  61, 56, 14};
 
 static inline uint64_t rotl64(uint64_t x, unsigned n) {
     return n ? (x << n) | (x >> (64 - n)) : x;

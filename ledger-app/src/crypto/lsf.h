@@ -30,15 +30,15 @@
 
 // ---- Parameters (tests/signer/ref.py: N, LAYERS, K, A, V, W, T, MSG_LEN, STANDARD) ----
 
-#define LSF_N          18u   // bytes of a hash value
+#define LSF_N          18u  // bytes of a hash value
 #define LSF_SEED_BYTES 32u
 #define LSF_PRF_BYTES  32u
 #define LSF_MSG_BYTES  36u
 #define LSF_PK_BYTES   (2u * LSF_N)
 #define LSF_LAYERS     3u
-#define LSF_H0         5u    // bottom layer
-#define LSF_H1         5u    // middle layer
-#define LSF_HTOP       18u   // top layer
+#define LSF_H0         5u   // bottom layer
+#define LSF_H1         5u   // middle layer
+#define LSF_HTOP       18u  // top layer
 #define LSF_H          (LSF_H0 + LSF_H1 + LSF_HTOP)
 #define LSF_K          16u   // FORS trees
 #define LSF_A          10u   // their height
@@ -51,7 +51,7 @@
 // Signatures per key: the limit lean-sphincs commit 898685d proves in Lean for this profile at 143 bits
 // (its scripts/scheme.py, LIMITS[10]; formal/Scheme/Spec.lean, Profile.limit). A test build may lower it.
 #ifndef LSF_LIFETIME
-#define LSF_LIFETIME   287700u
+#define LSF_LIFETIME 287700u
 #endif
 
 #define LSF_STATIC_ASSERT(cond, name) typedef char lsf_static_assert_##name[(cond) ? 1 : -1]
@@ -66,7 +66,7 @@
 #define LSF_RATE        136u  // bytes Keccak-256 and SHAKE256 absorb or give per permutation
 #define LSF_ADRS_BYTES  22u
 #define LSF_HEAD_BYTES  (LSF_N + LSF_ADRS_BYTES)  // 40: P || ADRS, the start of every hash but two
-#define LSF_FRAME_BYTES 42u   // 0x00 || 0x28 || the 40-byte context "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340"
+#define LSF_FRAME_BYTES 42u  // 0x00 || 0x28 || the 40-byte context "leanSPHINCS:n18:h5.5.18:k16a10w16v36T340"
 // The permutations of a hash of `len` bytes: len / 136 + 1.
 #define LSF_HASH_PERMS(len) ((len) / LSF_RATE + 1u)
 
@@ -74,9 +74,12 @@ LSF_STATIC_ASSERT(LSF_HEAD_BYTES == 40u, the_head_of_a_hash_is_40_bytes);
 LSF_STATIC_ASSERT(LSF_HEAD_BYTES + LSF_N == 58u && LSF_HASH_PERMS(58u) == 1u, a_chain_step_is_58_bytes_one_block);
 LSF_STATIC_ASSERT(LSF_HEAD_BYTES + 2u * LSF_N == 76u && LSF_HASH_PERMS(76u) == 1u, a_tree_node_is_76_bytes_one_block);
 LSF_STATIC_ASSERT(LSF_HEAD_BYTES + LSF_N + 4u == 62u && LSF_HASH_PERMS(62u) == 1u, an_encoding_is_62_bytes_one_block);
-LSF_STATIC_ASSERT(LSF_HEAD_BYTES + LSF_V * LSF_N == 688u && LSF_HASH_PERMS(688u) == 6u, a_one_time_public_key_is_688_bytes_6_blocks);
-LSF_STATIC_ASSERT(LSF_HEAD_BYTES + LSF_K * LSF_N == 328u && LSF_HASH_PERMS(328u) == 3u, a_fors_key_is_328_bytes_3_blocks);
-LSF_STATIC_ASSERT(LSF_HEAD_BYTES + LSF_SEED_BYTES == 72u && LSF_HASH_PERMS(72u) == 1u, a_secrets_call_absorbs_72_bytes_one_block);
+LSF_STATIC_ASSERT(LSF_HEAD_BYTES + LSF_V * LSF_N == 688u && LSF_HASH_PERMS(688u) == 6u,
+                  a_one_time_public_key_is_688_bytes_6_blocks);
+LSF_STATIC_ASSERT(LSF_HEAD_BYTES + LSF_K * LSF_N == 328u && LSF_HASH_PERMS(328u) == 3u,
+                  a_fors_key_is_328_bytes_3_blocks);
+LSF_STATIC_ASSERT(LSF_HEAD_BYTES + LSF_SEED_BYTES == 72u && LSF_HASH_PERMS(72u) == 1u,
+                  a_secrets_call_absorbs_72_bytes_one_block);
 LSF_STATIC_ASSERT(LSF_PRF_BYTES + LSF_N + LSF_FRAME_BYTES + LSF_MSG_BYTES == 128u && LSF_HASH_PERMS(128u) == 1u,
                   the_randomizer_hashes_128_bytes_one_block);
 LSF_STATIC_ASSERT(3u * LSF_N + LSF_FRAME_BYTES + LSF_MSG_BYTES == 132u && LSF_HASH_PERMS(132u) == 1u,
@@ -94,36 +97,41 @@ LSF_STATIC_ASSERT(LSF_T <= LSF_V * (LSF_CHAIN - 1u), the_target_sum_can_be_reach
 //          the top path: at 5,322 the 10 siblings inside the kept subtree, from the leaf up (180), then at
 //          5,502 the 8 surrogates, in the order of their SHAKE256 call (144)
 //   5,646  end
-#define LSF_FORS_TREE_BYTES ((LSF_A + 1u) * LSF_N)          // 198
-#define LSF_FORS_BYTES      (LSF_K * LSF_FORS_TREE_BYTES)   // 3,168
-#define LSF_WOTS_BYTES      (4u + LSF_V * LSF_N)            // 652: a counter and 36 chain values
+#define LSF_FORS_TREE_BYTES ((LSF_A + 1u) * LSF_N)         // 198
+#define LSF_FORS_BYTES      (LSF_K * LSF_FORS_TREE_BYTES)  // 3,168
+#define LSF_WOTS_BYTES      (4u + LSF_V * LSF_N)           // 652: a counter and 36 chain values
 #define LSF_LAYER_BYTES(h)  (LSF_WOTS_BYTES + (h) * LSF_N)
-#define LSF_SIG_BYTES       (LSF_N + LSF_FORS_BYTES + LSF_LAYER_BYTES(LSF_H0) + LSF_LAYER_BYTES(LSF_H1) + LSF_LAYER_BYTES(LSF_HTOP))
-#define LSF_OFF_FORS        LSF_N
-#define LSF_OFF_LAYER0      (LSF_OFF_FORS + LSF_FORS_BYTES)
-#define LSF_OFF_LAYER1      (LSF_OFF_LAYER0 + LSF_LAYER_BYTES(LSF_H0))
-#define LSF_OFF_LAYER2      (LSF_OFF_LAYER1 + LSF_LAYER_BYTES(LSF_H1))
-#define LSF_OFF_TOP_PATH    (LSF_OFF_LAYER2 + LSF_WOTS_BYTES)             // the kept subtree's 10 siblings
-#define LSF_OFF_SURROGATES  (LSF_OFF_TOP_PATH + LSF_KEPT_B * LSF_N)       // the 8 surrogates
+#define LSF_SIG_BYTES \
+    (LSF_N + LSF_FORS_BYTES + LSF_LAYER_BYTES(LSF_H0) + LSF_LAYER_BYTES(LSF_H1) + LSF_LAYER_BYTES(LSF_HTOP))
+#define LSF_OFF_FORS       LSF_N
+#define LSF_OFF_LAYER0     (LSF_OFF_FORS + LSF_FORS_BYTES)
+#define LSF_OFF_LAYER1     (LSF_OFF_LAYER0 + LSF_LAYER_BYTES(LSF_H0))
+#define LSF_OFF_LAYER2     (LSF_OFF_LAYER1 + LSF_LAYER_BYTES(LSF_H1))
+#define LSF_OFF_TOP_PATH   (LSF_OFF_LAYER2 + LSF_WOTS_BYTES)  // the kept subtree's 10 siblings
+#define LSF_OFF_SURROGATES (LSF_OFF_TOP_PATH + LSF_KEPT_B * LSF_N)  // the 8 surrogates
 
 LSF_STATIC_ASSERT(LSF_SIG_BYTES == 5646u, signature_is_5646_bytes);
 LSF_STATIC_ASSERT(LSF_PK_BYTES == 36u && LSF_MSG_BYTES == 36u && LSF_H == 28u, key_message_and_height);
-LSF_STATIC_ASSERT(LSF_FORS_TREE_BYTES == 198u && LSF_FORS_BYTES == 3168u && LSF_WOTS_BYTES == 652u, fors_and_wots_sizes);
-LSF_STATIC_ASSERT(LSF_LAYER_BYTES(LSF_H0) == 742u && LSF_LAYER_BYTES(LSF_H1) == 742u && LSF_LAYER_BYTES(LSF_HTOP) == 976u, layer_sizes);
+LSF_STATIC_ASSERT(LSF_FORS_TREE_BYTES == 198u && LSF_FORS_BYTES == 3168u && LSF_WOTS_BYTES == 652u,
+                  fors_and_wots_sizes);
+LSF_STATIC_ASSERT(
+    LSF_LAYER_BYTES(LSF_H0) == 742u && LSF_LAYER_BYTES(LSF_H1) == 742u && LSF_LAYER_BYTES(LSF_HTOP) == 976u,
+    layer_sizes);
 LSF_STATIC_ASSERT(LSF_OFF_FORS == 18u && LSF_OFF_LAYER0 == 3186u && LSF_OFF_LAYER1 == 3928u && LSF_OFF_LAYER2 == 4670u,
                   signature_offsets);
 LSF_STATIC_ASSERT(LSF_OFF_TOP_PATH == 5322u && LSF_OFF_SURROGATES == 5502u
                       && LSF_OFF_SURROGATES + LSF_SURROGATES * LSF_N == LSF_SIG_BYTES,
                   the_surrogates_end_the_signature);
-LSF_STATIC_ASSERT(LSF_HTOP > LSF_KEPT_B && LSF_KEPT == 1024u && LSF_SURROGATES == 8u, the_kept_subtree_and_its_surrogates);
+LSF_STATIC_ASSERT(LSF_HTOP > LSF_KEPT_B && LSF_KEPT == 1024u && LSF_SURROGATES == 8u,
+                  the_kept_subtree_and_its_surrogates);
 
 // ---- The digest's fields (ref.py, digest): bytes 0 .. 19 are the 16 FORS indices of 10 bits, most significant
 // first; bytes 20 .. 22, modulo 2^23, the tree of the bottom layer; byte 23, modulo 2^5, its leaf. The index
 // is tree << 5 | leaf, 28 bits, the bottom layer lowest. ----
-#define LSF_DIGEST_FORS_BYTES (LSF_K * LSF_A / 8u)              // 20
-#define LSF_DIGEST_TB         ((LSF_H - LSF_H0 + 7u) / 8u)      // 3 bytes of tree
-#define LSF_DIGEST_LB         ((LSF_H0 + 7u) / 8u)              // 1 byte of leaf
-LSF_STATIC_ASSERT(LSF_K * LSF_A == 160u && LSF_DIGEST_FORS_BYTES == 20u, the_fors_indices_are_20_whole_bytes);
+#define LSF_DIGEST_FORS_BYTES (LSF_K * LSF_A / 8u)          // 20
+#define LSF_DIGEST_TB         ((LSF_H - LSF_H0 + 7u) / 8u)  // 3 bytes of tree
+#define LSF_DIGEST_LB         ((LSF_H0 + 7u) / 8u)  // 1 byte of leaf
+LSF_STATIC_ASSERT(LSF_K *LSF_A == 160u && LSF_DIGEST_FORS_BYTES == 20u, the_fors_indices_are_20_whole_bytes);
 LSF_STATIC_ASSERT(LSF_DIGEST_TB == 3u && LSF_DIGEST_LB == 1u, digest_index_is_3_and_1_bytes);
 LSF_STATIC_ASSERT(LSF_DIGEST_FORS_BYTES + LSF_DIGEST_TB + LSF_DIGEST_LB <= 32u, digest_fields_fit_32_bytes);
 LSF_STATIC_ASSERT(LSF_H < 32u && LSF_A <= 16u, an_index_fits_32_bits_and_a_fors_index_16);
@@ -132,31 +140,33 @@ LSF_STATIC_ASSERT(LSF_H < 32u && LSF_A <= 16u, an_index_fits_32_bits_and_a_fors_
 
 // One secrets call read to its end: the absorb gives the first block, each further block is one more.
 #define LSF_SECRETS_PERMS(count) (((count) * LSF_N + LSF_RATE - 1u) / LSF_RATE)
-#define LSF_PERMS_WOTS_SECRETS   LSF_SECRETS_PERMS(LSF_V)                 // 5
-#define LSF_PERMS_FORS_SECRETS   LSF_SECRETS_PERMS(1u << LSF_A)           // 136
-#define LSF_PERMS_SURROGATES     LSF_SECRETS_PERMS(LSF_SURROGATES)        // 2
-#define LSF_PERMS_WOTS_PK        LSF_HASH_PERMS(LSF_HEAD_BYTES + LSF_V * LSF_N)   // 6
-#define LSF_PERMS_FORS_KEY       LSF_HASH_PERMS(LSF_HEAD_BYTES + LSF_K * LSF_N)   // 3
+#define LSF_PERMS_WOTS_SECRETS   LSF_SECRETS_PERMS(LSF_V)                        // 5
+#define LSF_PERMS_FORS_SECRETS   LSF_SECRETS_PERMS(1u << LSF_A)                  // 136
+#define LSF_PERMS_SURROGATES     LSF_SECRETS_PERMS(LSF_SURROGATES)               // 2
+#define LSF_PERMS_WOTS_PK        LSF_HASH_PERMS(LSF_HEAD_BYTES + LSF_V * LSF_N)  // 6
+#define LSF_PERMS_FORS_KEY       LSF_HASH_PERMS(LSF_HEAD_BYTES + LSF_K * LSF_N)  // 3
 // A one-time key (a leaf of a tree): its secrets, 36 chains of 15 steps, its public key.
-#define LSF_PERMS_LEAF           (LSF_PERMS_WOTS_SECRETS + LSF_V * (LSF_CHAIN - 1u) + LSF_PERMS_WOTS_PK)   // 551
+#define LSF_PERMS_LEAF (LSF_PERMS_WOTS_SECRETS + LSF_V * (LSF_CHAIN - 1u) + LSF_PERMS_WOTS_PK)  // 551
 // A FORS tree: its secrets, 1,024 leaves, 1,023 nodes.
-#define LSF_PERMS_FORS_TREE      (LSF_PERMS_FORS_SECRETS + (1u << LSF_A) + ((1u << LSF_A) - 1u))          // 2,183
+#define LSF_PERMS_FORS_TREE (LSF_PERMS_FORS_SECRETS + (1u << LSF_A) + ((1u << LSF_A) - 1u))  // 2,183
 // A lower tree of height h, rebuilt: its leaves and its nodes.
-#define LSF_PERMS_TREE(h)        ((1u << (h)) * LSF_PERMS_LEAF + ((1u << (h)) - 1u))                       // 17,663
+#define LSF_PERMS_TREE(h) ((1u << (h)) * LSF_PERMS_LEAF + ((1u << (h)) - 1u))  // 17,663
 // The verifier: the digest, FORS (16 x (a leaf and 10 nodes), the key), per layer an encoding, the chain steps
 // left (540 - 340), the one-time public key, and a node per level.
-#define LSF_PERMS_VERIFY                                                                             \
-    (1u + LSF_K * (LSF_A + 1u) + LSF_PERMS_FORS_KEY                                                  \
-     + LSF_LAYERS * (1u + LSF_V * (LSF_CHAIN - 1u) - LSF_T + LSF_PERMS_WOTS_PK) + LSF_H)             // 829
+#define LSF_PERMS_VERIFY                            \
+    (1u + LSF_K * (LSF_A + 1u) + LSF_PERMS_FORS_KEY \
+     + LSF_LAYERS * (1u + LSF_V * (LSF_CHAIN - 1u) - LSF_T + LSF_PERMS_WOTS_PK) + LSF_H)  // 829
 // Key generation without what the store adds: P and SK.prf, 1,024 one-time keys, 1,023 nodes, the
 // surrogates, a node per surrogate.
-#define LSF_PERMS_KEYGEN (1u + LSF_KEPT * LSF_PERMS_LEAF + (LSF_KEPT - 1u) + LSF_PERMS_SURROGATES + LSF_SURROGATES)  // 565,258
+#define LSF_PERMS_KEYGEN \
+    (1u + LSF_KEPT * LSF_PERMS_LEAF + (LSF_KEPT - 1u) + LSF_PERMS_SURROGATES + LSF_SURROGATES)  // 565,258
 
 LSF_STATIC_ASSERT(LSF_PERMS_WOTS_SECRETS == 5u && LSF_PERMS_FORS_SECRETS == 136u && LSF_PERMS_SURROGATES == 2u,
                   secrets_take_5_136_and_2_permutations);
-LSF_STATIC_ASSERT(LSF_V * LSF_N == 648u && (1u << LSF_A) * LSF_N == 18432u && LSF_SURROGATES * LSF_N == 144u,
+LSF_STATIC_ASSERT(LSF_V *LSF_N == 648u && (1u << LSF_A) * LSF_N == 18432u && LSF_SURROGATES * LSF_N == 144u,
                   secrets_are_648_18432_and_144_bytes);
-LSF_STATIC_ASSERT(LSF_PERMS_WOTS_PK == 6u && LSF_PERMS_FORS_KEY == 3u && LSF_PERMS_LEAF == 551u, a_one_time_key_is_551_permutations);
+LSF_STATIC_ASSERT(LSF_PERMS_WOTS_PK == 6u && LSF_PERMS_FORS_KEY == 3u && LSF_PERMS_LEAF == 551u,
+                  a_one_time_key_is_551_permutations);
 LSF_STATIC_ASSERT(LSF_PERMS_FORS_TREE == 2183u && LSF_PERMS_TREE(LSF_H0) == 17663u && LSF_PERMS_TREE(LSF_H1) == 17663u,
                   a_fors_tree_and_a_lower_tree);
 LSF_STATIC_ASSERT(LSF_PERMS_VERIFY == 829u && LSF_PERMS_KEYGEN == 565258u, verification_and_key_generation);
@@ -187,8 +197,8 @@ typedef struct {
 
 // ADRS(layer, tree, type, keypair, word2, word3), 22 bytes. A tree index is under 2^23, so the tree's four
 // high bytes are zero; layer and type are one byte.
-void lsf_adrs(uint8_t out[LSF_ADRS_BYTES], uint32_t layer, uint32_t tree, uint32_t type, uint32_t keypair, uint32_t word2,
-              uint32_t word3);
+void lsf_adrs(uint8_t out[LSF_ADRS_BYTES], uint32_t layer, uint32_t tree, uint32_t type, uint32_t keypair,
+              uint32_t word2, uint32_t word3);
 
 // The frame of a message, 42 bytes: 0x00 || 0x28 || the context. (For tests and reports; the hashes that use
 // it are inside.)
@@ -225,8 +235,8 @@ void lsf_sponge_absorb(lsf_sponge_t *c, const uint8_t *in, uint32_t len);
 void lsf_sponge_final(lsf_sponge_t *c, uint8_t pad, uint8_t *out, uint32_t out_len);
 // lsf_sponge_init, then P || ADRS(layer, tree, type, keypair, word2, word3) absorbed: the start of a Th of any
 // length. Then lsf_sponge_absorb(x ...) and lsf_sponge_final(c, 0x01, out, LSF_N).
-void lsf_sponge_adrs(lsf_sponge_t *c, const uint8_t P[LSF_N], uint32_t layer, uint32_t tree, uint32_t type, uint32_t keypair,
-                     uint32_t word2, uint32_t word3);
+void lsf_sponge_adrs(lsf_sponge_t *c, const uint8_t P[LSF_N], uint32_t layer, uint32_t tree, uint32_t type,
+                     uint32_t keypair, uint32_t word2, uint32_t word3);
 
 // ---- Secrets: one SHAKE256 call, read secret by secret ----
 //
@@ -273,8 +283,8 @@ extern uint32_t g_lsf_fault_absorb;
 
 // The call SHAKE256(P || ADRS(layer, tree, type, keypair, word2, word3) || seed), to be read to `count`
 // secrets (more than LSF_SECRETS_MAX: none). One permutation.
-void lsf_secrets_init(lsf_secrets_t *x, const uint8_t P[LSF_N], const uint8_t seed[LSF_SEED_BYTES], uint32_t layer, uint32_t tree,
-                      uint32_t type, uint32_t keypair, uint32_t word2, uint32_t word3, uint32_t count);
+void lsf_secrets_init(lsf_secrets_t *x, const uint8_t P[LSF_N], const uint8_t seed[LSF_SEED_BYTES], uint32_t layer,
+                      uint32_t tree, uint32_t type, uint32_t keypair, uint32_t word2, uint32_t word3, uint32_t count);
 // The 36 chain starts of the one-time key (layer, tree, leaf): ADRS(layer, tree, WOTS_PRF, leaf). 5
 // permutations when read to the end (this call 1, lsf_secrets_next 4).
 void lsf_wots_secrets(lsf_secrets_t *x, const lsf_key_t *k, uint32_t layer, uint32_t tree, uint32_t leaf);
@@ -345,8 +355,8 @@ typedef struct {
     uint8_t  node[LSF_TREEHASH_NODES][LSF_N];
     uint8_t  level[LSF_TREEHASH_NODES];
     uint32_t sp;
-    uint32_t next;     // the next leaf to push
-    uint32_t target;   // the leaf whose path is collected
+    uint32_t next;    // the next leaf to push
+    uint32_t target;  // the leaf whose path is collected
     uint32_t height;
     uint32_t base;
 } lsf_treehash_t;
@@ -362,7 +372,8 @@ void lsf_treehash_push(lsf_treehash_t *th, lsf_tpl_t *t_node, const uint8_t leaf
 
 // The FORS key of the bottom leaf (tree, leaf): Th(P, ADRS(0, tree, FORS_ROOTS, leaf), the 16 roots), what the
 // bottom one-time key signs. 3 permutations.
-void lsf_fors_key(const uint8_t P[LSF_N], uint32_t tree, uint32_t leaf, const uint8_t roots[LSF_K * LSF_N], uint8_t out[LSF_N]);
+void lsf_fors_key(const uint8_t P[LSF_N], uint32_t tree, uint32_t leaf, const uint8_t roots[LSF_K * LSF_N],
+                  uint8_t out[LSF_N]);
 
 // ---- The randomizer and the digest ----
 
@@ -378,7 +389,8 @@ typedef struct {
     lsf_tpl_t t;
     uint8_t   P6[6];  // P's first 6 bytes, which share the attempt's words with R
 } lsf_digest_t;
-void lsf_digest_init(lsf_digest_t *d, const uint8_t P[LSF_N], const uint8_t root[LSF_N], const uint8_t m[LSF_MSG_BYTES]);
+void lsf_digest_init(lsf_digest_t *d, const uint8_t P[LSF_N], const uint8_t root[LSF_N],
+                     const uint8_t m[LSF_MSG_BYTES]);
 void lsf_digest(lsf_digest_t *d, const uint8_t R[LSF_N], uint32_t *index, uint16_t indices[LSF_K]);
 
 // (tree, leaf) of an index at a layer (0 bottom, 1 middle, 2 top; more is taken as 2): layer 0 (index >> 5,

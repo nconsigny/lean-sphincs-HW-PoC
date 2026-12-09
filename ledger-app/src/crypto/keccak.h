@@ -51,7 +51,7 @@ void keccak_permute_from(uint32_t out[50], const uint32_t in[50]);
 // function behind it must not be called directly (safety review 2026-11-11, finding F6).
 void keccak_wipe_words(uint32_t *p, uint32_t words);
 #define KECCAK_WIPE_WORDS_OK(words) ((words) > 0 && (words) % 3 == 0)
-#define keccak_wipe(p, words)                                                                          \
+#define keccak_wipe(p, words)                                                                                      \
     ((void) sizeof(struct { int words_ok : (KECCAK_WIPE_WORDS_OK(words) ? 1 : -1); }), /* constant, or no build */ \
      keccak_wipe_words((p), (words)))
 
@@ -118,7 +118,7 @@ static inline uint32_t keccak_lane_get_hi(const uint32_t *s, uint32_t lane) {
 static inline uint32_t keccak_get_byte(const uint32_t *s, uint32_t i) {
     uint32_t e = (s[2 * (i / 8)] >> (4 * (i % 8))) & 15u;
     uint32_t o = (s[2 * (i / 8) + 1] >> (4 * (i % 8))) & 15u;
-    uint32_t x = e | (o << 8);            // each nibble's bits spread to every other bit
+    uint32_t x = e | (o << 8);  // each nibble's bits spread to every other bit
     x = (x | (x << 2)) & 0x3333u;
     x = (x | (x << 1)) & 0x5555u;
     return (x & 0xFFu) | (x >> 7);

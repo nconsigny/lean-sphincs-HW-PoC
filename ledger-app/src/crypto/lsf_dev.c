@@ -68,10 +68,11 @@ static bool equal(const uint8_t *a, const uint8_t *b, uint32_t len) {
 
 // The first 8 bytes of Keccak-256(tag (4) || P (18, or zeros) || index (4) || data).
 #define CHECK8_PERMS(len) LSF_HASH_PERMS(4u + LSF_N + 4u + (len))
-static void check8(const char tag[4], const uint8_t *P, uint32_t index, const uint8_t *data, uint32_t len, uint8_t out[8]) {
+static void check8(const char tag[4], const uint8_t *P, uint32_t index, const uint8_t *data, uint32_t len,
+                   uint8_t out[8]) {
     static const uint8_t zeros[LSF_N] = {0};
-    lsf_sponge_t c;
-    uint8_t      ix[4];
+    lsf_sponge_t         c;
+    uint8_t              ix[4];
     put_be32(ix, index);
     lsf_sponge_init(&c);
     lsf_sponge_absorb(&c, (const uint8_t *) tag, 4);
@@ -117,18 +118,19 @@ LSF_STATIC_ASSERT(HDR_P == 52u && HDR_PRF == 70u && HDR_ROOT == 102u && HDR_SUR 
                       && HDR_BYTES == 272u && HDR_BYTES <= LSF_PAGE,
                   header_layout);
 LSF_STATIC_ASSERT(HDR_VERSION == 3u && LSF_SCHEME_ID == 0x898685D6u && LSF_N == 18u && LSF_HTOP == 18u && LSF_H1 == 5u
-                      && LSF_H0 == 5u && LSF_K == 16u && LSF_A == 10u && LSF_V == 36u && LSF_CHAIN == 16u && LSF_T == 340u
-                      && LSF_KEPT_B == 10u && LSF_MSG_BYTES == 36u && LSF_SEED_BYTES == 32u && LSF_PRF_BYTES == 32u,
+                      && LSF_H0 == 5u && LSF_K == 16u && LSF_A == 10u && LSF_V == 36u && LSF_CHAIN == 16u
+                      && LSF_T == 340u && LSF_KEPT_B == 10u && LSF_MSG_BYTES == 36u && LSF_SEED_BYTES == 32u
+                      && LSF_PRF_BYTES == 32u,
                   header_version_3_is_this_scheme_revision_and_parameter_set);
 #define MODE_BYTE   ((uint8_t) (LSF_TEST_MODE ? 0x54 : 0x44))  // 'T' or 'D'
 
 // What the store's checks cost, in permutations: a header 3, a page of the subtree 4, a tag record 1. With
 // 28 one-time keys they make the largest unit (lsf_dev.h).
-LSF_STATIC_ASSERT(CHECK8_PERMS(HDR_DATA) == 3u && CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N) == 4u
-                      && CHECK8_PERMS(2u * LSF_N + 5u) == 1u
-                      && LSF_NODES_PER_PG * LSF_PERMS_LEAF + CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N) + CHECK8_PERMS(HDR_DATA)
-                             == LSF_UNIT_MAX,
-                  permutations_of_the_store_checks);
+LSF_STATIC_ASSERT(
+    CHECK8_PERMS(HDR_DATA) == 3u && CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N) == 4u && CHECK8_PERMS(2u * LSF_N + 5u) == 1u
+        && LSF_NODES_PER_PG * LSF_PERMS_LEAF + CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N) + CHECK8_PERMS(HDR_DATA)
+               == LSF_UNIT_MAX,
+    permutations_of_the_store_checks);
 
 static void hdr_write(lsf_dev_t *d) {
     uint8_t h[HDR_BYTES];
@@ -675,7 +677,7 @@ static void fail(lsf_dev_t *d) {
 }
 
 // The checks a signature must have passed; the middle tree's is asked for where it applies.
-#define CHECKS_ALWAYS                                                                          \
+#define CHECKS_ALWAYS                                                                                        \
     (LSF_CK_TOP_LEAF | (LSF_CM_DOUBLE_FORS ? LSF_CK_FORS : 0u) | (LSF_CM_DOUBLE_BOTTOM ? LSF_CK_BOTTOM : 0u) \
      | (LSF_CM_COUNTER_RECHECK ? LSF_CK_COUNTER0 * 7u : 0u))
 

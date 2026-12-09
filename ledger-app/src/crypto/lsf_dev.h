@@ -72,25 +72,25 @@
 #define LSF_TEST_MODE 0
 #endif
 
-#define LSF_PAGE          512u
-#define LSF_HDR_OFF       0u
-#define LSF_TREE_OFF      (2u * LSF_PAGE)
-#define LSF_NODES         (2u * LSF_KEPT - 1u)                 // 2,047
-#define LSF_NODES_PER_PG  28u
-#define LSF_TREE_PAGES    ((LSF_NODES + LSF_NODES_PER_PG - 1u) / LSF_NODES_PER_PG)  // 74
-#define LSF_LEAF_PAGES    (LSF_KEPT / LSF_NODES_PER_PG)        // 36 pages of leaves only
-#define LSF_RING_OFF      (LSF_TREE_OFF + LSF_TREE_PAGES * LSF_PAGE)
-#define LSF_RING_SLOTS    32u
-#define LSF_TAG_OFF       (LSF_RING_OFF + LSF_RING_SLOTS * LSF_PAGE)
-#define LSF_TAG_SLOT      32u
-#define LSF_TAGS_PER_PG   (LSF_PAGE / LSF_TAG_SLOT)            // 16
-#define LSF_TAG_PAGES     (LSF_KEPT / LSF_TAGS_PER_PG)         // 64
-#define LSF_STORE_BYTES   (LSF_TAG_OFF + LSF_TAG_PAGES * LSF_PAGE)
+#define LSF_PAGE         512u
+#define LSF_HDR_OFF      0u
+#define LSF_TREE_OFF     (2u * LSF_PAGE)
+#define LSF_NODES        (2u * LSF_KEPT - 1u)  // 2,047
+#define LSF_NODES_PER_PG 28u
+#define LSF_TREE_PAGES   ((LSF_NODES + LSF_NODES_PER_PG - 1u) / LSF_NODES_PER_PG)  // 74
+#define LSF_LEAF_PAGES   (LSF_KEPT / LSF_NODES_PER_PG)                             // 36 pages of leaves only
+#define LSF_RING_OFF     (LSF_TREE_OFF + LSF_TREE_PAGES * LSF_PAGE)
+#define LSF_RING_SLOTS   32u
+#define LSF_TAG_OFF      (LSF_RING_OFF + LSF_RING_SLOTS * LSF_PAGE)
+#define LSF_TAG_SLOT     32u
+#define LSF_TAGS_PER_PG  (LSF_PAGE / LSF_TAG_SLOT)     // 16
+#define LSF_TAG_PAGES    (LSF_KEPT / LSF_TAGS_PER_PG)  // 64
+#define LSF_STORE_BYTES  (LSF_TAG_OFF + LSF_TAG_PAGES * LSF_PAGE)
 
 LSF_STATIC_ASSERT(LSF_NODES == 2047u && LSF_TREE_PAGES == 74u && LSF_LEAF_PAGES == 36u && LSF_TAG_PAGES == 64u,
                   store_pages);
 LSF_STATIC_ASSERT(LSF_RING_OFF == 38912u && LSF_TAG_OFF == 55296u && LSF_STORE_BYTES == 88064u, store_layout);
-LSF_STATIC_ASSERT(LSF_NODES_PER_PG * LSF_N + 8u <= LSF_PAGE && LSF_KEPT % LSF_TAGS_PER_PG == 0u, store_pages_fit);
+LSF_STATIC_ASSERT(LSF_NODES_PER_PG *LSF_N + 8u <= LSF_PAGE && LSF_KEPT % LSF_TAGS_PER_PG == 0u, store_pages_fit);
 
 #ifndef LSF_CM_TOP_TAGS
 #define LSF_CM_TOP_TAGS 1
@@ -134,16 +134,16 @@ LSF_STATIC_ASSERT(LSF_NODES_PER_PG * LSF_N + 8u <= LSF_PAGE && LSF_KEPT % LSF_TA
 //   walk is disturbed. The signature is released: it is valid, under another randomizer.
 enum {
     LSF_FP_NONE = 0,
-    LSF_FP_FORS_KEY = 1,     // FORS tree 0, first computation: the FORS key changes
-    LSF_FP_BOTTOM_ROOT = 2,  // the bottom tree, first computation: its root changes
-    LSF_FP_MIDDLE_ROOT = 3,  // the middle tree, first computation: likewise
-    LSF_FP_COUNTER0 = 4,     // the least counter of layer 0 (then 5: layer 1, 6: the top layer) is skipped
-    LSF_FP_FORS_KEY2 = 7,    // FORS tree 0, second computation
-    LSF_FP_BOTTOM_ROOT2 = 8, // the bottom tree, second computation
-    LSF_FP_CUT_AFTER_TAG = 9,  // not a fault: signing stops right after the tag write (a power cut there)
-    LSF_FP_MIDDLE_ROOT2 = 10,  // the middle tree, second computation (at a top leaf's first signature)
-    LSF_FP_TOP_SIBLING = 11,   // the top path's first node (height 0, from the kept subtree), in the signature
-    LSF_FP_SURROGATE = 12,     // the top path's last node (the last surrogate), in the signature
+    LSF_FP_FORS_KEY = 1,          // FORS tree 0, first computation: the FORS key changes
+    LSF_FP_BOTTOM_ROOT = 2,       // the bottom tree, first computation: its root changes
+    LSF_FP_MIDDLE_ROOT = 3,       // the middle tree, first computation: likewise
+    LSF_FP_COUNTER0 = 4,          // the least counter of layer 0 (then 5: layer 1, 6: the top layer) is skipped
+    LSF_FP_FORS_KEY2 = 7,         // FORS tree 0, second computation
+    LSF_FP_BOTTOM_ROOT2 = 8,      // the bottom tree, second computation
+    LSF_FP_CUT_AFTER_TAG = 9,     // not a fault: signing stops right after the tag write (a power cut there)
+    LSF_FP_MIDDLE_ROOT2 = 10,     // the middle tree, second computation (at a top leaf's first signature)
+    LSF_FP_TOP_SIBLING = 11,      // the top path's first node (height 0, from the kept subtree), in the signature
+    LSF_FP_SURROGATE = 12,        // the top path's last node (the last surrogate), in the signature
     LSF_FP_FORS_SECRETS = 13,     // the squeeze of FORS tree 0's secrets, first computation
     LSF_FP_FORS_SECRETS2 = 14,    // the same, second computation
     LSF_FP_BOTTOM_SECRETS = 15,   // the squeeze of the chain starts of the bottom tree's signing key, first build
@@ -162,8 +162,9 @@ enum {
     LSF_FP_SKIP_FORS2 = 28,       // the second computation of the FORS key is not made
     LSF_FP_SKIP_BOTTOM2 = 29,     // the second build of the bottom tree is not made
     LSF_FP_SKIP_MIDDLE2 = 30,     // the second build of the middle tree is not made (a top leaf's first signature)
-    LSF_FP_SKIP_RECHECK0 = 31,    // the second counter search of layer 0 (then 32: layer 1, 33: the top layer) is not made
-    LSF_FP_WALK = 34,             // the base of the randomizer walk, one bit (not covered: a valid signature is released)
+    LSF_FP_SKIP_RECHECK0 =
+        31,            // the second counter search of layer 0 (then 32: layer 1, 33: the top layer) is not made
+    LSF_FP_WALK = 34,  // the base of the randomizer walk, one bit (not covered: a valid signature is released)
     LSF_FP_N
 };
 #if LSF_FAULT_HOOK
@@ -176,7 +177,7 @@ extern uint32_t g_lsf_fault;
 // generation (LSF_UNIT_MAX = 15,435 permutations: 28 one-time keys of 551, the page's check, the header's);
 // in signing, a run of LSF_GRIND_UNIT attempts of the walk and the tag read (4,097), or a run of 4,096
 // counters; a FORS tree is 2,183.
-#define LSF_SLICE 60000u
+#define LSF_SLICE    60000u
 #define LSF_UNIT_MAX (LSF_NODES_PER_PG * LSF_PERMS_LEAF + 7u)
 LSF_STATIC_ASSERT(LSF_UNIT_MAX == 15435u, the_largest_unit_is_a_page_of_28_one_time_keys);
 // Attempts of the randomizer walk in one unit of signing (one permutation each). An option for the
@@ -230,7 +231,7 @@ enum { LSF_TAG_OFF_STATE = 0, LSF_TAG_EMPTY = 1, LSF_TAG_VALID = 2 };
 #define LSF_CK_COUNTER0 0x08u  // the least counter of layer 0 found twice (0x10: layer 1, 0x20: the top layer)
 #define LSF_CK_TOP_LEAF 0x40u  // the top one-time key equals the cached leaf
 // The countermeasures compiled in, as INFO reports them.
-#define LSF_CM_FLAGS                                                                                             \
+#define LSF_CM_FLAGS                                                                                            \
     ((LSF_CM_TOP_TAGS ? 0x01u : 0u) | (LSF_CM_DOUBLE_MIDDLE ? 0x02u : 0u) | (LSF_CM_DOUBLE_BOTTOM ? 0x04u : 0u) \
      | (LSF_CM_DOUBLE_FORS ? 0x08u : 0u) | (LSF_CM_COUNTER_RECHECK ? 0x10u : 0u) | (LSF_FAULT_HOOK ? 0x80u : 0u))
 
@@ -254,15 +255,15 @@ typedef struct {
             uint8_t        msg[LSF_N];
             uint8_t        x[LSF_V];
             uint16_t       leaves[LSF_K];
-            uint8_t        roots[LSF_K * LSF_N];        // the 16 FORS roots
-            uint8_t        roots2[LSF_K * LSF_N];       // the FORS roots computed again
-            uint8_t        x2[LSF_V];                   // the digits of the counter search run again
-            uint8_t        tag_root[LSF_N];             // the top leaf's tag: what its key signed first
-            uint32_t       idx;                         // the index of the digest, 28 bits
+            uint8_t        roots[LSF_K * LSF_N];   // the 16 FORS roots
+            uint8_t        roots2[LSF_K * LSF_N];  // the FORS roots computed again
+            uint8_t        x2[LSF_V];              // the digits of the counter search run again
+            uint8_t        tag_root[LSF_N];        // the top leaf's tag: what its key signed first
+            uint32_t       idx;                    // the index of the digest, 28 bits
             uint32_t       attempts;
             uint32_t       phase, c, layer, counter, counter2;
-            uint32_t       tag_state, tag_counter;      // the tag as read when the walk ended
-            uint32_t       checks;                      // LSF_CK_*
+            uint32_t       tag_state, tag_counter;  // the tag as read when the walk ended
+            uint32_t       checks;                  // LSF_CK_*
             lsf_treehash_t th;
         } s;
     } u;
@@ -278,8 +279,8 @@ int lsf_dev_keygen_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]);
 int lsf_dev_keygen_step(lsf_dev_t *d, uint32_t budget);
 
 // Signing of a 36-byte message; then steps until LSF_OK, when the signature can be read.
-int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t m[LSF_MSG_BYTES]);
-int lsf_dev_sign_step(lsf_dev_t *d, uint32_t budget);
+int            lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t m[LSF_MSG_BYTES]);
+int            lsf_dev_sign_step(lsf_dev_t *d, uint32_t budget);
 const uint8_t *lsf_dev_signature(const lsf_dev_t *d);
 
 // Erases the key, the subtree, the counter and the tags.

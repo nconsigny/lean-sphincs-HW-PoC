@@ -64,8 +64,8 @@ static void put_be32(uint8_t *p, uint32_t v) {
 }
 
 // ADRS: layer (1) | tree (8) | type (1) | key pair (4) | word2 (4) | word3 (4), big-endian.
-void lsf_adrs(uint8_t out[LSF_ADRS_BYTES], uint32_t layer, uint32_t tree, uint32_t type, uint32_t keypair, uint32_t word2,
-              uint32_t word3) {
+void lsf_adrs(uint8_t out[LSF_ADRS_BYTES], uint32_t layer, uint32_t tree, uint32_t type, uint32_t keypair,
+              uint32_t word2, uint32_t word3) {
     out[0] = (uint8_t) layer;
     put_be32(out + 1, 0);  // the high 4 bytes of the 8-byte tree field
     put_be32(out + 5, tree);
@@ -80,7 +80,7 @@ void lsf_adrs(uint8_t out[LSF_ADRS_BYTES], uint32_t layer, uint32_t tree, uint32
 // The block of a Th is P (bytes 0 .. 17) | layer (18) | tree (19 .. 26) | type (27) | key pair (28 .. 31) |
 // word2 (32 .. 35) | word3 (36 .. 39) | x (40 ..). Bytes 0 .. 31 are four whole lanes, the template's; a call
 // fills the words from TPL_W0 on.
-#define TPL_HEAD 32u            // bytes of the block a template fixes
+#define TPL_HEAD 32u  // bytes of the block a template fixes
 #define TPL_W0   (TPL_HEAD / 4u)  // the first word of a call
 LSF_STATIC_ASSERT(TPL_HEAD == LSF_N + 14u && TPL_HEAD % 8u == 0u && TPL_HEAD + 8u == LSF_HEAD_BYTES,
                   a_template_is_p_and_the_address_up_to_the_key_pair);
@@ -107,7 +107,8 @@ static void tpl_run(lsf_tpl_t *t, uint32_t w0, const uint32_t *var, uint32_t nw,
     // st and o are not wiped here: lsf_dev scrubs the stack after every step (lsf_stack_scrub).
 }
 
-void lsf_tpl_init(lsf_tpl_t *t, const uint8_t P[LSF_N], uint32_t layer, uint32_t tree, uint32_t type, uint32_t keypair) {
+void lsf_tpl_init(lsf_tpl_t *t, const uint8_t P[LSF_N], uint32_t layer, uint32_t tree, uint32_t type,
+                  uint32_t keypair) {
     uint32_t blk[34];
     uint8_t *b = (uint8_t *) blk;
     uint8_t  adrs[LSF_ADRS_BYTES];
@@ -195,8 +196,8 @@ void lsf_sponge_final(lsf_sponge_t *c, uint8_t pad, uint8_t *out, uint32_t out_l
     c->used = 0;
 }
 
-void lsf_sponge_adrs(lsf_sponge_t *c, const uint8_t P[LSF_N], uint32_t layer, uint32_t tree, uint32_t type, uint32_t keypair,
-                     uint32_t word2, uint32_t word3) {
+void lsf_sponge_adrs(lsf_sponge_t *c, const uint8_t P[LSF_N], uint32_t layer, uint32_t tree, uint32_t type,
+                     uint32_t keypair, uint32_t word2, uint32_t word3) {
     uint8_t adrs[LSF_ADRS_BYTES];
     lsf_sponge_init(c);
     lsf_sponge_absorb(c, P, LSF_N);
@@ -258,8 +259,8 @@ void lsf_secrets_wipe(lsf_secrets_t *x) {
     x->left = 0;
 }
 
-void lsf_secrets_init(lsf_secrets_t *x, const uint8_t P[LSF_N], const uint8_t seed[LSF_SEED_BYTES], uint32_t layer, uint32_t tree,
-                      uint32_t type, uint32_t keypair, uint32_t word2, uint32_t word3, uint32_t count) {
+void lsf_secrets_init(lsf_secrets_t *x, const uint8_t P[LSF_N], const uint8_t seed[LSF_SEED_BYTES], uint32_t layer,
+                      uint32_t tree, uint32_t type, uint32_t keypair, uint32_t word2, uint32_t word3, uint32_t count) {
     xof_begin(x, P, seed, layer, tree, type, keypair, word2, word3, count <= LSF_SECRETS_MAX ? count * LSF_N : 0);
 }
 
@@ -293,7 +294,8 @@ bool lsf_secrets_next(lsf_secrets_t *x, uint8_t out[LSF_N]) {
 
 void lsf_keys(lsf_key_t *k, const uint8_t seed[LSF_SEED_BYTES]) {
     // "leanSPHINCS", six zero bytes, the profile: in P's place
-    static const uint8_t tag[LSF_N] = {'l', 'e', 'a', 'n', 'S', 'P', 'H', 'I', 'N', 'C', 'S', 0, 0, 0, 0, 0, 0, LSF_KEPT_B};
+    static const uint8_t tag[LSF_N] = {'l', 'e', 'a', 'n', 'S', 'P', 'H', 'I', 'N',
+                                       'C', 'S', 0,   0,   0,   0,   0,   0,   LSF_KEPT_B};
     lsf_secrets_t        x;
     copy_bytes(k->seed, seed, LSF_SEED_BYTES);
     xof_begin(&x, tag, seed, 0, 0, LSF_AT_KEYS, 0, 0, 0, LSF_N + LSF_PRF_BYTES);
@@ -477,7 +479,8 @@ void lsf_treehash_push(lsf_treehash_t *th, lsf_tpl_t *t_node, const uint8_t leaf
 
 // ---- FORS ----
 
-void lsf_fors_key(const uint8_t P[LSF_N], uint32_t tree, uint32_t leaf, const uint8_t roots[LSF_K * LSF_N], uint8_t out[LSF_N]) {
+void lsf_fors_key(const uint8_t P[LSF_N], uint32_t tree, uint32_t leaf, const uint8_t roots[LSF_K * LSF_N],
+                  uint8_t out[LSF_N]) {
     lsf_sponge_t c;
     lsf_sponge_adrs(&c, P, 0, tree, LSF_AT_FORS_ROOTS, leaf, 0, 0);
     lsf_sponge_absorb(&c, roots, LSF_K * LSF_N);
@@ -510,7 +513,8 @@ void lsf_rand_next(uint8_t R[LSF_N]) {
 
 // The block R (18) | P (18) | root (18) | FRAME (42) | m (36), 132 bytes: words 0 .. 5 (R and P's first 6
 // bytes) are the attempt's.
-void lsf_digest_init(lsf_digest_t *d, const uint8_t P[LSF_N], const uint8_t root[LSF_N], const uint8_t m[LSF_MSG_BYTES]) {
+void lsf_digest_init(lsf_digest_t *d, const uint8_t P[LSF_N], const uint8_t root[LSF_N],
+                     const uint8_t m[LSF_MSG_BYTES]) {
     uint32_t blk[34];
     uint8_t *b = (uint8_t *) blk;
     zero_words(blk, 34);
@@ -609,9 +613,9 @@ bool lsf_verify_top(const uint8_t pk[LSF_PK_BYTES], const uint8_t m[LSF_MSG_BYTE
     // The layers, bottom up: the one-time public key from the signature of msg, then the root of its tree.
     for (uint32_t layer = 0; layer < LSF_LAYERS; layer++) {
         uint32_t h = HEIGHTS[layer];
-        uint32_t counter = ((uint32_t) sig[at] << 24) | ((uint32_t) sig[at + 1] << 16) | ((uint32_t) sig[at + 2] << 8)
-                           | sig[at + 3];
-        uint8_t  x[LSF_V];
+        uint32_t counter =
+            ((uint32_t) sig[at] << 24) | ((uint32_t) sig[at + 1] << 16) | ((uint32_t) sig[at + 2] << 8) | sig[at + 3];
+        uint8_t x[LSF_V];
         lsf_position(index, layer, &tree, &leaf);
         if (layer == LSF_LAYERS - 1u && top_msg != NULL) {
             memcpy(top_msg, msg, LSF_N);  // what the top one-time key signs

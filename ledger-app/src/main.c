@@ -323,9 +323,9 @@ static void handle(const command_t *cmd) {
     }
     switch (cmd->ins) {
         case INS_INFO: {
-            static const uint8_t params[11] = {LSF_N,   LSF_HTOP, LSF_H1,     LSF_H0,          LSF_K,     LSF_A,
-                                               LSF_V,   LSF_CHAIN, LSF_T >> 8, LSF_T & 0xFF,    LSF_KEPT_B};
-            uint8_t out[3 + 11 + 1 + 4 + 1 + 1 + 1];
+            static const uint8_t params[11] = {LSF_N, LSF_HTOP,  LSF_H1,     LSF_H0,       LSF_K,     LSF_A,
+                                               LSF_V, LSF_CHAIN, LSF_T >> 8, LSF_T & 0xFF, LSF_KEPT_B};
+            uint8_t              out[3 + 11 + 1 + 4 + 1 + 1 + 1];
             if (!plain_command(cmd, 0, 0)) {
                 return;
             }
@@ -335,11 +335,12 @@ static void handle(const command_t *cmd) {
             memcpy(out + 3, params, sizeof(params));
             out[14] = G_dev.key_status;
             put_be32(out + 15, G_dev.key_status == LSF_KEY_READY ? G_dev.count : 0);
-            out[19] = (uint8_t) ((LSF_TEST_MODE ? FLAG_TEST_MODE : 0) | (G_dev.op == LSF_OP_KEYGEN ? FLAG_KEYGEN_RUNS : 0)
-                                 | (G_dev.op == LSF_OP_SIGN ? FLAG_SIGN_RUNS : 0)
-                                 | (G_dev.op == LSF_OP_SIG_READY ? FLAG_SIG_READY : 0)
-                                 | (G_dev.load_error == LSF_LOAD_MODE ? FLAG_OTHER_MODE : 0)
-                                 | (G_dev.load_error == LSF_LOAD_TREE ? FLAG_BAD_TREE : 0));
+            out[19] =
+                (uint8_t) ((LSF_TEST_MODE ? FLAG_TEST_MODE : 0) | (G_dev.op == LSF_OP_KEYGEN ? FLAG_KEYGEN_RUNS : 0)
+                           | (G_dev.op == LSF_OP_SIGN ? FLAG_SIGN_RUNS : 0)
+                           | (G_dev.op == LSF_OP_SIG_READY ? FLAG_SIG_READY : 0)
+                           | (G_dev.load_error == LSF_LOAD_MODE ? FLAG_OTHER_MODE : 0)
+                           | (G_dev.load_error == LSF_LOAD_TREE ? FLAG_BAD_TREE : 0));
             out[20] = (uint8_t) G_dev.kg_pages;
             out[21] = (uint8_t) LSF_CM_FLAGS;
             io_send_response_pointer(out, sizeof(out), SW_OK);
@@ -440,8 +441,9 @@ void app_main(void) {
 
     io_init();
     nbgl_useCaseHomeAndSettings(APPNAME, &C_home_pqbench_14px,
-                                LSF_FAULT_HOOK ? "FAULT INJECTION\nemulator only"
-                                               : LSF_TEST_MODE ? "TEST MODE\nunsigned PoC" : "leanSphincs final\nunsigned PoC",
+                                LSF_FAULT_HOOK  ? "FAULT INJECTION\nemulator only"
+                                : LSF_TEST_MODE ? "TEST MODE\nunsigned PoC"
+                                                : "leanSphincs final\nunsigned PoC",
                                 INIT_HOME_PAGE, NULL, NULL, NULL, app_quit);
 
     for (;;) {
