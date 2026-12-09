@@ -1,258 +1,277 @@
-"""Reference signer and verifier of leanSphincs at the h = 28 variant (hypertree 16 + 6 + 6): the
-compatibility oracle of the Ledger port (ledger-app).
+# lean-sphincs commit 898685d (898685d6bc61ae81c58ebc292aaf3f18c593302a), file evm/sphincs.py: the Python
+# implementation of the scheme this app follows, the reference of the tests. Licence: MIT or Apache-2.0.
+# Copied verbatim: nothing below this 6-line header is changed, so `tail -n +7 tests/signer/ref.py` is that file
+# byte for byte. Do not edit it; copy it again if the scheme changes. Its Keccak is pure Python and slow: the
+# tests import it through refx.py, which swaps in pycryptodome's Keccak-256 and SHAKE256 after checking that
+# they agree with the two sponges below.
+"""leanSphincs in Python, used by gen.py to make the EVM test vectors. It is not the specification: that is
+formal/Scheme/Spec.lean, which this file follows definition by definition (Lean's signer also stops its two searches
+after 2^32 attempts). `python3 evm/sphincs.py` signs and verifies one message, in a few minutes."""
 
-Copied verbatim from lean-sphincs evm/gen.py (class Scheme and the helpers above it) at commit
-3219d4a60eff6f85cf652e95063f60d66f98b703; only the import of scripts/scheme.py is replaced by the one
-constant Scheme reads (MESSAGE = 36) and `params()` below builds the set.
+N = 18                    # bytes of a hash value
+LAYERS = (5, 5, 18)       # tree heights, bottom layer first: 28 in all
+K, A = 16, 10             # FORS: K trees of height A
+V, W, T = 36, 16, 340     # WOTS+C: V chains of W positions, digits of sum T
+MSG_LEN = 36              # bytes of a message
+STANDARD, AUTOMATED = 10, 18    # the two pruning profiles: the signer keeps the first 2^10 leaves of the top tree, or all 2^18
+SIG = N + K * (A + 1) * N + sum(4 + V * N + h * N for h in LAYERS)
+TAG = b"leanSPHINCS"
+CONTEXT = b"leanSPHINCS:n18:h5.5.18:k16a10w16v36T340"    # 40 bytes: the parameter set
+FRAME = b"\x00\x28" + CONTEXT   # FIPS 205's framing of a message under a context: 0x00 || len(CONTEXT) || CONTEXT
 
-THE ONLY DEVIATION FROM lean-sphincs 3219d4a IS THE HEIGHT OF THE TOP LAYER: 16 (3219d4a: 22), so h = 28
-(3219d4a: 34), as on the h = 28 page of sphincs.art ("144 multi trees"). Everything else is 3219d4a's
-configs(): n = 18, the two lower layers 6 and 6, WOTS+C 36 chains of 16 (w = 4) with target sum 340 (the page's
-data shows 338; this port keeps 3219d4a's 340), FORS 18 x 9, the top layer's kept subtree of height 9, the
-hashing, the addresses and the framing. Scheme is generic in the layer heights, so with layers (6, 6, 16),
-bottom first, it IS the definition of the variant: signatures of 5,718 bytes (6 hash values shorter), 7
-surrogates above the kept subtree (3219d4a: 13), and a digest cut as Scheme.fields gives it: 3 bytes of
-bottom-tree index (22 bits used; 3219d4a: 4 bytes, 28 bits), 1 byte of leaf (6 bits), then the 18 FORS
-indices of 9 bits from bit 32 (3219d4a: from bit 40).
-Do not edit the copied part: regenerate it from lean-sphincs if the scheme changes.
-"""
-from Crypto.Hash import SHAKE256, keccak
-
-class scheme:                       # the constants of scripts/scheme.py that Scheme uses
-    MESSAGE = 36
-
-WOTS_HASH, WOTS_PK, TREE, FORS_TREE, FORS_ROOTS, WOTS_PRF, FORS_PRF, WOTS_ENC, SURROGATE, KEYGEN = 0, 1, 2, 3, 4, 5, 6, 7, 11, 12
-
-
-def H(data):
-    return keccak.new(digest_bits=256, data=data).digest()
+# Address types. 0 to 6 are FIPS 205's.
+CHAIN, WOTS_PK, TREE, FORS_TREE, FORS_ROOTS, WOTS_PRF, FORS_PRF, ENCODING, SURROGATE, KEYS = 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
 
 
-FRAME = b"\x00\x0b" + b"leanSPHINCS"   # SLH-DSA's pure framing of m under the tag: M' = 0x00 || 11 || tag || m
+# Keccak-f[1600] and the two sponges over it (rate 136 bytes): Keccak-256 (Ethereum's) and SHAKE256.
+
+def tables():
+    rc, r, rho, x, y = [], 1, [], 1, 0
+    for t in range(24):
+        c = 0
+        for j in range(7):
+            r = ((r << 1) ^ ((r >> 7) * 0x71)) % 256
+            if r & 2:
+                c ^= 1 << ((1 << j) - 1)
+        rc.append(c)                                            # the round constant
+        x, y = y, (2 * x + 3 * y) % 5
+        rho.append((x + 5 * y, (t + 1) * (t + 2) // 2 % 64))    # where lane t of the cycle goes, and its rotation
+    return rc, rho
+
+
+RC, RHO = tables()
+MASK = 2**64 - 1
+CHI = [((i + 1) % 5 + i // 5 * 5, (i + 2) % 5 + i // 5 * 5) for i in range(25)]
+
+
+def keccak_f(s):
+    """The permutation, on 25 lanes of 64 bits: lane (x, y) is s[x + 5 y]."""
+    for rc in RC:
+        c = [s[x] ^ s[x + 5] ^ s[x + 10] ^ s[x + 15] ^ s[x + 20] for x in range(5)]
+        d = [c[x - 1] ^ (c[x - 4] << 1 | c[x - 4] >> 63) & MASK for x in range(5)]
+        s = [s[i] ^ d[i % 5] for i in range(25)]                              # theta
+        lane = s[1]
+        for to, r in RHO:
+            lane, s[to] = s[to], (lane << r | lane >> (64 - r)) & MASK         # rho and pi
+        s = [s[i] ^ ~s[j] & s[k] for i, (j, k) in enumerate(CHI)]             # chi
+        s[0] ^= rc                                                            # iota
+    return s
+
+
+def sponge(data, suffix, length):
+    data += bytes([suffix]) + bytes(-(len(data) + 1) % 136)
+    data = data[:-1] + bytes([data[-1] | 0x80])
+    s = [0] * 25
+    for at in range(0, len(data), 136):
+        for i in range(17):
+            s[i] ^= int.from_bytes(data[at + 8 * i:at + 8 * i + 8], "little")
+        s = keccak_f(s)
+    out = b"".join(x.to_bytes(8, "little") for x in s[:17])
+    while len(out) < length:        # an output longer than a block: one more permutation for each 136 bytes
+        s = keccak_f(s)
+        out += b"".join(x.to_bytes(8, "little") for x in s[:17])
+    return out[:length]
+
+
+def keccak256(data):
+    return sponge(data, 0x01, 32)
+
+
+def shake256(data, length):
+    return sponge(data, 0x1F, length)
+
+
+# Hashes
+
+def be32(x):
+    return x.to_bytes(4, "big")
 
 
 def adrs(layer, tree, typ, keypair=0, word2=0, word3=0):
-    return (layer.to_bytes(4, "big") + tree.to_bytes(12, "big") + typ.to_bytes(4, "big")
-            + keypair.to_bytes(4, "big") + word2.to_bytes(4, "big") + word3.to_bytes(4, "big"))
+    """The 22-byte compressed address of FIPS 205 (ADRSc, Section 11.2): layer (1 byte), tree (8), type (1),
+    then the key pair and the two words (4 each), big-endian."""
+    return bytes([layer]) + tree.to_bytes(8, "big") + bytes([typ]) + be32(keypair) + be32(word2) + be32(word3)
 
 
-def prf(P, address, seed, length):
-    """The signer's derivation of secrets: SHAKE256(P || ADRS || SK.seed), `length` bytes, at most the 136 of one
-    Keccak-f permutation."""
-    assert length <= 136
-    return SHAKE256.new(P + address + seed).read(length)
+def th(P, address, x):
+    return keccak256(P + address + x)[:N]
 
 
-def th(P, address, payload):
-    """The tweakable hash, truncated to n bytes: the length of P."""
-    return H(P + address + payload)[:len(P)]
+def secrets(P, S, count, address):
+    """`count` secrets from one SHAKE256 call, N bytes each, in order."""
+    return chunks(shake256(P + address + S, count * N), N)
 
 
-class Scheme:
-    """layers: the layer heights, bottom first; kept: the height of the top layer's kept subtree; n: the bytes
-    of a hash value."""
-
-    def __init__(self, name, layers, w, T, k, a, kept=None, note="", n=16):
-        assert w in (2, 3, 4, 5) and n in (16, 18, 20, 24)
-        self.name, self.layers, self.w, self.T, self.k, self.a, self.note = name, layers, w, T, k, a, note
-        self.n = n
-        self.per = 136 // n                     # secrets per derivation: what one permutation of SHAKE256 gives
-        self.d, self.c, self.v = len(layers), 1 << w, -(-8 * n // w)   # the fewest chains that encode 8n bits
-        self.h, self.h0, self.top = sum(layers), layers[0], layers[-1]
-        self.kept = self.top if kept is None else kept
-        self.tb, self.lb = -(-(self.h - self.h0) // 8), -(-self.h0 // 8)
-        self.calls = 1                          # the digest is one call: its fields fit in 32 bytes
-        assert 8 * (self.tb + self.lb) + k * a <= 256
-        self.sig_size = n + k * (a + 1) * n + sum(4 + n * self.v + n * hl for hl in layers)
-
-    def below(self, layer):
-        return sum(self.layers[:layer])
-
-    # WOTS+C
-    def wots_secrets(self, layer, tree, leaf):
-        """The chain starts of a one-time key, `self.per` of them per derivation: the call of a group has the
-        address of its first chain."""
-        n, per, out = self.n, self.per, []
-        for g in range(0, self.v, per):
-            o = prf(self.P, adrs(layer, tree, WOTS_PRF, leaf, g), self.seed, per * n)
-            out += [o[n * i:n * (i + 1)] for i in range(per)]
-        return out[:self.v]
-
-    def chain(self, layer, tree, leaf, i, start, steps, value):
-        prefix = self.P + adrs(layer, tree, WOTS_HASH, leaf, i)[:-4]
-        for j in range(start, start + steps):
-            value = H(prefix + j.to_bytes(4, "big") + value)[:self.n]
-        return value
-
-    def wots_leaf(self, layer, tree, leaf):
-        secrets = self.wots_secrets(layer, tree, leaf)
-        ends = b"".join(self.chain(layer, tree, leaf, i, 0, self.c - 1, secrets[i]) for i in range(self.v))
-        return th(self.P, adrs(layer, tree, WOTS_PK, leaf), ends)
-
-    def digits(self, h32):
-        bits = int.from_bytes(h32, "big")
-        return [(bits >> (256 - self.w * (i + 1))) & (self.c - 1) for i in range(self.v)]
-
-    def codeword(self, h32):
-        x = self.digits(h32)
-        return x if sum(x) == self.T else None
-
-    def wots_sign(self, layer, tree, leaf, message, total=None):
-        """`total`: the sum of the digits signed, the target sum unless a test asks for a signature to reject."""
-        counter, prefix = 0, self.P + adrs(layer, tree, WOTS_ENC, leaf) + message
-        while sum(x := self.digits(H(prefix + counter.to_bytes(4, "big")))) != (self.T if total is None else total):
-            counter += 1
-        secrets = self.wots_secrets(layer, tree, leaf)
-        return counter.to_bytes(4, "big") + b"".join(
-            self.chain(layer, tree, leaf, i, 0, x[i], secrets[i]) for i in range(self.v))
-
-    def levels(self, layer, tree, leaves, first=0):
-        out = [leaves]
-        for level in range(1, len(leaves).bit_length()):
-            below, f = out[-1], first >> level
-            out.append([th(self.P, adrs(layer, tree, TREE, 0, level, f + j), below[2 * j] + below[2 * j + 1])
-                        for j in range(len(below) // 2)])
-        return out
-
-    # FORS
-    def fors(self, tree, keypair, leaves):
-        a, roots, opening = self.a, [], b""
-        for c, s in enumerate(leaves):
-            secrets = []                        # `self.per` leaf secrets per derivation, tree by tree: the call
-            for g in range(0, 1 << a, self.per):    # of a group has the address of its first leaf
-                o = prf(self.P, adrs(0, tree, FORS_PRF, keypair, 0, (c << a) + g), self.seed, self.per * self.n)
-                secrets += [o[self.n * i:self.n * (i + 1)] for i in range(self.per)]
-            secrets = secrets[:1 << a]
-            lv = [[th(self.P, adrs(0, tree, FORS_TREE, keypair, 0, (c << a) + j), secrets[j]) for j in range(1 << a)]]
-            for z in range(1, a + 1):
-                below = lv[-1]
-                lv.append([th(self.P, adrs(0, tree, FORS_TREE, keypair, z, (c << (a - z)) + j),
-                              below[2 * j] + below[2 * j + 1]) for j in range(len(below) // 2)])
-            roots.append(lv[a][0])
-            opening += secrets[s] + b"".join(lv[z][(s >> z) ^ 1] for z in range(a))
-        return th(self.P, adrs(0, tree, FORS_ROOTS, keypair), b"".join(roots)), opening
-
-    # the digest: FIPS 205's H_msg layout, R || P || root || M' with M' = 0x00 || 11 || "leanSPHINCS" || m, 3n + 49 bytes
-    def digest(self, P, root, m, R):
-        assert len(m) == scheme.MESSAGE
-        return H(R + P + root + FRAME + m)
-
-    def fields(self, D):
-        tb, lb, o = self.tb, self.lb, 8 * (self.tb + self.lb)
-        tree = int.from_bytes(D[:tb], "big") & ((1 << (self.h - self.h0)) - 1) if tb else 0
-        leaf = int.from_bytes(D[tb:tb + lb], "big") & ((1 << self.h0) - 1)
-        bits, total = int.from_bytes(D, "big"), 8 * len(D)
-        leaves = [(bits >> (total - o - self.a * (c + 1))) & ((1 << self.a) - 1) for c in range(self.k)]
-        return (tree << self.h0) | leaf, leaves
-
-    # Gen, Sign, Ver
-    def keygen(self, seed):
-        # P and SK.prf: SHAKE256(T || ADRS(type 12) || S), T the tag padded to n bytes in P's slot, 50 bytes read
-        keys = prf(b"leanSPHINCS".ljust(self.n, b"\0"), adrs(0, 0, KEYGEN), seed, self.n + 32)
-        self.seed, self.P, self.prf = seed, keys[:self.n], keys[self.n:]
-        t, b, top = self.top, self.kept, self.d - 1
-        # the kept subtree: the first 2^b leaves of the top layer, 0 ... 2^b - 1
-        self.start = 0
-        self.top_levels = self.levels(top, 0, [self.wots_leaf(top, 0, self.start + j) for j in range(1 << b)], self.start)
-        node, self.surrogates = self.top_levels[b][0], []
-        for level in range(b, t):
-            surrogate = th(self.P, adrs(0, 0, SURROGATE, 0, level), seed)
-            self.surrogates.append(surrogate)
-            j = self.start >> level
-            left, right = (node, surrogate) if j & 1 == 0 else (surrogate, node)
-            node = th(self.P, adrs(top, 0, TREE, 0, level + 1, j >> 1), left + right)
-        self.root = node
-        return self.P + self.root
-
-    def sign(self, m, off_sum=0, root=None):
-        """For the tests, signatures to reject. `off_sum`: the bottom layer is signed at the sum T + off_sum (-1: one
-        below the target; 1: one above, the direction of a forgery), which only the sum check rejects. `root`: the digest takes this root, so the signature is one of the key (P, root),
-        which only the comparison with the root rejects."""
-        # the randomizer: one PRF_msg call, SK.prf || P || M' with M' = 0x00 || 11 || "leanSPHINCS" || m, 49 bytes
-        # (FIPS 205's pure framing, the tag as context), n + 81 bytes in all; its first n bytes are the base R0, its other 32 - n bytes the step,
-        # with its lowest bit set; the walk R0, R0 + step, ... (little-endian, mod 2^8n) until the index lands in
-        # the kept subtree (formal/FORS/Scheme.lean: deriveRandomizer, walkStep, signDigestLoop)
-        out = H(self.prf + self.P + FRAME + m)
-        n, below_top = self.n, self.below(self.d - 1)
-        R0, step = int.from_bytes(out[:n], "little"), int.from_bytes(out[n:32], "little") | 1
-        i = 0
-        while True:
-            R = ((R0 + i * step) % (1 << (8 * n))).to_bytes(n, "little")
-            idx, leaves = self.fields(self.digest(self.P, root or self.root, m, R))
-            if (idx >> below_top) >> self.kept == self.start >> self.kept:
-                break
-            i += 1
-        self.last_index = idx                   # for the tests: the index the signature lands on
-        message, opening = self.fors(idx >> self.h0, idx & ((1 << self.h0) - 1), leaves)
-        sig = R + opening
-        for layer, height in enumerate(self.layers):
-            e = idx >> self.below(layer)
-            tree, leaf = e >> height, e & ((1 << height) - 1)
-            sig += self.wots_sign(layer, tree, leaf, message, self.T + off_sum if off_sum and layer == 0 else None)
-            if layer == self.d - 1:
-                local = leaf - self.start
-                path = [self.top_levels[z][(local >> z) ^ 1] if z < self.kept else self.surrogates[z - self.kept]
-                        for z in range(height)]
-                message = self.root
-            else:
-                lv = self.levels(layer, tree, [self.wots_leaf(layer, tree, j) for j in range(1 << height)])
-                path, message = [lv[z][(leaf >> z) ^ 1] for z in range(height)], lv[height][0]
-            sig += b"".join(path)
-        assert len(sig) == self.sig_size
-        return sig
-
-    def verify(self, pk, m, sig):
-        """The reference verifier; also returns the number of hash calls. `pk` is P || root, 2n bytes."""
-        n = self.n
-        if len(sig) != self.sig_size or len(pk) != 2 * n:
-            return False, 0
-        P, root, at, calls = pk[:n], pk[n:], n, self.calls
-        idx, leaves = self.fields(self.digest(P, root, m, sig[:n]))
-        tree, keypair, roots = idx >> self.h0, idx & ((1 << self.h0) - 1), []
-        for c, s in enumerate(leaves):
-            node = th(P, adrs(0, tree, FORS_TREE, keypair, 0, (c << self.a) + s), sig[at:at + n])
-            for z in range(1, self.a + 1):
-                sibling = sig[at + n * z:at + n * z + n]
-                left, right = (node, sibling) if (s >> (z - 1)) & 1 == 0 else (sibling, node)
-                node = th(P, adrs(0, tree, FORS_TREE, keypair, z, (c << (self.a - z)) + (s >> z)), left + right)
-            roots.append(node)
-            at += n * (self.a + 1)
-            calls += self.a + 1
-        message = th(P, adrs(0, tree, FORS_ROOTS, keypair), b"".join(roots))
-        calls += 1
-        for layer, height in enumerate(self.layers):
-            e = idx >> self.below(layer)
-            tree, leaf = e >> height, e & ((1 << height) - 1)
-            x = self.codeword(H(P + adrs(layer, tree, WOTS_ENC, leaf) + message + sig[at:at + 4]))
-            self.last_codeword = x              # for the tests: the digits this signature was checked at
-            if x is None:
-                return False, calls
-            at += 4
-            ends = b""
-            for i in range(self.v):
-                value, prefix = sig[at:at + n], P + adrs(layer, tree, WOTS_HASH, leaf, i)[:-4]
-                for j in range(x[i], self.c - 1):
-                    value = H(prefix + j.to_bytes(4, "big") + value)[:n]
-                ends += value
-                at += n
-            node = th(P, adrs(layer, tree, WOTS_PK, leaf), ends)
-            calls += 2 + self.v * (self.c - 1) - self.T
-            for level in range(height):
-                sibling = sig[at:at + n]
-                left, right = (node, sibling) if (leaf >> level) & 1 == 0 else (sibling, node)
-                node = th(P, adrs(layer, tree, TREE, 0, level + 1, leaf >> (level + 1)), left + right)
-                at += n
-            calls += height
-            message = node
-        return message == root, calls
+def merkle(leaves, node):
+    """The levels of a tree, leaves first; `node(z, i, x)` hashes the two children x of node i at height z."""
+    levels = [leaves]
+    while len(levels[-1]) > 1:
+        low, z = levels[-1], len(levels)
+        levels.append([node(z, i, low[2 * i] + low[2 * i + 1]) for i in range(len(low) // 2)])
+    return levels
 
 
+def climb(value, index, path, node):
+    """The root from a leaf and its siblings."""
+    for z, sibling in enumerate(path, 1):
+        value = node(z, index >> z, value + sibling if (index >> (z - 1)) & 1 == 0 else sibling + value)
+    return value
 
-def params():
-    """lean-sphincs 3219d4a's set as evm/gen.py's configs() builds it, with the top layer's height 16 in place of
-    22: N 18, LAYERS (16, 6, 6) top first, CHAINS 36 of CHAIN_LENGTH 16, TARGET_SUM 340, FORS 18 x 9,
-    DEVICES[0].kept 9."""
-    s = Scheme("LeanSphincs", [6, 6, 16], 4, 340, 18, 9, kept=9, n=18)
-    assert (s.v, s.c, s.per, s.sig_size) == (36, 16, 7, 5718)
-    assert (s.h, s.tb, s.lb) == (28, 3, 1)      # the digest: 3 bytes of tree index, 1 of leaf, FORS from bit 32
-    return s
+
+def chunks(x, size):
+    return [x[i:i + size] for i in range(0, len(x), size)]
+
+
+# WOTS+C: a one-time key of V chains, at (layer, tree, leaf)
+
+def chain(P, layer, tree, leaf, i, value, start, end):
+    for j in range(start, end):
+        value = th(P, adrs(layer, tree, CHAIN, leaf, i, j), value)
+    return value
+
+
+def digits(P, layer, tree, leaf, M, counter):
+    """The V digits of what a one-time key signs, 4 bits each, most significant first."""
+    h = int.from_bytes(keccak256(P + adrs(layer, tree, ENCODING, leaf) + M + counter), "big")
+    return [(h >> (256 - 4 * (i + 1))) & 15 for i in range(V)]
+
+
+def wots_secrets(P, S, layer, tree, leaf):
+    return secrets(P, S, V, adrs(layer, tree, WOTS_PRF, leaf))
+
+
+def wots_pk(P, S, layer, tree, leaf):
+    ends = [chain(P, layer, tree, leaf, i, x, 0, W - 1) for i, x in enumerate(wots_secrets(P, S, layer, tree, leaf))]
+    return th(P, adrs(layer, tree, WOTS_PK, leaf), b"".join(ends))
+
+
+def wots_sign(P, S, layer, tree, leaf, M):
+    c = 0
+    while sum(x := digits(P, layer, tree, leaf, M, be32(c))) != T:      # the least counter whose digits sum to T
+        c += 1
+    starts = wots_secrets(P, S, layer, tree, leaf)
+    return be32(c) + b"".join(chain(P, layer, tree, leaf, i, starts[i], 0, x[i]) for i in range(V))
+
+
+def wots_pk_from_sig(P, layer, tree, leaf, M, sig):
+    x = digits(P, layer, tree, leaf, M, sig[:4])
+    if sum(x) != T:
+        return None
+    ends = [chain(P, layer, tree, leaf, i, value, x[i], W - 1) for i, value in enumerate(chunks(sig[4:], N))]
+    return th(P, adrs(layer, tree, WOTS_PK, leaf), b"".join(ends))
+
+
+def tree_node(P, layer, tree):
+    return lambda z, i, x: th(P, adrs(layer, tree, TREE, 0, z, i), x)
+
+
+# FORS: K trees of 2^A secrets under the leaf (tree, leaf) of the bottom layer; tree c opens its secret `indices[c]`
+
+def fors_node(P, tree, leaf, c):
+    return lambda z, i, x: th(P, adrs(0, tree, FORS_TREE, leaf, z, (c << (A - z)) + i), x)
+
+
+def fors_sign(P, S, tree, leaf, indices):
+    roots, sig = b"", b""
+    for c, s in enumerate(indices):
+        node = fors_node(P, tree, leaf, c)
+        sk = secrets(P, S, 1 << A, adrs(0, tree, FORS_PRF, leaf, 0, c << A))      # the address of the tree's first leaf
+        levels = merkle([node(0, j, x) for j, x in enumerate(sk)], node)
+        roots += levels[A][0]
+        sig += sk[s] + b"".join(levels[z][(s >> z) ^ 1] for z in range(A))
+    return th(P, adrs(0, tree, FORS_ROOTS, leaf), roots), sig
+
+
+def fors_pk_from_sig(P, tree, leaf, indices, sig):
+    roots = b""
+    for c, (s, opening) in enumerate(zip(indices, chunks(sig, (A + 1) * N))):
+        node = fors_node(P, tree, leaf, c)
+        roots += climb(node(0, s, opening[:N]), s, chunks(opening[N:], N), node)
+    return th(P, adrs(0, tree, FORS_ROOTS, leaf), roots)
+
+
+# The digest of a message: FIPS 205's H_msg. It picks the leaf of the hypertree and the K FORS secrets.
+
+def digest(R, P, root, m):
+    d = keccak256(R + P + root + FRAME + m)
+    bits = int.from_bytes(d[:20], "big")                                    # the K FORS indices, A bits each (160 bits)
+    index = (int.from_bytes(d[20:23], "big") % 2**23) << 5 | d[23] % 2**5   # 28 bits: the leaf, bottom layer lowest
+    return index, [(bits >> (160 - A * (c + 1))) & (2**A - 1) for c in range(K)]
+
+
+def position(index, layer):
+    """(tree, leaf) of the index at a layer."""
+    e = index >> sum(LAYERS[:layer])
+    return e >> LAYERS[layer], e % 2**LAYERS[layer]
+
+
+# Key generation, signing, verification
+
+def keygen(S, b):
+    """The key of the seed S whose signer keeps the first 2^b leaves of the top tree; the nodes of the rest
+    of the top tree are replaced by surrogates, so b changes the public key."""
+    assert b in (STANDARD, AUTOMATED)
+    o = shake256(TAG + bytes(6) + bytes([b]) + adrs(0, 0, KEYS) + S, N + 32)    # the profile b in P's place: a key per profile
+    P, prf = o[:N], o[N:]
+    node = tree_node(P, 2, 0)
+    kept = merkle([wots_pk(P, S, 2, 0, j) for j in range(2**b)], node)
+    # the surrogates of the top tree, from height b up, are the blocks of one SHAKE256 call: S never enters Keccak-256
+    surrogates = secrets(P, S, LAYERS[2] - b, adrs(2, 0, SURROGATE)) if b < LAYERS[2] else []
+    root = kept[b][0]
+    for z, surrogate in enumerate(surrogates, b + 1):
+        root = node(z, 0, root + surrogate)
+    return P + root, (S, P, prf, root, b, kept, surrogates)
+
+
+def sign(sk, m):
+    S, P, prf, root, b, kept, surrogates = sk
+    assert len(m) == MSG_LEN
+    # the randomizer: the first of R0, R0 + 1, R0 + 2, ... whose index lands in the kept leaves
+    o = keccak256(prf + P + FRAME + m)
+    R0, i = int.from_bytes(o[:N], "big"), 0
+    while True:
+        R = ((R0 + i) % 2**(8 * N)).to_bytes(N, "big")
+        index, indices = digest(R, P, root, m)
+        if position(index, 2)[1] < 2**b:
+            break
+        i += 1
+    M, fors = fors_sign(P, S, *position(index, 0), indices)
+    sig = R + fors
+    for layer in range(3):
+        tree, leaf = position(index, layer)
+        sig += wots_sign(P, S, layer, tree, leaf, M)
+        if layer < 2:       # a lower tree is rebuilt
+            levels = merkle([wots_pk(P, S, layer, tree, j) for j in range(2**LAYERS[layer])], tree_node(P, layer, tree))
+            path, M = [levels[z][(leaf >> z) ^ 1] for z in range(LAYERS[layer])], levels[-1][0]
+        else:
+            path = [kept[z][(leaf >> z) ^ 1] for z in range(b)] + surrogates
+        sig += b"".join(path)
+    return sig
+
+
+def verify(pk, m, sig):
+    if len(pk) != 2 * N or len(m) != MSG_LEN or len(sig) != SIG:
+        return False
+    P, root, at = pk[:N], pk[N:], N + K * (A + 1) * N
+    index, indices = digest(sig[:N], P, root, m)
+    M = fors_pk_from_sig(P, *position(index, 0), indices, sig[N:at])
+    for layer, height in enumerate(LAYERS):
+        tree, leaf = position(index, layer)
+        M = wots_pk_from_sig(P, layer, tree, leaf, M, sig[at:at + 4 + V * N])
+        if M is None:
+            return False
+        at += 4 + V * N
+        M = climb(M, leaf, chunks(sig[at:at + height * N], N), tree_node(P, layer, tree))
+        at += height * N
+    return M == root
+
+
+if __name__ == "__main__":
+    assert keccak256(b"").hex() == "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
+    assert shake256(b"", 4).hex() == "46b9dd2b"
+    pk, sk = keygen(bytes(32), STANDARD)
+    m = bytes(range(MSG_LEN))
+    sig = sign(sk, m)
+    assert len(sig) == SIG == 5646 and verify(pk, m, sig)
+    assert not verify(pk, m[::-1], sig) and not verify(pk, m, sig[:-1] + bytes([sig[-1] ^ 1]))
+    print("ok: public key", pk.hex())

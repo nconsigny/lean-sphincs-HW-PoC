@@ -1,9 +1,8 @@
-// leanSPHINCS final: the Ledger Nano S Plus signer of leanSphincs at the h = 28 variant
-// (lean-sphincs 3219d4a with the top layer's height 16 in place of 22: 3 layers 16 + 6 + 6, n = 18,
-// FORS 18 x 9, WOTS+C 36 x 16, T = 340; signature 5,718 bytes, public key 36; the layers of the
-// h = 28 page of sphincs.art, "144 multi trees"). The key keeps the first 2^9 leaves of the top
-// layer (src/crypto/lsf_dev.h); a counter refuses to sign past 427,315 signatures, that page's
-// ESTIMATE of the lifetime for this profile at h = 28 (not a proved limit; src/crypto/lsf.h).
+// leanSPHINCS final: the Ledger Nano S Plus signer of leanSphincs as lean-sphincs commit 898685d defines it,
+// for its "standard users" profile (src/crypto/lsf.h: 3 layers of heights 18, 5, 5, top first; n = 18;
+// FORS 16 x 10; WOTS+C 36 x 16, T = 340; signature 5,646 bytes, public key 36). The key keeps the first
+// 2^10 leaves of the top tree (src/crypto/lsf_dev.h); a counter refuses to sign past 287,700 signatures,
+// the limit lean-sphincs proves for this profile (src/crypto/lsf.h, LSF_LIFETIME).
 // Fault countermeasures (lsf_dev.h, LSF_CM_*): the values the one-time keys sign are computed twice
 // or compared with a record in flash, the counter searches are run twice, and the signature is
 // verified, before anything can be read.
@@ -17,7 +16,7 @@
 // and the host may choose a step budget up to the cap. Each build loads only keys of its own mode.
 //
 // APDUs (CLA 0xE0, integers big-endian):
-//   01 INFO        -> version (3) | n, layers 16 6 6, k, a, v, chain, T (2), kept bits | key status |
+//   01 INFO        -> version (3) | n, layers 18 5 5, k, a, v, chain, T (2), kept bits | key status |
 //                     signatures made (4) | flags | key-generation pages done | countermeasures
 //                     (bit 0 top tags, 1 double middle, 2 double bottom, 3 double FORS, 4 counter
 //                     re-check; bit 7: a fault-injection build, never loaded on a device)
@@ -26,20 +25,22 @@
 //   03 GET_PUBKEY  -> P (18) | root (18)
 //   04 SIGN        P1 = 0 begin, message (36), and a first step; 1 step [test: budget (4)]
 //                  -> 1 more / 0 ready [test: | permutations of this APDU (4) | total (4)]
-//   05 GET_SIG     P1 = chunk i -> signature bytes [240 i, 240 i + 240). The last released signature
-//                  stays readable until a SIGN begins; a SIGN refused at its begin (B001, the key
-//                  is at its lifetime) begins nothing and leaves that signature readable
+//   05 GET_SIG     P1 = chunk i -> signature bytes [240 i, 240 i + 240): 24 chunks, the last of 126
+//                  bytes. The last released signature stays readable until a SIGN begins; a SIGN
+//                  refused at its begin (B001, the key is at its lifetime) begins nothing and leaves
+//                  that signature readable
 //   06 GET_STATS   test build: permutations of the last operation, total and per phase (grinding,
 //                  FORS, counters, lower trees, top key, verification, FORS again, trees again,
 //                  counters again)
 //   08 NOP
 //   0A RESET       data "RESET": erase the key, the subtree, the counter and the tags
 //   0B FAULT       only in the emulator's fault-injection build (LSF_FAULT_HOOK=1, scripts/build.sh
-//                  fault; not in dist/): P1 = the point where the next signature is disturbed
+//                  fault; not in dist/): P1 = the point where the next signature, or the next key
+//                  generation, is disturbed
 //
 // One APDU never works longer than about 45 s: a step ends with the first unit that reaches its
 // budget (the app's own: 60,000 permutations, about 10 s; a test build's: at most STEP_BUDGET_MAX),
-// and a unit is at most 15,462 permutations (one page of 28 leaves at key generation; in signing
+// and a unit is at most 15,435 permutations (one page of 28 leaves at key generation; in signing
 // at most 4,097).
 
 #include <stdbool.h>
@@ -83,7 +84,7 @@ enum {
 #define SW_WRONG_P1P2      0x6A86
 #define SW_INS_UNSUPPORTED 0x6D00
 #define SW_CLA_UNSUPPORTED 0x6E00
-#define SW_LIFETIME        0xB001  // the key has made its 427,315 signatures (LSF_LIFETIME: an estimate, lsf.h)
+#define SW_LIFETIME        0xB001  // the key has made its 287,700 signatures (LSF_LIFETIME, lsf.h)
 #define SW_STORE           0xB002  // a stored page failed its check
 #define SW_FAULT           0xB003  // a fault check failed, nothing released
 #define SW_CEILING         0xB004  // 2^24 attempts without success
@@ -92,11 +93,14 @@ enum {
 #define SW_OVER_CAP        0xB008  // a step budget above the cap: refused, nothing done
 
 #define SIG_CHUNK 240u
+LSF_STATIC_ASSERT((LSF_SIG_BYTES + SIG_CHUNK - 1u) / SIG_CHUNK == 24u && (LSF_SIG_BYTES - 1u) / SIG_CHUNK <= 255u,
+                  a_signature_is_read_in_24_chunks);
 
-// A test build's step budget: at most 230,000 permutations, plus one unit of at most 15,500:
-// 245,500 x 174 us (a permutation of a measured key-generation slice) = 42.7 s.
+// A test build's step budget: at most 230,000 permutations, plus one unit of at most LSF_UNIT_MAX
+// (15,435): 245,435 x 174 us (a permutation of a key-generation slice measured with the P99r app) = 42.7 s.
 #define STEP_BUDGET_MAX 230000u
 LSF_STATIC_ASSERT(LSF_SLICE <= STEP_BUDGET_MAX, the_apps_own_slice_is_under_the_cap);
+LSF_STATIC_ASSERT(STEP_BUDGET_MAX + LSF_UNIT_MAX <= 245500u, one_apdu_is_at_most_245500_permutations);
 
 #define FLAG_TEST_MODE   0x01
 #define FLAG_KEYGEN_RUNS 0x08
@@ -105,9 +109,10 @@ LSF_STATIC_ASSERT(LSF_SLICE <= STEP_BUDGET_MAX, the_apps_own_slice_is_under_the_
 #define FLAG_OTHER_MODE  0x40  // the stored key was made by the other build mode: not loaded
 #define FLAG_BAD_TREE    0x80  // the stored subtree failed its check at load: not loaded
 
-// The app's NVM data: the signer's store, then one page that is never written (Speculos 0.27.4
-// refuses a write that ends exactly at the end of the app's NVM data).
+// The app's NVM data: the signer's store (88,064 bytes: lsf_dev.h), then one page that is never written
+// (Speculos 0.27.4 refuses a write that ends exactly at the end of the app's NVM data): 173 pages.
 const uint8_t N_nvm_real[LSF_STORE_BYTES + LSF_PAGE];
+LSF_STATIC_ASSERT(sizeof(N_nvm_real) == 88576u && LSF_STORE_BYTES % LSF_PAGE == 0u, the_nvm_data_covers_the_store);
 #define N_store ((const uint8_t *) PIC(N_nvm_real))
 
 static lsf_dev_t G_dev;
@@ -405,7 +410,8 @@ static void handle(const command_t *cmd) {
             return;
 #if LSF_FAULT_HOOK
         case INS_FAULT:
-            // Emulator only: arms the test fault injector for the next signature (lsf_dev.h, LSF_FP_*).
+            // Emulator only: arms the test fault injector for the next signature or key generation
+            // (lsf_dev.h, LSF_FP_*).
             if (cmd->p2 != 0 || cmd->p1 >= LSF_FP_N) {
                 io_send_sw(SW_WRONG_P1P2);
                 return;

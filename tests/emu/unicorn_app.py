@@ -1,9 +1,12 @@
-"""The signer (app 0.6.0, the h = 28 variant) INSIDE THE BUILT APP (dist/leansphincs-final-test.elf: the SDK's clang, flags,
+"""The signer (app 0.7.0: lean-sphincs commit 898685d, standard profile) INSIDE THE BUILT APP (dist/leansphincs-final-test.elf: the SDK's clang, flags,
 byte-wise memcpy and PIC) under Unicorn, as legacy-p99r/tests/emu/run_app.py does for the P99r app: a whole key generation
 and the signatures of one vector key (each the first under its top leaf: every second computation of the fault
 countermeasures runs), checked against tests/signer/vectors.json, with the instructions executed per Keccak-f
 permutation. The flash image is loaded at another address than its link address (position
 independence is exercised). nvm_write is replaced by a copy into the mapped flash (zero instructions).
+A further signature is then made one unit a call, and its instructions are given by phase: what a permutation
+costs in the FORS trees (whose secrets are read byte by byte from a SHAKE256 state), in the chains of the
+lower trees, in the walk and in the counter searches.
 
     env/venv/bin/python tests/emu/unicorn_app.py [--elf ELF] [--json FILE]
 
@@ -25,10 +28,16 @@ from run_app import App, LINK, LOAD  # noqa: E402,F401
 from run_ls import DEVICE_NS_PER_INSTRUCTION  # noqa: E402
 # Expected permutations of a signature (tests/signer/costs.py: the fixed parts are exact, the walk and
 # the three counter searches at their expectations).
-EXPECTED = {"under a top leaf that has signed": 157504, "the first under a top leaf": 192898,
-            "without the fault countermeasures": 97205}
+EXPECTED = {"under a top leaf that has signed": 134807, "the first under a top leaf": 152473,
+            "without the fault countermeasures": 77054}
+SIG_BYTES = 5646
 BUF = 0x20000000
 OFF_P, OFF_ROOT = 32, 82  # lsf_key_t at the start of lsf_dev_t: seed (32), P (18), prf (32), root (18)
+# lsf_dev_t after the key (100 bytes) and the 8 surrogates (144): three status bytes and one of padding, then
+# seq, kg_pages, count, perms_total and perms_phase[9], 4 bytes each (checked below against the total).
+OFF_TOTAL, OFF_PHASES = 260, 264
+PHASES = ["the walk", "FORS", "counter searches", "lower trees", "the top key", "verification", "FORS again", "trees again",
+          "counters again"]
 
 
 class FinalApp(App):
@@ -113,7 +122,7 @@ def main():
             n_all += n
         dp = app.perms()  # sign_begin resets the counter
         ptr, _ = app.call("lsf_dev_signature", app.dev, counting="none")
-        sig = bytes(app.uc.mem_read(ptr, 5718))
+        sig = bytes(app.uc.mem_read(ptr, SIG_BYTES))
         assert r == 0 and sig.hex() == sv["sig"], "signature differs"
         print(f"signature (walk {sv['walk']}): vector's bytes; {n_all:,} instructions, {dp:,} permutations ({n_all / dp:,.1f} per permutation)")
         out["signatures"].append(dict(walk=sv["walk"], instructions=n_all, permutations=dp, ipp=n_all / dp))
@@ -121,6 +130,31 @@ def main():
         tot_p += dp
     ipp = tot_n / tot_p
     out["sign_ipp"] = ipp
+    # One more signature, one unit a call (a step ends with its first unit at budget 1): instructions by phase.
+    sv = v["sigs"][args.sigs % len(v["sigs"])]
+    app.uc.mem_write(BUF, bytes.fromhex(sv["m"]))
+
+    def phases():
+        return [app.u32(app.dev + OFF_PHASES + 4 * q) for q in range(len(PHASES))]
+
+    r, n = app.call("lsf_dev_sign_begin", app.dev, BUF)
+    by_phase, before = [[0, 0] for _ in PHASES], [0] * len(PHASES)
+    by_phase[0][1] += n     # the randomizer: its permutation is counted in the walk's phase
+    while r == 1:
+        r, n = app.call("lsf_dev_sign_step", app.dev, 1)
+        now = phases()
+        changed = [q for q in range(len(PHASES)) if now[q] != before[q]]
+        assert len(changed) == 1, changed
+        by_phase[changed[0]][1] += n
+        before = now
+    ptr, _ = app.call("lsf_dev_signature", app.dev, counting="none")
+    assert r == 0 and bytes(app.uc.mem_read(ptr, SIG_BYTES)).hex() == sv["sig"], "signature differs"
+    assert sum(before) == app.u32(app.dev + OFF_TOTAL) == app.perms()
+    print(f"signature (walk {sv['walk']}), one unit a call: vector's bytes; instructions per permutation by phase:")
+    out["phases"] = {}
+    for name, perms, (_, n) in zip(PHASES, before, by_phase):
+        out["phases"][name] = dict(permutations=perms, instructions=n, ipp=n / perms)
+        print(f"  {name:17s} {perms:7,} permutations, {n:13,} instructions, {n / perms:9,.1f} per permutation")
     print(f"MODELLED (not measured), {ipp:,.0f} instructions per permutation in signing, {kg_n / kg_p:,.0f} in key generation "
           f"(P99r app 0.3.0: 10,089 in signing, measured on the device at 5,957/s).")
     print("Expected signatures (tests/signer/costs.py): " + ", ".join(f"{n:,} permutations {what}" for what, n in EXPECTED.items()))

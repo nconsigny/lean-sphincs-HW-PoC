@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "tests" / "emu"))
 sys.path.insert(0, str(ROOT / "tests" / "signer"))
 
 from elftools.elf.elffile import ELFFile  # noqa: E402
-import ref  # noqa: E402
+import refx  # noqa: E402
 from speculos_apdu import Speculos  # noqa: E402
 from speculos_app import CLA, INFO, PUBKEY, SIGN, KEYGEN, read_sig, run_op  # noqa: E402
 
@@ -102,11 +102,10 @@ def measure(port, lo, hi):
     run_op(dev, KEYGEN, bytes.fromhex(v["seed"]) if test else b"", test=bool(test))
     print(f"deepest stack after a whole key generation: {depth():,} bytes")
     pk = dev.apdu(CLA, PUBKEY)
-    s = ref.params()
     for sv in v["sigs"][:3]:
         m = bytes.fromhex(sv["m"])
         run_op(dev, SIGN, m, test=bool(test))
-        assert s.verify(pk, m, read_sig(dev))[0]
+        assert refx.ref.verify(pk, m, read_sig(dev))
     print(f"deepest stack after 3 signatures with GET_SIG: {depth():,} bytes")
     dev.close()
 

@@ -1,30 +1,37 @@
 #pragma once
 
-// The hardware-wallet signer of leanSphincs (the h = 28 variant, 16 + 6 + 6: lsf.h): key generation
-// and signing as resumable state machines over a small flash store, a signature counter, fault checks.
+// The hardware-wallet signer of leanSphincs (lean-sphincs commit 898685d, standard users' profile: lsf.h): key
+// generation and signing as resumable state machines over a small flash store, a signature counter, fault
+// checks.
 //
-// Profile (lean-sphincs parameters.tex, "Signers", standard users): the key keeps the first
-// 2^9 leaves of the top layer; the 7 levels above them (16 - 9) are surrogates; the two lower trees
-// are rebuilt at every signature. The whole kept subtree (1,023 nodes) is cached in flash. The
-// randomizer walk lands in the kept subtree after 2^(16 - 9) = 128 attempts expected.
+// Profile (standard users, b = 10): the key keeps the first 2^10 leaves of the top tree; the 8 levels above
+// them (18 - 10) are surrogates; the two lower trees and the FORS trees are rebuilt at every signature. The
+// whole kept subtree (2,047 nodes) is cached in flash. The randomizer walk lands in the kept subtree after
+// 2^(18 - 10) = 256 attempts expected. The key signs at most LSF_LIFETIME = 287,700 messages, the limit
+// lean-sphincs proves for this profile (lsf.h).
 //
-// Store (offsets in bytes; pages of 512):
-//   0, 512       the key header, two slots written alternately (a sequence number picks the
-//                newest valid one, so a torn header write leaves the previous one). Format
-//                version 2: it holds 7 surrogates. A header of version 1 (app 0.5.0, h = 34,
-//                13 surrogates) is not a header for this app: such a store has no key.
-//   1,024        the kept subtree: 37 pages of 28 nodes (level by level, leaves first) and a check
-//   19,968       the signature counter: a ring of 32 one-record pages; the newest valid record counts
-//   36,352       the top-layer tags: 32 pages of 16 records of 32 bytes, one record per kept top leaf
-//   52,736       end (LSF_STORE_BYTES)
+// Store (offsets in bytes; 172 pages of 512):
+//   0, 512       the key header, two slots written alternately (a sequence number picks the newest valid
+//                one, so a torn header write leaves the previous one). Format version 3: it names the
+//                scheme revision (LSF_SCHEME_ID) and holds 8 surrogates. A header of version 1 (app 0.5.0,
+//                h = 34, 13 surrogates) or 2 (app 0.6.0, 16 + 6 + 6, 7 surrogates) is not a header for
+//                this app: such a store has no key.
+//   1,024        the kept subtree: 74 pages of 28 nodes (level by level, leaves first) and a check
+//   38,912       the signature counter: a ring of 32 one-record pages; the newest valid record counts
+//   55,296       the top-layer tags: 64 pages of 16 records of 32 bytes, one record per kept top leaf
+//   88,064       end (LSF_STORE_BYTES)
+// The ring and the tags are bound to the key (its P and root). The last unit of a key generation sets
+// them up for the key it has computed: the counter at zero, every tag empty. If they are already that
+// key's and show that it has signed (its READY header was lost and the key generation is resumed from
+// the header before it, or the key is made again from its seed), they are kept: a key's counter and
+// tags are never cleared by generating that key.
 //
 // Fault countermeasures (each a compile-time flag, 1 by default; README.md, "Fault countermeasures").
-// In this profile one-time keys sign more than once: a kept top key signs the root of its middle
-// tree about 835 times over the lifetime (427,315 / 2^9), a middle key the root of its bottom tree
-// about 13 times (427,315 / 2^15), a bottom key its FORS key whenever its leaf is drawn again (2^21
-// leaves). One transient fault in the value such a
-// key signs, or in its least-counter search, would make it sign a second codeword in a signature
-// that verifies, which verification before release cannot see. So:
+// In this profile one-time keys sign more than once: a kept top key signs the root of its middle tree
+// about 281 times over the lifetime (287,700 / 2^10), a middle key the root of its bottom tree about 9
+// times (287,700 / 2^15), a bottom key its FORS key whenever its leaf is drawn again (2^20 leaves). One
+// transient fault in the value such a key signs, or in its least-counter search, would make it sign a
+// second codeword in a signature that verifies, which verification before release cannot see. So:
 //   LSF_CM_TOP_TAGS           trust on first use for the top layer. Every kept top leaf has a record
 //                             in flash, written "empty" at key generation; the first signature under
 //                             a leaf writes into it what the leaf's key signed (the middle root and
@@ -41,10 +48,17 @@
 //   LSF_CM_DOUBLE_FORS        the FORS key is computed twice at every signature, the two compared
 //   LSF_CM_COUNTER_RECHECK    each layer's least-counter search is run a second time from 0: it must
 //                             stop at the same counter with the same digits
+// A second computation starts from the seed again: the secrets of a FORS tree or of a one-time key are one
+// SHAKE256 call (lsf.h), made anew for it; nothing of the first computation is read but the value compared.
 // Every check that passes sets a bit; a signature is released only with all of them set, after it
 // verified. The checks see ONE transient fault. They do not see the same fault twice (both
 // computations wrong alike), a fault in a computation together with a skip of its comparison, or
-// a rollback of the flash.
+// a rollback of the flash. Nor do they see a fault in the randomizer walk: the signature made at
+// another randomizer is valid and is released (no one-time key signs a second value by it, and the
+// counter counts it; README.md, "What this does not cover").
+// Always there, without a flag: the verification of the whole signature before release; the top one-time
+// key compared with the cached leaf; and, at key generation, the surrogates and the root above the kept
+// subtree computed twice (10 permutations more; the kept subtree itself is computed once).
 //
 // The platform gives lsf_store_read / lsf_store_write (bounded to the store) and nothing else; the
 // device backs them with NVM, the native tests with a byte array.
@@ -61,20 +75,22 @@
 #define LSF_PAGE          512u
 #define LSF_HDR_OFF       0u
 #define LSF_TREE_OFF      (2u * LSF_PAGE)
-#define LSF_NODES         (2u * LSF_KEPT - 1u)                 // 1,023
+#define LSF_NODES         (2u * LSF_KEPT - 1u)                 // 2,047
 #define LSF_NODES_PER_PG  28u
-#define LSF_TREE_PAGES    ((LSF_NODES + LSF_NODES_PER_PG - 1u) / LSF_NODES_PER_PG)  // 37
-#define LSF_LEAF_PAGES    (LSF_KEPT / LSF_NODES_PER_PG)        // 18 pages of leaves only
+#define LSF_TREE_PAGES    ((LSF_NODES + LSF_NODES_PER_PG - 1u) / LSF_NODES_PER_PG)  // 74
+#define LSF_LEAF_PAGES    (LSF_KEPT / LSF_NODES_PER_PG)        // 36 pages of leaves only
 #define LSF_RING_OFF      (LSF_TREE_OFF + LSF_TREE_PAGES * LSF_PAGE)
 #define LSF_RING_SLOTS    32u
 #define LSF_TAG_OFF       (LSF_RING_OFF + LSF_RING_SLOTS * LSF_PAGE)
 #define LSF_TAG_SLOT      32u
 #define LSF_TAGS_PER_PG   (LSF_PAGE / LSF_TAG_SLOT)            // 16
-#define LSF_TAG_PAGES     (LSF_KEPT / LSF_TAGS_PER_PG)         // 32
+#define LSF_TAG_PAGES     (LSF_KEPT / LSF_TAGS_PER_PG)         // 64
 #define LSF_STORE_BYTES   (LSF_TAG_OFF + LSF_TAG_PAGES * LSF_PAGE)
-#define LSF_SURROGATES    (LSF_HTOP - LSF_KEPT_B)              // 7
 
-LSF_STATIC_ASSERT(LSF_TAG_OFF == 36352u && LSF_STORE_BYTES == 52736u, store_layout);
+LSF_STATIC_ASSERT(LSF_NODES == 2047u && LSF_TREE_PAGES == 74u && LSF_LEAF_PAGES == 36u && LSF_TAG_PAGES == 64u,
+                  store_pages);
+LSF_STATIC_ASSERT(LSF_RING_OFF == 38912u && LSF_TAG_OFF == 55296u && LSF_STORE_BYTES == 88064u, store_layout);
+LSF_STATIC_ASSERT(LSF_NODES_PER_PG * LSF_N + 8u <= LSF_PAGE && LSF_KEPT % LSF_TAGS_PER_PG == 0u, store_pages_fit);
 
 #ifndef LSF_CM_TOP_TAGS
 #define LSF_CM_TOP_TAGS 1
@@ -92,17 +108,30 @@ LSF_STATIC_ASSERT(LSF_TAG_OFF == 36352u && LSF_STORE_BYTES == 52736u, store_layo
 #define LSF_CM_COUNTER_RECHECK 1
 #endif
 
-// A test-only fault injector (native tests, and an emulator-only build of the app that is never in
-// dist/: scripts/build.sh fault). When the signer reaches point g_lsf_fault it injects one transient
-// fault, then disarms. Points 1 to 8 and 10 are of the kind verification cannot see: the tree points
-// flip a bit in the leaf next to the opened one, so the tree, its root and the released path stay
-// consistent with each other; the counter points skip the least counter once (a larger valid
-// counter is used). Points 11 and 12 flip a bit of the top authentication path as it is copied into
-// the signature (a node of the kept subtree, a surrogate): the verification before release must
-// refuse it.
-#ifndef LSF_FAULT_HOOK
-#define LSF_FAULT_HOOK 0
-#endif
+// A test-only fault injector (LSF_FAULT_HOOK, lsf.h: the native tests, and an emulator-only build of the app
+// that is never in dist/: scripts/build.sh fault). When the signer reaches point g_lsf_fault it injects one
+// transient fault, then disarms.
+//   Points 1 to 8 and 10 are of the kind verification cannot see: the tree points flip a bit in the leaf next
+//   to the opened one, so the tree, its root and the released path stay consistent with each other; the
+//   counter points skip the least counter once (a larger valid counter is used).
+//   Points 11 and 12 flip a bit of the top authentication path as it is copied into the signature (a node of
+//   the kept subtree, a surrogate): the verification before release must refuse it.
+//   Points 13 to 19 disturb the squeeze of a SHAKE256 call that gives secrets (lsf.h, g_lsf_fault_secrets:
+//   one bit of the sponge's state, so the call's first secret and those of every later block are others):
+//   the leaf secrets of a FORS tree, and the chain starts of the one-time key that signs in the bottom
+//   tree, in the middle tree and in the top tree. In a lower tree the wrong key's signature and its leaf
+//   agree, so that tree's root changes and the signature still verifies: the second computations and the
+//   tag must refuse it. In the top tree the one-time key differs from the cached leaf.
+//   Points 20 and 21 disturb the squeeze of the surrogates at key generation (first and second computation).
+//   Points 22 to 27 disturb the absorb of a secrets call (lsf.h, g_lsf_fault_absorb: one bit of the seed in
+//   the block, so every secret of the call is another): FORS tree 0 and the signing key of each lower tree,
+//   in the first and in the second computation. They tell a second computation that makes its own call from
+//   one that would read on from the first call's absorbed state.
+//   Points 28 to 33 are faults on control flow: a second computation is not made at all (the FORS key, the
+//   bottom tree, the middle tree at a top leaf's first signature, a layer's counter search). Its check bit
+//   then stays clear: the release gate (LSF_CK_*) must refuse the signature.
+//   Point 34 is NOT covered by any check (README.md, "What this does not cover"): the base of the randomizer
+//   walk is disturbed. The signature is released: it is valid, under another randomizer.
 enum {
     LSF_FP_NONE = 0,
     LSF_FP_FORS_KEY = 1,     // FORS tree 0, first computation: the FORS key changes
@@ -113,8 +142,28 @@ enum {
     LSF_FP_BOTTOM_ROOT2 = 8, // the bottom tree, second computation
     LSF_FP_CUT_AFTER_TAG = 9,  // not a fault: signing stops right after the tag write (a power cut there)
     LSF_FP_MIDDLE_ROOT2 = 10,  // the middle tree, second computation (at a top leaf's first signature)
-    LSF_FP_TOP_SIBLING = 11,   // the top path's first node (level 0, from the kept subtree), in the signature
-    LSF_FP_SURROGATE = 12,     // the top path's last node (level 15, a surrogate), in the signature
+    LSF_FP_TOP_SIBLING = 11,   // the top path's first node (height 0, from the kept subtree), in the signature
+    LSF_FP_SURROGATE = 12,     // the top path's last node (the last surrogate), in the signature
+    LSF_FP_FORS_SECRETS = 13,     // the squeeze of FORS tree 0's secrets, first computation
+    LSF_FP_FORS_SECRETS2 = 14,    // the same, second computation
+    LSF_FP_BOTTOM_SECRETS = 15,   // the squeeze of the chain starts of the bottom tree's signing key, first build
+    LSF_FP_BOTTOM_SECRETS2 = 16,  // the same key, second build
+    LSF_FP_MIDDLE_SECRETS = 17,   // the squeeze of the chain starts of the middle tree's signing key, first build
+    LSF_FP_MIDDLE_SECRETS2 = 18,  // the same key, second build (at a top leaf's first signature)
+    LSF_FP_TOP_SECRETS = 19,      // the squeeze of the chain starts of the top one-time key
+    LSF_FP_KG_SURROGATES = 20,    // key generation: the squeeze of the surrogates, first computation
+    LSF_FP_KG_SURROGATES2 = 21,   // key generation: the same, second computation
+    LSF_FP_FORS_ABSORB = 22,      // the absorb of the call for FORS tree 0's secrets, first computation
+    LSF_FP_FORS_ABSORB2 = 23,     // the same, second computation
+    LSF_FP_BOTTOM_ABSORB = 24,    // the absorb of the call for the bottom tree's signing key, first build
+    LSF_FP_BOTTOM_ABSORB2 = 25,   // the same key, second build
+    LSF_FP_MIDDLE_ABSORB = 26,    // the absorb of the call for the middle tree's signing key, first build
+    LSF_FP_MIDDLE_ABSORB2 = 27,   // the same key, second build (at a top leaf's first signature)
+    LSF_FP_SKIP_FORS2 = 28,       // the second computation of the FORS key is not made
+    LSF_FP_SKIP_BOTTOM2 = 29,     // the second build of the bottom tree is not made
+    LSF_FP_SKIP_MIDDLE2 = 30,     // the second build of the middle tree is not made (a top leaf's first signature)
+    LSF_FP_SKIP_RECHECK0 = 31,    // the second counter search of layer 0 (then 32: layer 1, 33: the top layer) is not made
+    LSF_FP_WALK = 34,             // the base of the randomizer walk, one bit (not covered: a valid signature is released)
     LSF_FP_N
 };
 #if LSF_FAULT_HOOK
@@ -124,17 +173,23 @@ extern uint32_t g_lsf_fault;
 // Permutations of one step unless the caller asks for fewer: about 10 s at 5,800/s. A step does
 // whole units and ends with the first unit that reaches its budget (so it always does one unit, and
 // passes the budget by less than one unit). The largest unit is one page of 28 leaves at key
-// generation (15,462 permutations); in signing, a run of LSF_GRIND_UNIT attempts of the walk and
-// the tag read (4,097), or a run of 4,096 counters.
+// generation (LSF_UNIT_MAX = 15,435 permutations: 28 one-time keys of 551, the page's check, the header's);
+// in signing, a run of LSF_GRIND_UNIT attempts of the walk and the tag read (4,097), or a run of 4,096
+// counters; a FORS tree is 2,183.
 #define LSF_SLICE 60000u
+#define LSF_UNIT_MAX (LSF_NODES_PER_PG * LSF_PERMS_LEAF + 7u)
+LSF_STATIC_ASSERT(LSF_UNIT_MAX == 15435u, the_largest_unit_is_a_page_of_28_one_time_keys);
 // Attempts of the randomizer walk in one unit of signing (one permutation each). An option for the
-// tests only (tests/signer/run.sh): the walk takes 128 attempts expected, so no vector reaches a
-// second unit of 4,096; with a small unit every walk crosses units and steps. The app's builds use
-// the default.
+// tests only (tests/signer/run.sh): the walk takes 256 attempts expected, so of the test vectors only
+// the one made for it (long_walk, 4,450 attempts) reaches a second unit of 4,096; with a small unit every
+// walk crosses units and steps. The app's builds use the default.
 #ifndef LSF_GRIND_UNIT
 #define LSF_GRIND_UNIT 4096u
 #endif
 LSF_STATIC_ASSERT(LSF_GRIND_UNIT >= 1u && LSF_GRIND_UNIT <= 4096u, a_grinding_unit_is_1_to_4096_attempts);
+// The ceiling of the walk and of a counter search: 2^24 attempts, then the signature is refused. (The
+// specification's signer stops after 2^32; this one refuses earlier, which fails closed. The walk passes
+// 2^24 attempts with probability about e^-65536.)
 #define LSF_MAX_GRIND (1u << 24)
 
 void lsf_store_read(uint32_t off, uint8_t *dst, uint32_t len);
@@ -182,12 +237,12 @@ enum { LSF_TAG_OFF_STATE = 0, LSF_TAG_EMPTY = 1, LSF_TAG_VALID = 2 };
 typedef struct {
     // The key (from the header).
     lsf_key_t key;
-    uint8_t   sur[LSF_SURROGATES][LSF_N];
+    uint8_t   sur[LSF_SURROGATES * LSF_N];  // the 8 surrogates, in the order of their call (flat: lsf.h)
     uint8_t   key_status;
     uint8_t   load_error;
     uint8_t   op;
     uint32_t  seq;
-    uint32_t  kg_pages;  // pages of leaves done (0 .. 18) while the key is being made
+    uint32_t  kg_pages;  // pages of leaves done (0 .. 36) while the key is being made
     uint32_t  count;     // signatures released (the counter ring)
     uint32_t  perms_total;
     uint32_t  perms_phase[LSF_PH_N];
@@ -196,16 +251,14 @@ typedef struct {
         struct {
             uint8_t        m[LSF_MSG_BYTES];
             uint8_t        R[LSF_N];
-            uint8_t        step[LSF_N];
             uint8_t        msg[LSF_N];
             uint8_t        x[LSF_V];
             uint16_t       leaves[LSF_K];
-            uint8_t        roots[LSF_K][LSF_N];
-            uint8_t        roots2[LSF_K][LSF_N];        // the FORS roots computed again
-            uint8_t        scratch[(LSF_A + 1u) * LSF_N];  // openings and paths of the second computations
+            uint8_t        roots[LSF_K * LSF_N];        // the 16 FORS roots
+            uint8_t        roots2[LSF_K * LSF_N];       // the FORS roots computed again
             uint8_t        x2[LSF_V];                   // the digits of the counter search run again
             uint8_t        tag_root[LSF_N];             // the top leaf's tag: what its key signed first
-            uint64_t       idx;
+            uint32_t       idx;                         // the index of the digest, 28 bits
             uint32_t       attempts;
             uint32_t       phase, c, layer, counter, counter2;
             uint32_t       tag_state, tag_counter;      // the tag as read when the walk ended

@@ -136,6 +136,14 @@ for entry in ("main", "app_main", PREFIX + "dev_keygen_begin", PREFIX + "dev_key
         continue
     d, chain = max(deepest(a) for a in sorted(by_name[entry]))
     print(f"{entry:22s} {d:6,} bytes: " + " > ".join(f"{label(g)}({frame(g)})" for g in chain))
+    # What the entry point's callees use below its own frame, the scrub left out: lsf_stack_scrub zeroes
+    # LSF_SCRUB_BYTES below the frame of the entry point that calls it, so this must not be more.
+    scrub = set(by_name.get(PREFIX + "stack_scrub", []))
+    below = [deepest(g) for a in sorted(by_name[entry]) for g in sorted(calls[a]) if g not in scrub]
+    if scrub and any(set(calls[a]) & scrub for a in by_name[entry]) and below:
+        d, chain = max(below)
+        print(f"{'':22s} {d:6,} bytes below its frame without the scrub (which zeroes {frame(min(scrub)):,}): "
+              + " > ".join(f"{label(g)}({frame(g)})" for g in chain))
 reach, todo = set(), sorted(by_name.get("main", []))
 while todo:
     f = todo.pop()

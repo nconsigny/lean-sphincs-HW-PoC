@@ -4,9 +4,9 @@ endif
 
 include $(BOLOS_SDK)/Makefile.target
 
-# The signer of leanSphincs at the h = 28 variant, hypertree 16 + 6 + 6 (lean-sphincs 3219d4a with the top
-# height 16 in place of 22: src/crypto/lsf.h, lsf_dev.h), with the fault countermeasures of lsf_dev.h
-# (LSF_CM_*, all on).
+# The signer of leanSphincs as lean-sphincs commit 898685d defines it, standard users' profile (hypertree
+# 18 + 5 + 5, the first 2^10 top leaves kept: src/crypto/lsf.h, lsf_dev.h), with the fault countermeasures of
+# lsf_dev.h (LSF_CM_*, all on).
 #   LSF_TEST_MODE=0   DEVICE mode, the default: the seed from the device's random generator, no counts
 #                     in the answers, no host-chosen step budget. App name "leanSPHINCS final".
 #   LSF_TEST_MODE=1   TEST build, app name "leanSPHINCS final TEST": the host gives the seed (known-answer
@@ -33,7 +33,7 @@ else
 APPNAME = "leanSPHINCS final"
 endif
 APPVERSION_M = 0
-APPVERSION_N = 6
+APPVERSION_N = 7
 APPVERSION_P = 0
 APPVERSION = "$(APPVERSION_M).$(APPVERSION_N).$(APPVERSION_P)"
 

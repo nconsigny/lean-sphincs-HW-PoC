@@ -1,4 +1,4 @@
-// Native harness of the signer (ledger-app/src/crypto/lsf_dev.c; the h = 28 variant, 16 + 6 + 6)
+// Native harness of the signer (ledger-app/src/crypto/lsf_dev.c; lean-sphincs commit 898685d, standard profile)
 // over a byte-array store. Reads commands from stdin, one per line, and answers one line each:
 //   keygen SEED BUDGET RESTART   key generation in steps of BUDGET permutations; RESTART 1: the device
 //                                state is dropped and re-read from the store after every step (a reset)
@@ -13,11 +13,20 @@
 //   put HEX OFF                  store[OFF ..) = the bytes HEX, at most one page (a store image written
 //                                by another build, page by page: tests/signer/oldstore.py)
 //   kgbegin SEED                 lsf_dev_keygen_begin only (no step): as if the power was cut right after
+//   kgstep BUDGET                one lsf_dev_keygen_step of the key generation in progress (after an init
+//                                that found one) -> "kgstep R perms N"  (R: 1 more, 0 done, or an error)
 //   reset                        lsf_dev_reset
 //   walk M                       the index the randomizer walk lands on for M under the loaded key
 //                                -> "walk IDX TOPLEAF MIDDLE BOTTOM"  (MIDDLE: the top leaf and middle leaf, 15 bits)
+//   sizes                        -> "sizes STORE TREE_OFF RING_OFF TAG_OFF SIG" (the store's layout, bytes)
+//   pubkey                       -> "pk HEX" of the loaded key, or "err nokey"
 //   fault POINT                  arms the test-only fault injector (lsf_dev.h, LSF_FP_*); a build
 //                                without LSF_FAULT_HOOK answers "err nohook"
+//   wfault N MODE                a fault of the store, in this harness (any build): the N-th next write to the
+//                                store is lost (MODE 0: the bytes stay what they were) or lands with one bit
+//                                wrong (MODE 1: bit 0 of its byte 5); N 0 disarms. -> "wfault LEFT", LEFT being
+//                                what remained of the fault armed by the command before: the writes still to
+//                                come before it (0: that fault happened, or none was armed)
 //   cm                           -> "cm TAGS MIDDLE BOTTOM FORS RECHECK" (the countermeasures compiled in)
 //   sign ...                     its phases: grind fors counter tree top verify fors2 tree2 recheck
 #include <stdio.h>
@@ -29,6 +38,7 @@
 
 static uint8_t   store[LSF_STORE_BYTES];
 static lsf_dev_t G;
+static unsigned  wfault_left, wfault_mode;  // the command wfault: writes to go before the fault; 0 lost, 1 a wrong bit
 
 void lsf_store_read(uint32_t off, uint8_t *dst, uint32_t len) {
     if (off > LSF_STORE_BYTES || len > LSF_STORE_BYTES - off) {
@@ -43,10 +53,17 @@ void lsf_store_write(uint32_t off, const uint8_t *src, uint32_t len) {
         fprintf(stderr, "store write out of range %u %u\n", off, len);
         abort();
     }
+    bool hit = wfault_left != 0 && --wfault_left == 0;
+    if (hit && wfault_mode == 0) {
+        return;  // the write is lost
+    }
     if (src == NULL) {
         memset(store + off, 0, len);
     } else {
         memcpy(store + off, src, len);
+    }
+    if (hit && len > 5) {
+        store[off + 5] ^= 1u;  // the write lands with one bit wrong
     }
 }
 
@@ -192,26 +209,40 @@ int main(void) {
                 continue;
             }
             printf("kgbegin %d\n", lsf_dev_keygen_begin(&G, seed));
+        } else if (strcmp(cmd, "kgstep") == 0) {
+            uint32_t before = g_lsf_perms;
+            int      r = lsf_dev_keygen_step(&G, (uint32_t) strtoul(a, NULL, 10));
+            printf("kgstep %d perms %u\n", r, g_lsf_perms - before);
+        } else if (strcmp(cmd, "pubkey") == 0) {
+            if (G.key_status != LSF_KEY_READY) {
+                printf("err nokey\n");
+                continue;
+            }
+            printf("pk ");
+            hex(G.key.P, LSF_N);
+            hex(G.key.root, LSF_N);
+            printf("\n");
+        } else if (strcmp(cmd, "sizes") == 0) {
+            printf("sizes %u %u %u %u %u\n", LSF_STORE_BYTES, LSF_TREE_OFF, LSF_RING_OFF, LSF_TAG_OFF, LSF_SIG_BYTES);
         } else if (strcmp(cmd, "walk") == 0) {
-            uint8_t      m[LSF_MSG_BYTES], R[LSF_N], step[LSF_N];
+            uint8_t      m[LSF_MSG_BYTES], R[LSF_N];
             uint16_t     leaves[LSF_K];
-            uint64_t     idx = 0;
+            uint32_t     idx = 0;
             lsf_digest_t dg;
             if (unhex(a, m, LSF_MSG_BYTES) || G.key_status != LSF_KEY_READY) {
                 printf("err walk\n");
                 continue;
             }
-            lsf_rand_init(&G.key, m, R, step);
+            lsf_rand_init(&G.key, m, R);
             lsf_digest_init(&dg, G.key.P, G.key.root, m);
             for (;;) {
                 lsf_digest(&dg, R, &idx, leaves);
-                if ((idx >> (LSF_H0 + LSF_H1)) < LSF_KEPT) {
+                if (lsf_index_kept(idx)) {
                     break;
                 }
-                lsf_rand_next(R, step);
+                lsf_rand_next(R);
             }
-            printf("walk %llu %u %u %u\n", (unsigned long long) idx, (unsigned) (idx >> (LSF_H0 + LSF_H1)),
-                   (unsigned) (idx >> LSF_H0), (unsigned) idx);
+            printf("walk %u %u %u %u\n", idx, idx >> (LSF_H0 + LSF_H1), idx >> LSF_H0, idx);
         } else if (strcmp(cmd, "fault") == 0) {
 #if LSF_FAULT_HOOK
             g_lsf_fault = (uint32_t) strtoul(a, NULL, 10);
@@ -219,6 +250,11 @@ int main(void) {
 #else
             printf("err nohook\n");
 #endif
+        } else if (strcmp(cmd, "wfault") == 0) {
+            unsigned left = wfault_left;
+            wfault_left = (unsigned) strtoul(a, NULL, 10);
+            wfault_mode = n >= 3 && strtoul(b, NULL, 10) == 1 ? 1 : 0;
+            printf("wfault %u\n", left);
         } else if (strcmp(cmd, "cm") == 0) {
             printf("cm %d %d %d %d %d\n", LSF_CM_TOP_TAGS, LSF_CM_DOUBLE_MIDDLE, LSF_CM_DOUBLE_BOTTOM, LSF_CM_DOUBLE_FORS,
                    LSF_CM_COUNTER_RECHECK);

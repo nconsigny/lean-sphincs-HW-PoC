@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Checks the signer (lsf_cli, any build of it; the h = 28 variant) against the reference vectors and the reference
-verifier: keys and signatures byte for byte, in one step and in small steps with a reset after every
-key-generation step; signatures verified by ref.py and by the C verifier, tampered ones refused; a damaged
-store refused; a header of another format version refused (the version byte alone, its check word recomputed);
-the counter kept across resets; the lifetime refusal (a build with -DLSF_LIFETIME=3); the randomizer walk cut
-into small units (a build with -DLSF_GRIND_UNIT=16: at the top height 16 a walk is 128 attempts expected, so
-with the app's unit of 4,096 no vector reaches a second unit).
+"""Checks the signer (lsf_cli, any build of it; lean-sphincs commit 898685d, standard profile) against the reference
+vectors and the reference verifier: keys and signatures byte for byte, in one step and in small steps with a
+reset after every key-generation step; signatures verified by ref.py and by the C verifier, tampered ones
+refused; a damaged store refused; a header of another format version or of another scheme revision refused
+(that byte or word alone, the check word recomputed); the counter kept across resets; a key's counter and tags
+kept when its READY header is lost and its key generation is resumed; the lifetime refusal (a build with
+-DLSF_LIFETIME=3), also then, and at the real limit (a counter record of 287,699 written by the test: one more
+signature, then none), a counter record above the limit read as the limit; the randomizer walk cut into small
+units (a build with -DLSF_GRIND_UNIT=8: a walk is 256 attempts expected, so with the app's unit of 4,096 none of
+the 12 signatures of the keys reaches a second unit), and the vector `long_walk`, whose walk of 4,450 attempts
+crosses a unit of 4,096 in the app's own configuration; a signature that takes 4 steps of the app's own size
+(60,000 permutations), where nearly all take 3.
 
-    env/venv/bin/python -I tests/signer/check.py --cli PATH [--run "qemu-arm -cpu cortex-m33"] [--lifetime 3] [--grind-unit 16] [--quick]
+    env/venv/bin/python -I tests/signer/check.py --cli PATH [--run "qemu-arm -cpu cortex-m33"] [--lifetime 3] [--grind-unit 8] [--quick]
 """
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -18,9 +24,19 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import ref  # noqa: E402
+import refx  # noqa: E402
 
+ref = refx.ref
 FAILS = []
+PAGE = 512
+HDR_DATA, HDR_BYTES = 264, 272      # lsf_dev.c: the header's data and its length with the check word
+HDR_VERSION = 3
+SCHEME_ID = 0x898685D6              # lsf.h, LSF_SCHEME_ID: the first 32 bits of the lean-sphincs commit
+K, LEAVES = ref.K, 1 << ref.LAYERS[0]    # 16 FORS trees; 32 leaves in a lower tree
+SLICE, WALK_UNIT = 60000, 4096      # lsf_dev.h: LSF_SLICE, the app's own step; LSF_GRIND_UNIT, a unit of the walk
+# A message whose signature under vector key 0, the first under its top leaf, costs 189,678 permutations (its
+# three counter searches try 23,620 counters in all; 5,158 expected): found by a search over 24,000 messages.
+FOUR_STEPS_MESSAGE = hashlib.sha256(b"four apdus 1719").digest() + bytes(4)
 
 
 def check(cond, what):
@@ -50,6 +66,49 @@ class Cli:
         self.p.wait()
 
 
+def layout(cli):
+    """The store's layout as the build under test has it (lsf_dev.h)."""
+    s = list(map(int, cli.cmd("sizes")[1:]))
+    return dict(store=s[0], tree=s[1], ring=s[2], tags=s[3], sig=s[4])
+
+
+def hdr_check(h):
+    """The header's check word: Keccak-256("LSFH" | 18 zero bytes | sequence number, big-endian | header[0 .. 264))[0 .. 8)."""
+    return refx.fast_keccak256(b"LSFH" + bytes(18) + h[8:12][::-1] + h[:HDR_DATA])[:8]
+
+
+def ring_record(P, root, count):
+    """A counter record as the signer writes it (lsf_dev.c): "LSFC" | count (4, little-endian) | the key's root (18)
+    | check (8), the check being Keccak-256("LSFC" | P | slot, big-endian | the 26 bytes before)[0 .. 8). Returns
+    the slot (count mod 32: the record is at the start of that page of the ring) and the 34 bytes."""
+    slot = count % 32
+    r = b"LSFC" + count.to_bytes(4, "little") + root
+    return slot, r + refx.fast_keccak256(b"LSFC" + P + slot.to_bytes(4, "big") + r)[:8]
+
+
+def lose_ready_header(cli):
+    """Damages the newest header, the one that says READY, and re-reads the store: the app falls back to the
+    other slot, which holds the header written before it ("key generation, 36 pages done"). Returns what the
+    headers were (newest READY and the other KEYGEN at 36 pages), and the status after."""
+    h = [bytes.fromhex(cli.cmd("peek %d %d" % (off, HDR_BYTES))[1]) for off in (0, PAGE)]
+    seq = [int.from_bytes(x[8:12], "little") for x in h]
+    new = 0 if seq[0] > seq[1] else 1
+    was = h[new][6] == 2 and h[1 - new][6] == 1 and int.from_bytes(h[1 - new][12:16], "little") == 36 and abs(seq[0] - seq[1]) == 1
+    cli.cmd("poke %d 255" % (new * PAGE + 20))
+    return was, cli.cmd("init")
+
+
+def tamper_places(p):
+    """A byte in each region of a signature (the parameters' offsets): R, FORS, then per layer the counter, the
+    chain values and the path; the top path in the kept subtree, a surrogate, the signature's last byte."""
+    o, layers = p["offsets"], p["offsets"]["layers"]
+    places = [0, ref.N - 1, o["fors"], o["fors"] + 5 * ref.N, layers[0] - 1]
+    for layer, at in enumerate(layers):
+        places += [at, at + 3, at + 4, at + p["wots_bytes"] - 1, at + p["wots_bytes"]]
+    places += [layers[1] - 1, layers[2] - 1, o["top_path"], o["surrogates"] - 1, o["surrogates"], p["sig_bytes"] - 1]
+    return places
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cli", required=True)
@@ -60,22 +119,48 @@ def main():
     ap.add_argument("--quick", action="store_true", help="one key only")
     args = ap.parse_args()
     v = json.load(open(os.path.join(HERE, "vectors.json")))
-    s = ref.params()
+    p = v["params"]
+    assert p["commit"].startswith("898685d6") and p["layers"] == list(ref.LAYERS) and p["sig_bytes"] == ref.SIG == 5646
     keys = v["keys"][:1] if args.quick else v["keys"]
     big = 1 << 30
     cli = Cli(args.cli, args.run)
+    lay = layout(cli)
+    cm = cli.cmd("cm")[1:]      # the countermeasures compiled in: tags, middle, bottom, FORS, recheck
+    check(lay == dict(store=88064, tree=1024, ring=38912, tags=55296, sig=5646),
+          "the store: 88,064 bytes (the kept subtree at 1,024, the counter ring at 38,912, the tags at 55,296); signatures of 5,646 bytes")
     if args.grind_unit:
-        check(cli.cmd("cm")[1:] == ["1"] * 5, "the build has every countermeasure (the step counts below assume it)")
+        check(cm == ["1"] * 5, "the build has every countermeasure (the step counts below assume it)")
 
     if args.lifetime:
         k = keys[0]
         out = cli.cmd("keygen %s %d 0" % (k["seed"], big))
         check(out[1] == k["pk"], "lifetime build: key")
+        # A valid counter record of this key above the lifetime (this build writes none): the key is at its
+        # lifetime. (Taken for no record, the counter would fall back: here to 0.)
+        slot, rec = ring_record(bytes.fromhex(k["P"]), bytes.fromhex(k["root"]), args.lifetime + 1)
+        assert cli.cmd("put %s %d" % (rec.hex(), lay["ring"] + slot * PAGE)) == ["ok"]
+        st = cli.cmd("init")
+        out = cli.cmd("sign %s %d 0" % (k["sigs"][0]["m"], big))
+        check(st[2] == "2" and st[6] == str(args.lifetime) and out == ["err", "-2"],
+              "lifetime build: a counter record of %d, above the lifetime: read as the lifetime (%s), every signature refused"
+              % (args.lifetime + 1, st[6]))
+        cli.cmd("fill %d %d 0" % (lay["ring"] + slot * PAGE, PAGE))
+        check(cli.cmd("init")[6] == "0", "lifetime build: that record removed: counter 0")
         for i in range(args.lifetime):
             out = cli.cmd("sign %s %d 1" % (k["sigs"][i % len(k["sigs"])]["m"], big))
             check(out[0] == "sig" and out[-1] == str(i + 1), "lifetime build: signature %d released, counter %d" % (i + 1, i + 1))
         out = cli.cmd("sign %s %d 1" % (k["sigs"][0]["m"], big))
         check(out == ["err", "-2"], "lifetime build: refused at the lifetime (%d), also after a reset" % args.lifetime)
+        # The READY header lost, the key generation resumed: the same key, and it is still at its lifetime.
+        # (Before app 0.7.0 the resumed last unit cleared the counter and the tags: the key signed again.)
+        was, st = lose_ready_header(cli)
+        out = cli.cmd("kgstep %d" % big)
+        st2 = cli.cmd("init")
+        check(was and st[2] == "1" and out[:2] == ["kgstep", "0"] and cli.cmd("pubkey") == ["pk", k["pk"]] and st2[2] == "2" and st2[6] == str(args.lifetime),
+              "lifetime build: the READY header damaged, the key generation resumed from the header before it: the same key, counter still %d (%s)"
+              % (args.lifetime, st2[6]))
+        out = cli.cmd("sign %s %d 1" % (k["sigs"][0]["m"], big))
+        check(out == ["err", "-2"], "lifetime build: and still refused at the lifetime: the counter was not cleared")
         cli.close()
         return finish()
 
@@ -94,7 +179,7 @@ def main():
             out = cli.cmd("sign %s %d %d" % (sv["m"], budget, restart))
             ok = out[0] == "sig" and out[1] == sv["sig"]
             check(ok, "key %d sig %d: equals the reference (walk %d, counters %s; budget %d, reset %d; perms %s, phases %s)"
-                  % (ki, si, sv["walk"], sv["counters"], budget, restart, out[3] if ok else "-", " ".join(out[7:13]) if ok else "-"))
+                  % (ki, si, sv["walk"], sv["counters"], budget, restart, out[3] if ok else "-", " ".join(out[7:16]) if ok else "-"))
             if args.grind_unit and ok:
                 # The walk makes walk + 1 attempts, one permutation each (the phase also counts the randomizer
                 # and the tag read): more than one unit of the build, so the walk was resumed.
@@ -103,32 +188,30 @@ def main():
                 good, steps = units >= 2 and int(out[7]) == attempts + 2, ", in one step"
                 if budget == 1:
                     # One unit a step, so the steps count the units, and their number tells the size of the
-                    # walk's unit: sign_begin, the walk, 18 FORS trees twice, per layer a counter search and
-                    # its second run in units of 4,096, 64 leaves of the bottom tree twice and of the middle
+                    # walk's unit: sign_begin, the walk, 16 FORS trees twice, per layer a counter search and
+                    # its second run in units of 4,096, 32 leaves of the bottom tree twice and of the middle
                     # tree once (twice at a top leaf's first signature), the top key, the verification.
-                    first = int(out[14]) > 40000
-                    expect = (1 + units + 2 * 18 + sum(2 * (-(-(c + 1) // 4096)) for c in sv["counters"])
-                              + 3 * 64 + (64 if first else 0) + 2)
+                    first = int(out[14]) > 3 * LEAVES * 551 // 2      # the phase "trees again": two trees, not one
+                    expect = (1 + units + 2 * K + sum(2 * (-(-(c + 1) // 4096)) for c in sv["counters"])
+                              + 3 * LEAVES + (LEAVES if first else 0) + 2)
                     good, steps = good and int(out[5]) == expect, ", each a step of its own (%s steps, expected %d)" % (out[5], expect)
                 check(good, "key %d sig %d: its walk of %d attempts crossed %d units of %d attempts%s"
                       % (ki, si, attempts, units, args.grind_unit, steps))
             if ok:
                 check(out[-1] == str(si + 1), "key %d sig %d: the counter is %d" % (ki, si, si + 1))
                 sig = bytes.fromhex(out[1])
-                check(s.verify(pk, bytes.fromhex(sv["m"]), sig)[0], "key %d sig %d: ref.py verifies the C signature" % (ki, si))
+                check(ref.verify(pk, bytes.fromhex(sv["m"]), sig), "key %d sig %d: ref.py verifies the C signature" % (ki, si))
         # The C verifier: valid, and tampered (one bit of several places, the message, the key).
         sv = k["sigs"][0]
         out = cli.cmd("verify %s %s %s" % (k["pk"], sv["m"], sv["sig"]))
-        check(out[:2] == ["verify", "1"], "key %d: the C verifier accepts (%s permutations)" % (ki, out[3]))
+        check(out[:2] == ["verify", "1"] and out[3] == "829", "key %d: the C verifier accepts (%s permutations)" % (ki, out[3]))
         sig = bytearray.fromhex(sv["sig"])
-        # R, FORS, then per layer the counter, the chains and the path; the last ones are in the top layer's
-        # chains (5000), its path in the kept subtree (5440), a surrogate (5600) and the signature's last byte
-        places = [0, 17, 18, 100, 3257, 3258, 3262, 3900, 3910, 4500, 4520, 5000, 5440, 5600, len(sig) - 1]
-        assert len(sig) == s.sig_size == 5718
+        places = tamper_places(p)
+        assert len(sig) == ref.SIG and max(places) == len(sig) - 1
         bad = 0
-        for p in places:
+        for at in places:
             t = bytearray(sig)
-            t[p] ^= 0x04
+            t[at] ^= 0x04
             bad += cli.cmd("verify %s %s %s" % (k["pk"], sv["m"], t.hex()))[1] == "1"
         m2 = bytearray.fromhex(sv["m"])
         m2[35] ^= 1
@@ -143,68 +226,183 @@ def main():
     n = len(k["sigs"])
     out = cli.cmd("init")
     check(out[2] == "2" and out[6] == str(n), "the key and the counter (%d) are read back from the store" % n)
-    cli.cmd("poke %d 1" % (1024 + 5 * 512 + 100))   # a node of the kept subtree
-    out = cli.cmd("init")
-    check(out[2] == "0" and out[4] == "2", "a damaged page of the kept subtree is refused at load (no key)")
-    out = cli.cmd("sign %s %d 0" % (k["sigs"][0]["m"], big))
-    check(out == ["err", "-1"], "no signature from a damaged subtree")
-    cli.cmd("poke %d 1" % (1024 + 5 * 512 + 100))
-    out = cli.cmd("init")
-    check(out[2] == "2" and out[6] == str(n), "repaired: the key is back")
-    # A torn newest header: the other slot (one key-generation page older) is taken.
-    # The newest header is the READY one; damaging it leaves the previous one (status KEYGEN, 18 pages).
-    hdr = None
-    for slot in (0, 1):
-        pass
-    cli.cmd("poke %d 255" % 20)   # slot 0 seed byte
-    cli.cmd("poke %d 255" % (512 + 20))  # slot 1 seed byte
+    for page, what in ((5, "a page of leaves"), (73, "the last page (the kept subtree's root)")):
+        at = lay["tree"] + page * PAGE + (100 if page == 5 else 40)   # a node of the kept subtree
+        cli.cmd("poke %d 1" % at)
+        out = cli.cmd("init")
+        check(out[2] == "0" and out[4] == "2", "a damaged page of the kept subtree (%s) is refused at load (no key)" % what)
+        out = cli.cmd("sign %s %d 0" % (k["sigs"][0]["m"], big))
+        check(out == ["err", "-1"], "  no signature from a damaged subtree")
+        cli.cmd("poke %d 1" % at)
+        out = cli.cmd("init")
+        check(out[2] == "2" and out[6] == str(n), "  repaired: the key is back")
+    # The two header slots: with both damaged there is no key; with one repaired a key is back.
+    cli.cmd("poke %d 255" % 20)            # slot 0, a seed byte
+    cli.cmd("poke %d 255" % (PAGE + 20))   # slot 1, a seed byte
     out = cli.cmd("init")
     check(out[2] == "0", "both header slots damaged: no key")
     cli.cmd("poke %d 255" % 20)
     out = cli.cmd("init")
     check(out[2] in ("1", "2"), "one header slot repaired: a key (status %s) is back" % out[2])
-    cli.cmd("poke %d 255" % (512 + 20))
+    cli.cmd("poke %d 255" % (PAGE + 20))
     out = cli.cmd("init")
     check(out[2] == "2" and out[6] == str(n), "both repaired: the ready key, counter %d" % n)
-    # The header's format version by itself: this header with another version byte, and its check word
-    # recomputed so that nothing else is wrong with it, is not a header. (The check word is
-    # Keccak-256("LSFH" | 18 zero bytes | sequence number, big-endian | header[0 .. 242))[0 .. 8) at 242; that
-    # this is the signer's formula is shown first: it reproduces the stored words.)
-    hdrs = [bytes.fromhex(cli.cmd("peek %d 250" % off)[1]) for off in (0, 512)]
+    # The header's format version and its scheme word, each by itself: this header with another version byte,
+    # or another scheme word, and its check word recomputed so that nothing else is wrong with it, is not a
+    # header. (That hdr_check is the signer's formula is shown first: it reproduces the stored words.)
+    hdrs = [bytes.fromhex(cli.cmd("peek %d %d" % (off, HDR_BYTES))[1]) for off in (0, PAGE)]
 
-    def hdr_check(h):
-        return ref.H(b"LSFH" + bytes(18) + h[8:12][::-1] + h[:242])[:8]
-
-    def put_version(version):
-        for off, h in zip((0, 512), hdrs):
+    def put_headers(change):
+        for off, h in zip((0, PAGE), hdrs):
             t = bytearray(h)
-            t[4] = version
-            t[242:250] = hdr_check(bytes(t))
+            change(t)
+            t[HDR_DATA:HDR_BYTES] = hdr_check(bytes(t))
             assert cli.cmd("put %s %d" % (t.hex(), off)) == ["ok"]
 
-    check(all(h[:5] == b"LSF1\x02" and hdr_check(h) == h[242:250] for h in hdrs),
-          "both header slots: magic LSF1, format version 2, and the check word as this test computes it")
-    for version in (1, 3, 0, 255):
-        put_version(version)
+    def version(x):
+        def change(t):
+            t[4] = x
+        return change
+
+    def scheme(x):
+        def change(t):
+            t[16:20] = x.to_bytes(4, "little")
+        return change
+
+    check(all(h[:5] == b"LSF1" + bytes([HDR_VERSION]) and h[16:20] == SCHEME_ID.to_bytes(4, "little") and hdr_check(h) == h[HDR_DATA:] for h in hdrs),
+          "both header slots: magic LSF1, format version 3, the scheme word 898685d6, and the check word as this test computes it")
+    for name, change in ([("format version %d" % x, version(x)) for x in (1, 2, 4, 0, 255)]
+                         + [("the scheme word %08x" % x, scheme(x)) for x in (0x3219D4A6, SCHEME_ID ^ 1, 0)]):
+        put_headers(change)
         st = cli.cmd("init")
         out = cli.cmd("sign %s %d 0" % (k["sigs"][0]["m"], big))
         check(st[2] == "0" and st[4] == "0" and st[6] == "0" and out == ["err", "-1"],
-              "format version %d in both header slots, the check word recomputed: no key (status %s, load error %s), nothing signed"
-              % (version, st[2], st[4]))
-    put_version(2)
+              "%s in both header slots, the check word recomputed: no key (status %s, load error %s), nothing signed"
+              % (name, st[2], st[4]))
+    put_headers(version(HDR_VERSION))
     out = cli.cmd("init")
-    check(out[2] == "2" and out[6] == str(n) and [bytes.fromhex(cli.cmd("peek %d 250" % off)[1]) for off in (0, 512)] == hdrs,
-          "format version 2 written back the same way: the ready key, counter %d" % n)
+    check(out[2] == "2" and out[6] == str(n) and [bytes.fromhex(cli.cmd("peek %d %d" % (off, HDR_BYTES))[1]) for off in (0, PAGE)] == hdrs,
+          "format version 3 and the scheme word written back the same way: the ready key, counter %d" % n)
     # The counter: the newest record damaged -> the one before counts (one lower), never a reset to a higher value.
-    ring = 1024 + 37 * 512
-    cli.cmd("poke %d 1" % (ring + (n % 32) * 512 + 4))
+    cli.cmd("poke %d 1" % (lay["ring"] + (n % 32) * PAGE + 4))
     out = cli.cmd("init")
     check(out[6] == str(n - 1), "the newest counter record damaged: the previous record counts (%s)" % out[6])
-    cli.cmd("poke %d 1" % (ring + (n % 32) * 512 + 4))
+    cli.cmd("poke %d 1" % (lay["ring"] + (n % 32) * PAGE + 4))
+    # The counter at the real limit, with records written by this test as the signer writes them (that
+    # ring_record is the signer's formula is shown first: it reproduces the newest record). One below the limit:
+    # one more signature, then none. A record ABOVE the limit (this build writes none; a build with a higher
+    # limit and the same format version would have): read as the limit, never taken for no record.
+    P, root, life = bytes.fromhex(k["P"]), bytes.fromhex(k["root"]), p["lifetime"]
+    slot, rec = ring_record(P, root, n)
+    check(cli.cmd("peek %d 34" % (lay["ring"] + slot * PAGE))[1] == rec.hex(), "the newest counter record (%d) as this test computes it" % n)
+    saved = {lay["ring"] + (c % 32) * PAGE: None for c in (life - 1, life, life + 1)}
+    for at in saved:
+        saved[at] = cli.cmd("peek %d 34" % at)[1]
+
+    def put_record(count):
+        slot, rec = ring_record(P, root, count)
+        assert cli.cmd("put %s %d" % (rec.hex(), lay["ring"] + slot * PAGE)) == ["ok"]
+
+    def restore_records():
+        for at, old in saved.items():
+            assert cli.cmd("put %s %d" % (old, at)) == ["ok"]
+
+    put_record(life - 1)
+    st = cli.cmd("init")
+    sv = k["sigs"][0]
+    out = cli.cmd("sign %s %d 0" % (sv["m"], big))
+    check(st[6] == str(life - 1) and out[0] == "sig" and out[1] == sv["sig"] and out[-1] == str(life),
+          "a counter record of %s (one below the lifetime): one more signature is released, counter %s" % (f"{life - 1:,}", f"{life:,}"))
+    outs = [cli.cmd("sign %s %d %d" % (k["sigs"][i]["m"], big, restart)) for i, restart in ((0, 0), (1, 0), (1, 1))]
+    check(all(o == ["err", "-2"] for o in outs) and cli.cmd("init")[6] == str(life),
+          "  then every signature is refused (LIFETIME): a signed message, another, and again after the state is re-read")
+    restore_records()
+    put_record(life + 1)
+    st = cli.cmd("init")
+    out = cli.cmd("sign %s %d 0" % (sv["m"], big))
+    check(st[2] == "2" and st[6] == str(life) and out == ["err", "-2"],
+          "a counter record of %s, above the lifetime: read as the lifetime (counter %s), every signature refused"
+          % (f"{life + 1:,}", st[6]))
+    restore_records()
+    check(cli.cmd("init")[6] == str(n), "  the records put back: counter %d" % n)
+    # NOT DETECTED (README.md, "Not verified"): the whole counter ring erased. The key loads with its counter at
+    # zero, also when tags of the key are still in flash: the tags are not consulted (a tag with the counter at
+    # zero is also what a power cut after a key's first tag write leaves: tests/signer/faults.py).
+    ring_pages = [cli.cmd("peek %d %d" % (lay["ring"] + i * PAGE, PAGE))[1] for i in range(32)]
+    tag_bytes = bytes.fromhex(cli.cmd("peek %d %d" % (lay["tags"], lay["store"] - lay["tags"]))[1])
+    ntags = sum(tag_bytes[32 * j + 30] == 0x7A for j in range(len(tag_bytes) // 32))
+    cli.cmd("fill %d %d 0" % (lay["ring"], 32 * PAGE))
+    st = cli.cmd("init")
+    check(st[2] == "2" and st[6] == "0" and (cm[0] == "0" or 1 <= ntags <= n),
+          "NOT DETECTED, as README.md says: the counter ring erased after %d signatures: the key loads with its counter at 0 "
+          "(%d tags of it are still in flash)" % (n, ntags))
+    for i, page in enumerate(ring_pages):
+        assert cli.cmd("put %s %d" % (page, lay["ring"] + i * PAGE)) == ["ok"]
+    check(cli.cmd("init")[6] == str(n), "  the ring put back: counter %d" % n)
+    # A damaged READY header after key generation, then the key generation resumed. The other header slot holds
+    # the header written just before READY ("key generation, 36 pages done"): if the READY header is lost, the
+    # app falls back to it, and a host can make it repeat the last unit of key generation. That unit must give
+    # the SAME key back with its counter and its tags: it never clears a ring and tags that are this key's.
+    # (Apps 0.5.0 and 0.6.0 cleared them: the counter went back to 0 and every top leaf was "new" again.)
+    ring = cli.cmd("peek %d %d" % (lay["ring"], 32 * PAGE))
+    tags = cli.cmd("peek %d %d" % (lay["tags"], lay["store"] - lay["tags"]))
+    was, st = lose_ready_header(cli)
+    check(was and st[2] == "1" and st[10] == "36" and cli.cmd("pubkey") == ["err", "nokey"],
+          "the READY header damaged (the other slot holds the header before it): no key, key generation in progress at 36 pages")
+    out = cli.cmd("kgstep %d" % big)
+    st = cli.cmd("init")
+    check(out[:2] == ["kgstep", "0"] and cli.cmd("pubkey") == ["pk", k["pk"]] and st[2] == "2",
+          "  the key generation resumed (its last unit, %s permutations): the same public key, ready" % out[3])
+    check(st[6] == str(n), "  its counter is still %d (%s): the ring was not cleared" % (n, st[6]))
+    check(cli.cmd("peek %d %d" % (lay["ring"], 32 * PAGE)) == ring and cli.cmd("peek %d %d" % (lay["tags"], lay["store"] - lay["tags"])) == tags,
+          "  the counter ring and the %d tag records are byte for byte what they were (%d tags)"
+          % ((lay["store"] - lay["tags"]) // 32, sum(tags[1][2 * (32 * j + 30):2 * (32 * j + 31)] == "7a" for j in range((lay["store"] - lay["tags"]) // 32))))
+    sv = k["sigs"][0]
+    out = cli.cmd("sign %s %d 1" % (sv["m"], big))
+    lower = LEAVES * 551 + LEAVES - 1
+    check(out[0] == "sig" and out[1] == sv["sig"] and out[-1] == str(n + 1) and (cm[0] == "0" or int(out[14]) == (lower if cm[2] == "1" else 0)),
+          "  a message it has signed signs again, the same bytes, under its top leaf's tag (the middle tree built once); counter %d" % (n + 1))
     # Reset erases everything.
     cli.cmd("reset")
     out = cli.cmd("init")
-    check(out[2] == "0" and out[6] == "0", "RESET erases the key and the counter")
+    check(out[2] == "0" and out[6] == "0" and not any(bytes.fromhex(cli.cmd("peek 0 %d" % lay["store"])[1])),
+          "RESET erases the key and the counter: every byte of the store is zero")
+
+    # How many steps of the app's own size a signature takes. The app answers SIGN's first APDU after the begin
+    # and one step, so its computing APDUs are the steps. A step ends with the first unit that reaches 60,000
+    # permutations, so three steps hold 180,000 or a little more: nearly every signature (152,473 expected at a
+    # top leaf's first signature, 134,807 later). This one costs 189,678 and takes four.
+    k0 = v["keys"][0]
+    out = cli.cmd("keygen %s %d 0" % (k0["seed"], big))
+    out = cli.cmd("sign %s %d 0" % (FOUR_STEPS_MESSAGE.hex(), SLICE))
+    ok = out[0] == "sig" and ref.verify(bytes.fromhex(k0["pk"]), FOUR_STEPS_MESSAGE, bytes.fromhex(out[1]))
+    steps = int(out[5]) - 1 if ok else 0        # lsf_cli counts the begin as a step of its own
+    check(ok and (cm != ["1"] * 5 or (steps == 4 and int(out[3]) == 189678)),
+          "a signature of %s permutations (its counter searches are long), in steps of the app's own size: %d steps, verified by "
+          "ref.py%s" % (out[3] if ok else "-", steps, "" if cm == ["1"] * 5 else " (a build without every countermeasure: other counts)"))
+
+    # A walk longer than one unit of the app's own size: the vector `long_walk` (another key; 4,450 attempts).
+    # In steps of the app's own size, then one unit a step: the walk is then several steps of its own.
+    lw = v["long_walk"]
+    unit = args.grind_unit or WALK_UNIT
+    units = -(-lw["attempts"] // unit)
+    out = cli.cmd("keygen %s %d 0" % (lw["seed"], big))
+    check(out[0] == "pk" and out[1] == lw["pk"], "the key of the vector long_walk")
+    for budget in (SLICE, 1):
+        out = cli.cmd("sign %s %d 0" % (lw["m"], budget))
+        ok = out[0] == "sig" and out[1] == lw["sig"]
+        # the walk's phase: the randomizer, one permutation an attempt, the tag read
+        good = ok and lw["attempts"] > WALK_UNIT and units >= 2 and int(out[7]) == lw["attempts"] + 1 + (cm[0] == "1")
+        how = ("in steps of the app's own size (%s steps)" if budget == SLICE else "one unit a step (%s steps and the begin)") % (int(out[5]) - 1 if ok else "-")
+        if budget == 1 and ok and cm == ["1"] * 5:
+            # One unit a step (the second signature of this message: its top leaf has signed, so the middle tree
+            # is built once): the begin, the units of the walk, 16 FORS trees twice, per layer a counter search
+            # and its second run in units of 4,096, 32 leaves of the bottom tree twice and of the middle tree
+            # once, the top key, the verification.
+            expect = 1 + units + 2 * K + sum(2 * (-(-(c + 1) // 4096)) for c in lw["counters"]) + 3 * LEAVES + 2
+            good, how = good and int(out[5]) == expect, "one unit a step (%s steps, expected %d)" % (out[5], expect)
+        check(good, "long_walk: equals the reference, %s; its walk of %s attempts crossed %d units of %s attempts (the walk's "
+              "phase: %s permutations)" % (how, f"{lw['attempts']:,}", units, f"{unit:,}", out[7] if ok else "-"))
     cli.close()
     return finish()
 

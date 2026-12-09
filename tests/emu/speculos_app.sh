@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# The app (0.6.0, the h = 28 variant) under Speculos (tests/emu/speculos_app.py): the test build over three emulator
+# The app (0.7.0: lean-sphincs commit 898685d, standard profile) under Speculos (tests/emu/speculos_app.py): the test build over three emulator
 # runs that share one NVM image (key generation interrupted by a restart; the key and the counter
-# surviving a restart), the device build on that image (key refused), then the device build alone
-# (a key from its random generator, signatures verified by tests/signer/ref.py).
+# surviving a restart), a fourth after the image's READY header is damaged (the key generation resumed: the
+# same key with its counter and its tags), the device build on that image (key refused), then the device
+# build alone (a key from its random generator, signatures verified by tests/signer/ref.py), then the test
+# build alone (a signature of 4 computing APDUs; the vector long_walk, whose walk is longer than one unit).
 #
 #   tests/emu/speculos_app.sh [test.elf [device.elf]]    # default: dist/leansphincs-final-{test,device}.elf
 set -euo pipefail
@@ -20,7 +22,10 @@ SPECULOS_ARGS="--save-nvram" SPECULOS_LOG="$RUN/speculos-1.log" "$ROOT/scripts/s
 [ -s main_nvram.bin ] || { echo "FAIL: Speculos left no NVM image"; exit 1; }
 SPECULOS_ARGS="--load-nvram --save-nvram" SPECULOS_LOG="$RUN/speculos-2.log" "$ROOT/scripts/speculos-rootless.sh" run "$ELF" -- python "$T" --phase 2 --json "$J"
 SPECULOS_ARGS="--load-nvram --save-nvram" SPECULOS_LOG="$RUN/speculos-3.log" "$ROOT/scripts/speculos-rootless.sh" run "$ELF" -- python "$T" --phase 3 --json "$J"
+PYTHONPATH="$ROOT/tests/emu" "${LEDGER_POC_ENV:-$ROOT/env}/venv-speculos/bin/python" "$T" --damage-header "$RUN/main_nvram.bin"
+SPECULOS_ARGS="--load-nvram --save-nvram" SPECULOS_LOG="$RUN/speculos-3b.log" "$ROOT/scripts/speculos-rootless.sh" run "$ELF" -- python "$T" --phase 5 --json "$J"
 SPECULOS_ARGS="--load-nvram" SPECULOS_LOG="$RUN/speculos-4.log" "$ROOT/scripts/speculos-rootless.sh" run "$DEV_ELF" -- python "$T" --phase 4 --json "$J"
 rm -f main_nvram.bin
 SPECULOS_ARGS="" SPECULOS_LOG="$RUN/speculos-5.log" "$ROOT/scripts/speculos-rootless.sh" run "$DEV_ELF" -- python "$T" --device --json "$J"
+SPECULOS_ARGS="" SPECULOS_LOG="$RUN/speculos-6.log" "$ROOT/scripts/speculos-rootless.sh" run "$ELF" -- python "$T" --phase 6 --json "$J"
 echo "== ALL PASS (speculos_app); record: $J"

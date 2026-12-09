@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The fault countermeasures of the app (0.6.0, the h = 28 variant) under Speculos (tests/emu/speculos_faults.py): the
-# emulator's fault-injection build over two runs that share one NVM image (injected faults refused;
-# the tags across a restart and across a power cut after a tag write), then the TEST build of dist/
+# The fault countermeasures of the app (0.7.0: lean-sphincs commit 898685d, standard profile) under Speculos
+# (tests/emu/speculos_faults.py): the emulator's fault-injection build over three runs that share one NVM image
+# (a key generation refused at its last unit for disturbed surrogates, resumed after a restart; injected faults
+# refused; the tags across a restart and across a power cut after a tag write), then the TEST build of dist/
 # on that image with one tag record damaged (that top leaf refuses, others sign).
 #
 #   scripts/build.sh fault && scripts/build.sh     # the fault build (tests/emu/build/), then dist/ again
@@ -18,8 +19,9 @@ rm -f main_nvram.bin speculos_faults.json
 T="$ROOT/tests/emu/speculos_faults.py"
 J="$RUN/speculos_faults.json"
 echo "fault build $(sha256sum "$FAULT_ELF" | cut -c1-16)...  test build $(sha256sum "$ELF" | cut -c1-16)...  run directory $RUN"
-SPECULOS_ARGS="--save-nvram" SPECULOS_LOG="$RUN/speculos-1.log" "$ROOT/scripts/speculos-rootless.sh" run "$FAULT_ELF" -- python "$T" --phase 1 --json "$J"
+SPECULOS_ARGS="--save-nvram" SPECULOS_LOG="$RUN/speculos-0.log" "$ROOT/scripts/speculos-rootless.sh" run "$FAULT_ELF" -- python "$T" --phase 0 --json "$J"
 [ -s main_nvram.bin ] || { echo "FAIL: Speculos left no NVM image"; exit 1; }
+SPECULOS_ARGS="--load-nvram --save-nvram" SPECULOS_LOG="$RUN/speculos-1.log" "$ROOT/scripts/speculos-rootless.sh" run "$FAULT_ELF" -- python "$T" --phase 1 --json "$J"
 SPECULOS_ARGS="--load-nvram --save-nvram" SPECULOS_LOG="$RUN/speculos-2.log" "$ROOT/scripts/speculos-rootless.sh" run "$FAULT_ELF" -- python "$T" --phase 2 --json "$J"
 PYTHONPATH="$ROOT/tests/emu" "${LEDGER_POC_ENV:-$ROOT/env}/venv-speculos/bin/python" "$T" --damage "$RUN/main_nvram.bin" --json "$J"
 SPECULOS_ARGS="--load-nvram" SPECULOS_LOG="$RUN/speculos-3.log" "$ROOT/scripts/speculos-rootless.sh" run "$ELF" -- python "$T" --phase 3 --json "$J"
