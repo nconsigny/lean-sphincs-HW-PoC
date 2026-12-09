@@ -1,0 +1,27 @@
+---
+# The style file of Ledger's app-boilerplate (v2.4.0), with these changes, chosen so that the existing
+# sources of ledger-app/src needed the fewest changes (doc/DESIGN.md 13.3):
+#   ColumnLimit 120, BinPackArguments and BinPackParameters true, AlignConsecutiveDeclarations true;
+#   BreakBeforeBinaryOperators NonAssignment and AllowShortFunctionsOnASingleLine Empty (the existing style);
+#   Macros: LSF_STATIC_ASSERT read as _Static_assert, so that `a * b` in its condition is not taken for a
+#   pointer declaration.
+BasedOnStyle: Google
+IndentWidth: 4
+Language: Cpp
+ColumnLimit: 120
+PointerAlignment: Right
+AlignAfterOpenBracket: Align
+AlignConsecutiveMacros: true
+AlignConsecutiveDeclarations: true
+AllowAllParametersOfDeclarationOnNextLine: false
+SortIncludes: false
+SpaceAfterCStyleCast: true
+AllowShortCaseLabelsOnASingleLine: false
+AllowAllArgumentsOnNextLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortFunctionsOnASingleLine: Empty
+BinPackArguments: true
+BinPackParameters: true
+BreakBeforeBinaryOperators: NonAssignment
+Macros: ["LSF_STATIC_ASSERT(c, n)=_Static_assert(c, n)"]
+---
