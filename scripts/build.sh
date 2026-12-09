@@ -61,7 +61,9 @@ fi
 
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
-case "$OUT/" in "$ROOT"/*) OUTREL="${OUT#"$ROOT"/}" ;; *) OUTREL="$OUT" ;; esac
+# The budget files name the ELF relative to the repository, or by the output directory's own name when
+# it is outside the repository, so that they do not depend on the machine.
+case "$OUT/" in "$ROOT"/*) BDIR="$ROOT" OUTREL="${OUT#"$ROOT"/}" ;; *) BDIR="$(dirname "$OUT")" OUTREL="$(basename "$OUT")" ;; esac
 rm -f "$OUT"/leansphincs-final-*.apdu "$OUT"/leansphincs-final-*.elf "$OUT"/budget-*.txt
 for mode in test device; do   # device last
     if [ "$mode" = test ]; then t=1; else t=0; fi
@@ -75,7 +77,7 @@ for mode in test device; do   # device last
     fi
     if [ -x "$ENVDIR/venv/bin/python" ]; then
         # Relative paths, so that the budget files do not depend on where the repository is.
-        (cd "$ROOT" && { "$ENVDIR/venv/bin/python" scripts/elf-budget.py "$OUTREL/$name.elf"
+        (cd "$ROOT" && { (cd "$BDIR" && "$ENVDIR/venv/bin/python" "$ROOT/scripts/elf-budget.py" "$OUTREL/$name.elf")
           "$ENVDIR/venv/bin/python" scripts/stack-estimate.py ledger-app; }) > "$OUT/budget-$mode.txt" 2>&1 || true
     fi
 done
