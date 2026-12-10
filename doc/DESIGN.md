@@ -49,6 +49,15 @@ are stated at the head of 8.3, the test that checks them end to end is in 12.3 a
 must know about recovery is at the head of 8.5 and on the consent screen (9.4). How stage 1 obtains
 its bytes from the OS stays open, a question for Ledger (8.3, L3).
 
+**What building the transaction library and the shell changed (2026-12-10).** Work packages WP2 and
+WP3 are built, and five independent checks reviewed the result under the emulator. Where the code had
+to depart from this document for a good reason, the text now says what the code does; where a check
+found a defect, the code was changed. The last table of the appendix has one line for each. One
+finding was of the blocking class: the review of a memo could show a line twice (the SDK's pager and
+its drawing did not break a long text at the same places), and memos that differ only in spaces had
+the same pages. The memo now has a rule for its spaces, and the device cuts it into lines and pages
+itself (5.1, 9.5). Three things are new decisions for the user (U19 to U21, section 16).
+
 ## 0. Conventions and sources
 
 | short | meaning |
@@ -336,11 +345,13 @@ ledger-app/
     handler/get_version.{c,h}  get_app_name.{c,h}  get_public_key.{c,h}  get_key_info.{c,h}
     handler/sign_tx.{c,h}  sign_hash.{c,h}  get_signature.{c,h}  generate_key.{c,h}
     handler/test_cmds.{c,h}             TEST builds only (CLA 0xE1): the PoC's command set
-    helper/send_response.{c,h}
+    helper/send_response.{c,h}          sw_of(): from an engine result to a status word (4.2)
     op/op.{c,h}                         the one pending operation: state machine and pump (the scheduler)
     platform/store.{c,h}                N_nvm_real; lsf_store_read / lsf_store_write (bounded); settings record
-    platform/seed.{c,h}                 seed_get(), seed_new(), the derivation of 8.3: SLIP-21 or flash
-    transaction/tx_types.h  deserialize.{c,h}  utils.{c,h}     portable parser and formatters; MAX_TX_LEN
+    platform/seed.{c,h}                 seed_get(), seed_new(), seed_kdf(), the derivation of 8.3: SLIP-21 or flash;
+                                        key_state_refresh() and key_state_get() (8.4), which need the seed
+    transaction/tx_types.h  deserialize.{c,h}  utils.{c,h}     portable parser and formatters, the memo's rule and
+                                        its pages; MAX_TX_LEN
     ui/display.h  menu.h  menu_nbgl.c  nbgl_display_address.c  nbgl_display_transaction.c
     ui/nbgl_display_keygen.c  nbgl_progress.c  action/validate.{c,h}
     crypto/keccak.{c,h}  keccak_rc.S  keccak_v2_thumb2.S  lsf.{c,h}  lsf_dev.{c,h}     the engine (no SDK include)
@@ -378,8 +389,8 @@ which owns the repository's documents and CI, makes the change or states that it
 |---|---|---|---|
 | default (production shape) | none | `"leanSPHINCS final"` | `leansphincs-final-device.{apdu,elf}` |
 | TEST | `LSF_TEST_MODE=1` | `"leanSPHINCS final TEST"` | `leansphincs-final-test.{apdu,elf}` |
-| FAULT (emulator only) | `LSF_TEST_MODE=1 LSF_FAULT_HOOK=1` | `"leanSPHINCS final FAULT"` | `tests/emu/build/` only |
-| LIFETIME3 (emulator only) | `LSF_TEST_MODE=1 LSF_LIFETIME=3` | `"leanSPHINCS final TEST"` | `tests/emu/build/` only |
+| FAULT (emulator only) | `LSF_TEST_MODE=1 LSF_FAULT_HOOK=1` | `"leanSPHINCS final FAULT"` | never: `tests/emu/build/`, or `$LSF_OUT_DIR` when it is set; the ELF only |
+| LIFETIME3 (emulator only) | `LSF_TEST_MODE=1 LSF_LIFETIME=3` | `"leanSPHINCS final TEST"` | never: `tests/emu/build/`, or `$LSF_OUT_DIR` when it is set; the ELF only |
 
 The names are those of 0.5.0 to 0.7.0 on purpose: the user's `scripts/load.sh` (lines 20-21, 29-30
 [read]) names them and must not be edited. A shorter registered name (for example `leanSPHINCS`) is
@@ -391,18 +402,19 @@ TEST, FAULT and LIFETIME3 are never variants.
 
 ```make
 include $(BOLOS_SDK)/Makefile.target
-# 1: TEST build (CLA 0xE1, host seeds, statistics)
+# 1: TEST build (CLA 0xE1, host seeds, statistics). Any value but 0 or 1: $(error)
 LSF_TEST_MODE   ?= 0
-# 1: the fault injector; needs LSF_TEST_MODE=1, else $(error)
+# 1: the fault injector; needs LSF_TEST_MODE=1, else $(error). Any value but 0 or 1: $(error)
 LSF_FAULT_HOOK  ?= 0
 # slip21 or flash; any other value: $(error). Not used when LSF_TEST_MODE=1 (host seeds)
 LSF_SEED_SOURCE ?= slip21
-# 0: no slice before approval (section 7.7)
+# 0: no slice before approval (section 7.7). Any value but 0 or 1: $(error)
 LSF_PRECOMPUTE  ?= 1
 # empty: the scheme's 287,700. A number: only with LSF_TEST_MODE=1, else $(error) (tests/emu, 12.4)
 LSF_LIFETIME    ?=
-# derived, not set by hand: 1 when LSF_TEST_MODE=1 or LSF_SEED_SOURCE=flash, else 0
-LSF_SEED_STORED := <0|1>
+# derived, not set by hand (override: a command line cannot set it): 1 when LSF_TEST_MODE=1 or
+# LSF_SEED_SOURCE=flash, else 0
+override LSF_SEED_STORED := <0|1>
 KECCAK_PERM = 2
 APPNAME (section 3.3)   APPVERSION_M/N/P = 0/8/0
 APP_SOURCE_PATH += src
@@ -411,12 +423,13 @@ ICON_NANOSP = icons/leansphincs_14px.gif
 ICON_HOME_NANO = glyphs/home_leansphincs_14px.gif
 # the SDK's glyph rule writes ICON_HOME_NANO but does not create its directory
 $(shell mkdir -p glyphs)
-CURVE_APP_LOAD_PARAMS = slip21
-# the real label only in the build that derives the real key; TEST, FAULT and flash-seed builds: their own
+# the real label only in the build that derives the real key; TEST, FAULT and flash-seed builds: their own.
+# Both with override: a make command line cannot change the curve or the label
+override CURVE_APP_LOAD_PARAMS := slip21
 ifeq ($(strip $(LSF_SEED_STORED)),0)
-PATH_SLIP21_APP_LOAD_PARAMS = "LEANSPHINCS"
+override PATH_SLIP21_APP_LOAD_PARAMS := "LEANSPHINCS"
 else
-PATH_SLIP21_APP_LOAD_PARAMS = "LEANSPHINCS-TEST"
+override PATH_SLIP21_APP_LOAD_PARAMS := "LEANSPHINCS-TEST"
 endif
 VARIANT_PARAM = COIN
 VARIANT_VALUES = leansphincs
@@ -458,6 +471,18 @@ $(CRYPTO_OBJ_DIR)/%.o: CFLAGS += -O3
   flash-seed build never derives a node, so none of them may hold the right to derive the node the
   real key comes from (N6; for the flash-seed build, the check of 2026-12-09). The TEST build's one
   use of its label is the derivation probe of 4.5; the flash-seed build makes no use of it.
+  **The curve and the label are set with `override`**, as `LSF_SEED_STORED` is: without it `make
+  LSF_TEST_MODE=1 PATH_SLIP21_APP_LOAD_PARAMS=LEANSPHINCS` built a TEST app that declared the real
+  label (found by a check of WP3 and run again: install parameters `08 8c 00 LEANSPHINCS 00`).
+  `scripts/build.sh` also reads the label back from every ELF it makes (the tag 4 of the object
+  `install_parameters` must be `08`, `0x80` + the path length, `00` and the build's own label, `00`)
+  and fails otherwise. Under Speculos the OS's check of a SLIP-21 path is a prefix match (8.3): a
+  build that declares `LEANSPHINCS` may derive `LEANSPHINCS-TEST`, the harmless direction, and a
+  build that declares `LEANSPHINCS-TEST` was refused `LEANSPHINCS` [ran, WP3].
+- **`scripts/build.sh` and the symbols.** Its checks of the ELF (no `g_lsf_fault` in a build of
+  `dist/`; in the default build no `lsf_test_dispatch`, no `lsf_dev_reset`, no symbol with `u2f`) read
+  the symbols once with `llvm-nm` and fail when that fails or when the list does not name `app_main`:
+  a check that cannot read its input must not pass (found by a check of WP3: the first version did).
 - `ENABLE_STACK_PROTECTOR = 1` as in the boilerplate (`BP@989a182 Makefile:140` [read]; the SDK's
   default is 0, `SDK Makefile.defines:100`). A failed canary calls `os_sched_exit(37)` (`SDK
   src/stack_protector.c:9-12` [read]): an exit, not a fault. If `tests/emu/unicorn_app.py` shows more
@@ -511,10 +536,14 @@ handlers, document and Python client must agree (R67).
   8.2). **A stored key that belongs to another seed (another recovery phrase or passphrase) is
   reported as 0**, with a count of 0: the device shows that case on its own screen only (8.5); the
   value 3, which names it inside the app, is never sent. "Signatures made" is this installation's
-  count (8.5), 0 unless the state is 2. Flags: bit 0 TEST build, bit 1 seed kept in flash, bit 2
-  blind signing enabled, bit 3 a released signature can be read, bit 7 fault-injection build.
-  Countermeasures: `LSF_CM_FLAGS` (`lsf_dev.h:233-235`, with the new bit `0x20` for the walk run twice:
-  `0x3F` in every build of `dist/`). Whether a production build should expose the counter is U9.
+  count (8.5), 0 unless the state is 2. "Key generation per mille" is 1,000 in state 2, the progress
+  of the interrupted key generation in state 1, and 0 in every other state: the engine's number for
+  a stored key of another seed would tell the host that a key is stored. The key state is looked at
+  again at every command that depends on it (8.4). Flags: bit 0 TEST build, bit 1 seed kept in
+  flash, bit 2 blind signing enabled, bit 3 a released signature can be read, bit 7 fault-injection
+  build. Countermeasures: `LSF_CM_FLAGS` (`lsf_dev.h:233-235`, with the new bit `0x20` for the walk run
+  twice: `0x3F` in every build of `dist/`; the FAULT build reports `0xBF`, because the engine sets bit
+  `0x80` with the injector). Whether a production build should expose the counter is U9.
 - The OS commands under CLA `0xB0` are answered by the SDK as in every app: `B0 01 00 00` (name and
   version) and `B0 A7 00 00` (exit; 6.7 row 13). The user's `scripts/load.sh` uses both.
 
@@ -524,16 +553,16 @@ handlers, document and Python client must agree (R67).
 |---|---|---|
 | `0x9000` | `SWO_SUCCESS` | |
 | `0x6985` | `SWO_CONDITIONS_NOT_SATISFIED` | the user rejected on the device. Nothing else under CLA `0xE0` uses it (the test commands of 4.5 keep 0.7.0's use of it for "no key") |
-| `0x6A86` | `SWO_INCORRECT_P1_P2` | wrong P1 or P2, chunk index out of order |
-| `0x6A87` | `SWO_WRONG_DATA_LENGTH` | wrong Lc, empty chunk, payload longer than 510 bytes, APDU not parsable |
-| `0x6A80` | `SWO_INCORRECT_DATA` | the transaction does not parse (section 5.1) |
+| `0x6A86` | `SWO_INCORRECT_P1_P2` | wrong P1 or P2, chunk index out of order, a 256th chunk (P1 = 255) |
+| `0x6A87` | `SWO_WRONG_DATA_LENGTH` | wrong Lc, an empty chunk with more to come, payload longer than 510 bytes, APDU not parsable |
+| `0x6A80` | `SWO_INCORRECT_DATA` | the transaction does not parse (section 5.1): also an empty payload (an empty last chunk is accepted by the reception) and a memo that breaks the rule of its spaces; a formatter that refuses a parsed transaction (never a review with a part missing) |
 | `0x6D00` | `SWO_INVALID_INS` | |
 | `0x6E00` | `SWO_INVALID_CLA` | also CLA `0xE1` in a build that is not TEST |
 | `0x6901` | `SWO_COMMAND_NOT_ACCEPTED` | sent by the SDK while an answer is owed |
 | `0x5515` | `SWO_SEC_PIN_15` | sent by the SDK while the device is locked |
 | `0xB001` | `SW_LIFETIME` | the key has made its 287,700 signatures (`lsf.h:53-55`) |
 | `0xB002` | `SW_STORE` | a stored record failed its check (for a tag: that top leaf refuses for good), or the key has no valid counter record |
-| `0xB003` | `SW_FAULT` | a fault check failed; nothing released, nothing written |
+| `0xB003` | `SW_FAULT` | a fault check failed; nothing released, nothing written. Also the shell's own: the Keccak-256 of the payload failed (5.2), the message kept during the review does not agree with its complement (7.2), `LSF_OK` without a signature that can be read |
 | `0xB004` | `SW_CEILING` | 2^24 attempts without success |
 | `0xB005` | `SW_SEQUENCE` | nothing to read, no such operation, or a packet reached the app while it owed an answer (7.5) |
 | `0xB006` | `SW_NOT_AVAILABLE` | a command that this build does not have (GENERATE_KEY in a TEST build; test-only data in another build) |
@@ -542,7 +571,7 @@ handlers, document and Python client must agree (R67).
 | `0xB009` | `SW_KEY_EXISTS` | GENERATE_KEY while a usable key exists and replacement is not allowed |
 | `0xB00A` | `SW_BLIND_DISABLED` | SIGN_HASH while the blind-signing setting is off |
 | `0xB00B` | `SW_RESERVED_DOMAIN` | SIGN_HASH with an m of the device-derived class (section 5.3) |
-| `0xB00C` | `SW_SEED` | the seed cannot be obtained (derivation refused) |
+| `0xB00C` | `SW_SEED` | the seed cannot be obtained: the derivation was refused or failed, or it answered a key of 32 zero bytes (8.3) |
 
 `0xB001` to `0xB005` and `0xB008` keep their 0.7.0 meaning (`main.c:87-93`); `0xB006` widens the one
 of `main.c:92`. All app words are in `0xB000` (`SDK include/errors.h:31` [read], R58).
@@ -550,7 +579,7 @@ of `main.c:92`. All app words are in `0xB000` (`SDK include/errors.h:31` [read],
 **From an engine result to a status word** (one function, `sw_of(int r, op_req_e req)`, in
 `helper/send_response.c`; the unit tests of `app` check every cell):
 
-| engine result (6.2) | SIGN_TX, SIGN_HASH | GENERATE_KEY | test commands, CLA `0xE1` (as `main.c:83-93`) |
+| engine result (6.2) | SIGN_TX, SIGN_HASH (`REQ_SIGN_TX`, `REQ_SIGN_HASH`; `REQ_PUBKEY` takes this column too, though no engine result reaches it) | GENERATE_KEY (`REQ_KEYGEN`) | test commands, CLA `0xE1` (`REQ_NONE`: they have no request of the screen; as `main.c:83-93`) |
 |---|---|---|---|
 | `LSF_ERR_NO_KEY` | `0xB007` | `0xB005` (the table of 8.2 has decided before: not expected) | `0x6985` |
 | `LSF_ERR_LIFETIME` | `0xB001` | `0xB003` (not expected) | `0xB001` |
@@ -587,15 +616,22 @@ OP_RELEASING --SIGN_TX chunk 0, SIGN_HASH, GENERATE_KEY, GET_PUBLIC_KEY with P1 
                operation--> the signature is wiped, then as from OP_IDLE
 ```
 
-### 4.4 Sequencing rules (all enforced in `apdu/dispatcher.c` and `apdu/reassembly.c`)
+### 4.4 Sequencing rules (enforced in `apdu/dispatcher.c` and `apdu/reassembly.c`; rule 2 also in `app_main.c`, rule 5 also in `handler/test_cmds.c`)
 
 1. **Chunks.** P2 is `0x80` or `0x00`, else `0x6A86`. P1 = 0 always starts a new reception (it wipes
    the buffer). P1 = k > 0 is accepted only if a reception of the same INS is in progress and k is
-   the next index, else `0x6A86` and the reception is wiped. Lc = 0 with P2 = more is `0x6A87`.
+   the next index, else `0x6A86` and the reception is wiped. Lc = 0 with P2 = more is `0x6A87`; an
+   empty last chunk is accepted (an empty payload is then refused by the parser, `0x6A80`).
    The running total must stay at or under `MAX_TX_LEN` = 510, else `0x6A87` and the reception is
-   wiped. At most 255 chunks. After the last chunk the reception is closed before the handler runs.
+   wiped. At most 255 chunks, the indices 0 to 254: P1 = 255 is `0x6A86` and the reception is wiped.
+   Every error wipes every byte of the reception's state (the unit test checks each byte). After the
+   last chunk the reception is closed before the handler runs.
 2. **A command other than the expected next chunk** while a reception is in progress wipes the
-   reception, then is handled normally (N1 R51).
+   reception, then is handled normally (N1 R51). So does what the dispatcher never sees: an APDU
+   that does not parse (answered `0x6A87` by the loop) and, with no answer owed, a packet that is not
+   an APDU of a type this build receives (`0x6901`, 7.5); the first version of the shell left the
+   reception open in both cases (found by two checks). The OS commands under CLA `0xB0` are answered
+   by the SDK before the app's code and do not wipe a reception: the app cannot see them.
 3. **Nothing is computed with the secret key before the last chunk is in and the whole payload has
    parsed** (N1 R51, 3.7 condition 4).
 4. **One operation at a time.** While an answer is owed the SDK refuses every APDU with `0x6901`.
@@ -603,12 +639,15 @@ OP_RELEASING --SIGN_TX chunk 0, SIGN_HASH, GENERATE_KEY, GET_PUBLIC_KEY with P1 
    else. (The SDK exempts three U2F packet types from its refusal; the app does not declare U2F,
    and a packet that reaches it all the same does not end the review: 7.5.) **A host must not send
    a command while one is pending**: a command that arrives during the last slice before the
-   answer got no reply at all in an emulator run (section 7.5). `doc/APDU.md` says so.
+   answer got no reply at all in emulator runs, and was not executed (section 7.5). `doc/APDU.md`
+   says so.
 5. **GET_SIGNATURE** works only in `OP_RELEASING`: after the pending SIGN answer `0x9000` and until
    the next SIGN_TX first chunk, SIGN_HASH, GENERATE_KEY, GET_PUBLIC_KEY with P1 = 1, test command
    that starts an operation, or app exit. Each of these wipes the released signature before it does
-   anything else. Chunks can be read in any order and again (a lost answer need not burn a
-   signature count). Outside `OP_RELEASING`: `0xB005`.
+   anything else, that is, before the command's own checks: also when it is then refused (for its
+   P2 or its length, with `0xB009`, `0xB00A`, `0xB00B`, ...). The test commands that start an
+   operation are KEYGEN and SIGN with P1 = 0, and RESET (4.5). Chunks can be read in any order and
+   again (a lost answer need not burn a signature count). Outside `OP_RELEASING`: `0xB005`.
 6. GET_VERSION, GET_APP_NAME, GET_KEY_INFO and GET_PUBLIC_KEY with P1 = 0 never change the signing
    state (except rule 2).
 7. Everything the operation needs is copied out of `G_io_apdu_buffer` before the handler returns:
@@ -631,12 +670,16 @@ it takes the CLA per build instead of importing one constant (`:33`). Three addi
 
 - `0C` GET_SCHED_STATS: for the last operation driven by the screen: ticks seen, slices run and
   perms done before approval; ticks, slices and perms after approval; the largest slice in perms
-  before and after approval (8 x 4 bytes).
+  before and after approval (8 x 4 bytes). A slice is counted when a step of the engine did at least
+  one perm (the call that answers `LSF_WAIT` is not one); the two perms of a signature's begin are
+  in the perm counts (before approval when the request is checked, after it when the signature is
+  begun again), not a slice; for a key generation everything is "after approval".
 - `0D` SET_SLICE: data = review budget (4) ‖ finish budget (4), each 50 to 2,500 perms, else
   `0xB008`; RAM only. For the calibration of section 7.3 on a device without rebuilding.
 - `0E` DERIVE_PROBE: one call of the SLIP-21 derivation of 8.3 for the TEST build's own label
   (`LEANSPHINCS-TEST`, 3.4); the output buffer `out64` is wiped at once; the answer is the call's result code (4
-  bytes) and nothing else; nothing is stored. It tells whether the device's OS accepts a SLIP-21
+  bytes, big-endian) and nothing else; nothing is stored. P1 or P2 not 0: `0x6A86`; any data: `0x6700`,
+  as in the rest of the test set. It tells whether the device's OS accepts a SLIP-21
   derivation under a curve mask that holds only the SLIP-21 bit, which nothing here could check
   (8.3). It is the second item of the first device session (7.3).
 
@@ -647,13 +690,20 @@ that skips approval); KEYGEN `02` with P1 = 1 after a restart calls `lsf_dev_key
 stored seed; INFO's flag byte gains bit `0x04` "no valid counter record" and its countermeasure byte
 bit `0x20` (the walk run twice), so "every countermeasure" reads `0x3F`; the permutation counts in
 the answers are those of the new engine (sections 6.4 and 8.1). GENERATE_KEY `E0 09` answers `0xB006`
-(a TEST build never makes a key from a device secret, as today, `main.c:242-248`); keys carry the
-mode byte `'T'` and are refused by every other build (`lsf_dev.c:123, 167-169`).
+after its P1, P2 and Lc checks (a TEST build never makes a key from a device secret, as today,
+`main.c:242-248`); keys carry the mode byte `'T'` and are refused by every other build
+(`lsf_dev.c:123, 167-169`). As built: KEYGEN with P1 = 1 after a restart, when the stored seed cannot
+be read, answers `0xB002`; the permutation count of an APDU is taken before the key state is
+refreshed (the refresh costs 4 perms of its own in a TEST build), so the counts stay those of 0.7.0
+and of the native signer; KEYGEN and SIGN with P1 = 0, and RESET, wipe a released signature before
+their own checks (rule 5 of 4.4; the first version wiped only when the command was accepted, found
+by a check).
 
 **What a production-shaped build does not contain**: CLA `0xE1`, host seeds, permutation counts in
 answers, host budgets, `GET_STATS`, `RESET`, `NOP`, the derivation probe, the statistics fields
 `perms_total` and `perms_phase` (section 6.9), the fault injector. `scripts/build.sh` fails if the
-ELF of the default build contains the symbol `g_lsf_fault` (as today) or `lsf_test_dispatch` (new).
+ELF of the default build contains the symbol `g_lsf_fault` (as today) or `lsf_test_dispatch` (new),
+if it cannot read the symbols, or if a build's SLIP-21 label is not its own (3.4).
 Backward compatibility with 0.7.0's CLA `0xE0` numbering is not kept: every script of this
 repository that speaks it is changed with the app (decision U12).
 
@@ -676,14 +726,42 @@ A demonstration format with what a review must show: amount, destination, fees (
 | 37 | 8 | value | in units of 10^-9 LSX, the unit of this demonstration format |
 | 45 | 8 | max fee | same unit |
 | 53 | 2 | memo length L | 0 to 455 |
-| 55 | L | memo | every byte 0x20 to 0x7E |
+| 55 | L | memo | every byte 0x20 to 0x7E, and the rule of the spaces below |
 
 - Total length 55 + L, at most `MAX_TX_LEN` = 510. The parser accepts a payload only if it is
   consumed exactly. Every field has one encoding (no varint): one displayed content, one byte string.
-- `transaction_deserialize(buffer_t *buf, transaction_t *tx)` returns a `parser_status_e` as in the
-  boilerplate (`BP src/transaction/deserialize.c:30-95`); any failure gives `0x6A80`. The parser and
-  the formatters include no SDK header except `buffer.h` of `lib_standard_app`, as the boilerplate's
-  do (R56), so that unit tests and the fuzz target compile them for the host.
+- **The memo's spaces** (added after the checks of WP2 and WP3; decision U19). "One displayed
+  content, one byte string" did not hold for the memo as first specified: a space draws nothing, so
+  a memo of one space and one of five had the same pages, pixel for pixel, with different m; a
+  space at the start or at the end of a memo moved the centred line by about a pixel; and where a
+  long memo was broken into lines nobody could tell whether a space stood at the break [the first
+  two run under Speculos by a check]. The rule: **a space is accepted only where the screen shows
+  it as a gap between two characters of one line.** The memo must not start with a space, must not
+  end with one, and must not hold two in a row; and it must be possible to break it into lines of at
+  most 11 bytes with no space at the start or at the end of a line (9.5): it must not hold 12 bytes
+  in a row among which no two neighbours are both not spaces. With the first three conditions the
+  last one is the same as "no 13 bytes in a row that alternate one character and one space"
+  (`a b c d e f g`, `x = 1 + 2 + 3`; `a b c d e fg` is accepted). A memo that breaks the rule does
+  not parse (`MEMO_ENCODING_ERROR`, `0x6A80`). `tx_memo_is_valid()` is the rule; the unit tests
+  check it against a second statement of it for every string of up to 20 bytes over one letter and
+  the space, and the fuzz target against a third.
+- `transaction_deserialize(buffer_t *buf, transaction_t *tx)` returns a `parser_status_e` on the
+  model of the boilerplate's (`BP src/transaction/deserialize.c:30-95`); any failure gives `0x6A80`.
+  As built: `PARSING_OK` = 1, and one negative value for each field in the order of the table
+  (`VERSION_PARSING_ERROR`, `VERSION_ERROR`, `CHAIN_ID_PARSING_ERROR`, `NONCE_PARSING_ERROR`,
+  `TO_PARSING_ERROR`, `VALUE_PARSING_ERROR`, `FEE_PARSING_ERROR`, `MEMO_LENGTH_ERROR`,
+  `MEMO_PARSING_ERROR`, `MEMO_ENCODING_ERROR`), `WRONG_LENGTH_ERROR` (over 510 bytes, checked first,
+  or bytes after the memo) and `ARGUMENT_ERROR` (a NULL pointer, an offset past the size); the
+  boilerplate's `TOKEN_ADDRESS_PARSING_ERROR` has no use here. After a failure the transaction is
+  all zero. The parser and the formatters include no SDK header except `buffer.h` of
+  `lib_standard_app`, as the boilerplate's do (R56), so that unit tests and the fuzz target compile
+  them for the host.
+- `transaction_t` holds the integers and, as the boilerplate's, two pointers into the parsed buffer
+  (`to`, `memo`): they are valid until `rx_reset()`. SIGN_TX therefore formats the display strings
+  and hashes the payload first, then wipes the reception (`handler/sign_tx.c`).
+- `tx_types.h` also has `TX_VERSION`, `TX_ADDRESS_LEN`, `TX_FIXED_LEN` (55), `TX_MAX_MEMO_LEN` (455),
+  `TX_DECIMALS` (9), the domain word of 5.2 (`TX_DOMAIN_WORD`, `TX_DOMAIN_WORD_LEN`) and
+  `TX_STATIC_ASSERT` (a compile-time check that also works in gnu99, the device build's standard).
 - The unit has a neutral name on purpose (N6): the format carries a chain id and belongs to no
   chain, so a ticker such as ETH would be a statement the device cannot check.
 - Kinds not handled: everything else. `doc/TRANSACTION.md` (WP2) says so and gives test cases.
@@ -696,8 +774,9 @@ m[32..36) = 0x4C 0x53 0x54 0x01      "LST", format version 1: the domain word of
 ```
 
 - Keccak-256 of T is computed with the OS, `cx_keccak_256_hash` (`SDK lib_cxng/include/lcx_sha3.h:350-357`
-  [read]), result checked, exactly as the boilerplate does (`BP src/handler/sign_tx.c:108` at HEAD,
-  line 143 at `BP@989a182`).
+  [read]), result checked, as the boilerplate does (`BP src/handler/sign_tx.c:108` at HEAD,
+  line 143 at `BP@989a182`). As built, a failed hash answers `0xB003`, not the boilerplate's `0x6A80`:
+  it is not the host's data that is wrong.
 - On chain, for the EVM verifier of lean-sphincs commit 898685d, which README.md:539-552 runs on
   this app's signatures: `verify(P, root, m0, m1, sig)` with `m0` = Keccak-256(T) and `m1` = the
   domain word followed by 28 zero bytes. That is how `tests/signer/evm_check.py:161-163` splits a
@@ -715,6 +794,8 @@ m[32..36) = 0x4C 0x53 0x54 0x01      "LST", format version 1: the domain word of
 - **Reserved class.** An m with `m[32] == 0x4C` and `m[33] == 0x53` ("LS") is refused with `0xB00B`:
   every domain word the device derives itself, now and in later formats, starts with these two
   bytes. A blind-signed m can therefore never be the m of a clear-signable transaction (N1 3.6).
+  The class is checked before the setting: such an m gets `0xB00B` also with the setting off, and
+  no choice screen for a message that could never be blind-signed.
 - The review is `nbgl_useCaseReviewBlindSigning` and shows all 36 bytes (section 9.5).
 
 ### 5.4 Public key display
@@ -1126,6 +1207,9 @@ are counted in the walk's column, so the nine columns keep their order and the w
 
 One list of states serves the host's view (4.3), this section and the pump (7.2): `op_state_e` of
 `src/op/op.h`. "Abort" is not a state: it is `op_wipe()`, which every state can take (6.7).
+`OP_RECEIVING` is derived, not stored: `op_state()` reports it while the stored state is `OP_IDLE`
+and a SIGN_TX reception is in progress (`rx_active`), so that the state and the reception cannot
+disagree and rule 2 of 4.4 needs no transition.
 
 | state | on screen | answer owed | engine underneath | on a tick | left by |
 |---|---|---|---|---|---|
@@ -1379,7 +1463,7 @@ void app_ticker_event_callback(void) { G_tick = true; }       /* nothing else */
 void app_main(void) {
     command_t cmd;
     keccak_setup();
-    store_init();                       /* settings record */
+    op_init();                          /* no operation; the credit of 7.7 */
     lsf_dev_init(&G_dev);
     key_state_refresh();                /* section 8.4: seed_get, lsf_dev_seed_check, wipe */
     io_init();
@@ -1389,9 +1473,10 @@ void app_main(void) {
             int len = io_recv_command();
             if (len < 0) { app_exit(); }
             if (rx_kind() == RX_EVENT) { continue; }            /* see 7.5 */
-            if (rx_kind() != RX_APDU) { io_send_sw(SWO_COMMAND_NOT_ACCEPTED); continue; }
-            if (!apdu_parser(&cmd, G_io_apdu_buffer, len)) { io_send_sw(SWO_WRONG_DATA_LENGTH); continue; }
+            if (rx_kind() != RX_APDU) { rx_reset(); io_send_sw(SWO_COMMAND_NOT_ACCEPTED); continue; }
+            if (!apdu_parser(&cmd, G_io_apdu_buffer, len)) { rx_reset(); io_send_sw(SWO_WRONG_DATA_LENGTH); continue; }
             if (apdu_dispatcher(&cmd) < 0) { app_exit(); }
+            G_tick = false;                                     /* a tick seen while idle is not a slice */
             continue;
         }
         if (io_legacy_apdu_rx(1) > 0 && rx_kind() != RX_EVENT) { /* one event; see 7.5 */
@@ -1406,6 +1491,14 @@ void app_main(void) {
 }
 ```
 
+As built, against the first version of this loop: `op_init()` takes the place of `store_init()` (the
+settings are read from NVM when they are needed and never kept in RAM, so there is nothing to
+initialise; the credit of 7.7 must be 2 at start); `G_tick` is cleared after a dispatched command,
+so that a tick seen while idle is not the first slice of the operation that command started (N ticks
+give exactly N slices); the two `rx_reset()` apply rule 2 of 4.4 to what the dispatcher never sees;
+every `io_send_*` that returns a negative value ends in `app_exit()`; a TEST build calls `op_tick()`
+for each tick seen while an answer is owed (the statistics of 4.5).
+
 Rules:
 
 - **NBGL callbacks only record the choice and change the screen** (`op_user_choice(word)`, then
@@ -1417,8 +1510,9 @@ Rules:
   tick, as N7's variant did.
 - Every operation with a deferred answer uses this loop: SIGN_TX, SIGN_HASH, GENERATE_KEY and
   GET_PUBLIC_KEY with P1 = 1. There is one pending operation at most.
-- `app_exit()` is the app's own (6.7 row 12): it wipes (`lsf_dev_wipe`, the application context),
-  then calls `os_sched_exit(-1)`; it does not return.
+- `app_exit()` is the app's own (6.7 row 12): it wipes (`op_wipe`, `lsf_dev_wipe`, the application
+  context), then calls `os_sched_exit(-1)`; it does not return. It keeps the SDK's weak version's
+  `#ifndef USE_OS_IO_STACK os_io_stop()` before the exit, which compiles to nothing in this build.
 
 ### 7.2 `op` module (contract; WP3)
 
@@ -1451,7 +1545,32 @@ void op_user_choice(uint32_t choice);       /* from NBGL callbacks: stores the w
 void op_pump(void);                         /* from app_main only                                  */
 void op_unexpected_packet(void);            /* section 7.5                                         */
 void op_wipe(void);                         /* lsf_dev_abort + application context + the choice word; no I/O; OP_IDLE */
+/* As built, also: */
+void       op_init(void);                   /* at start: no operation, the credit of 7.7 at 2      */
+op_state_e op_state(void);                  /* the state; OP_RECEIVING is derived (6.5)            */
+extern op_ctx_t G_op;                       /* state, request, keygen kind, progress bucket, the latched status
+                                               word, the choice word, the credit, m and its complement */
+/* TEST builds: op_sched_stats(), op_set_slices(review, finish), op_tick() (4.5). */
 ```
+
+As built, five points where the module does more than the lines above say, each a check added and
+none removed:
+
+- **`op_user_choice` stores a word only while a choice is on screen and none is stored**; a second
+  word can only turn the stored one into a rejection. Behind a spinner the word is the engine's
+  token and must not be overwritten.
+- **`op_sign_start` looks at the key state first** (`key_state_get()`, 8.4): `0xB007` for the states
+  0, 1, 3 and 4, `0xB00C` for 5, `0xB002` for 6 and 7; then `seed_get()`; then the begin. Without
+  the first step a build that keeps its seed would answer `0xB00C` without a key, where 4.2 wants
+  `0xB007`.
+- **m is kept with its complement** (`G_op.m`, `G_op.m_n`), and the two must agree before the engine
+  is begun again or told of the approval, else `0xB003`. In `OP_DEFERRED` the engine holds no copy
+  of m, so its own comparison at the approval is of the stored m with itself: one disturbed bit of
+  `G_op.m` during the review would otherwise be signed (and returned as the m of the answer).
+- **A release needs a signature that can be read**: after `LSF_OK`, `lsf_dev_signature()` must not be
+  `NULL`, else `0xB003` and no `OP_RELEASING`.
+- "The engine holds no signature in progress" is `G_dev.op != LSF_OP_SIGN`, a public field of the
+  engine's state. The engine's interface (6.2) needed nothing more.
 
 A callback is `void review_choice(bool confirm)` (the SDK's type). It tests `confirm` twice and
 calls `op_user_choice(OP_CHOICE_APPROVE)` or `op_user_choice(OP_CHOICE_REJECT)`.
@@ -1464,7 +1583,9 @@ calls `op_user_choice(OP_CHOICE_APPROVE)` or `op_user_choice(OP_CHOICE_REJECT)`.
    `OP_PREPARED` become `OP_DEFERRED`, `OP_FINISHING` becomes `OP_APPROVED`, `OP_KEYGEN_RUNNING` stays
    (7.4).
 2. **A recorded choice**, by state (second column). A word that is not `OP_CHOICE_APPROVE` is a
-   rejection, whatever its value. A rejection is served whether the device is locked or not.
+   rejection, whatever its value. A rejection is served whether the device is locked or not. An
+   approval is served only once the device is unlocked: until then it stays recorded, and nothing
+   is sent for it (also for a latched failure and for the public key).
 3. **Otherwise the state's work**, only while the device is unlocked (third column).
 
 | state | a recorded choice | the state's work, unlocked |
@@ -1572,6 +1693,11 @@ transaction, m, the request kind, and the user's choice if it was made.
 - While the device is locked no slice runs, no seed is derived and no approval is taken (the
   derivation needs the PIN validated, N3 section f). A rejection recorded just before the lock is
   still answered.
+- A key generation can end while the device is locked (a packet reaches the app behind the
+  progress screen, 7.5; or its last slice was running when the lock came). The key state is then
+  not refreshed, because the refresh derives the seed: the build that derives its seed records key
+  state 5, and the next command, which can only come unlocked, refreshes it (8.4). Found by the
+  review at the end of WP3; the first version derived the seed there.
 
 Cost: a user whose device locks during a long review waits up to 27 s after approving instead of
 0.3 s. The first design paused and kept everything in RAM; that, and ending the operation with an
@@ -1594,6 +1720,21 @@ covers the transitions, and the first device session looks at the behaviour.
   rule 4 of 4.4 for hosts; nothing the app does depends on it (no state is taken from a command that
   was not answered); a test covers "a command right after approval" (12.3) and WP4 reports where the
   reply is lost, with the throw-away app of N3 as the minimal case.
+  **Reproduced on the shell of 0.8.0** by a check of WP3 [ran], with the ticker paused, the
+  signature approved at once, and at each tick a command sent from a second thread 0 to 3 ms after
+  the tick, so that it races the slice: when it raced the last slice it got no reply in 3 of 6
+  tries with GET_VERSION and in 5 of 10 with GET_PUBLIC_KEY, P1 = 1. Each time the SIGN answer came
+  and equalled the reference, **and the lost command was not run by the app**: no public-key review
+  appeared and the released signature stayed readable, which a GET_PUBLIC_KEY with P1 = 1 that
+  reached the dispatcher would have wiped (rule 5). The next command was answered. So the packet is
+  dropped before the app's code, in the SDK's reception or in the emulator's transport. With the
+  ticker running, a command sent 0 to 300 ms after an approval whose answer came in the same turn
+  got its reply in 12 of 12 tries. Run again on the builds after the checks, with the command
+  sent 0 to 9 ms after the request for the tick (24 tries, GET_VERSION and GET_PUBLIC_KEY with
+  P1 = 1 in turn): 5 were refused `0x6901` (they came before the slice), 4 were handled after the
+  answer as normal commands, and **15 got no reply and were not executed** (delays of 1 to 8 ms: the
+  packet came while the last slice ran); each time the SIGN answer came, the signature was
+  readable and verified, and the next command was answered. What a device does is not known (L14).
 - **Packets the SDK does not refuse.** Three packet types skip the `0x6901` refusal: U2F cancel, U2F
   raw and U2F CBOR (`os_io_legacy.c:400-403` [read]). With U2F declared, which is the standard app's
   default and what 0.7.0 does, the SDK's USB class hands a `CTAPHID_CANCEL` to the application
@@ -1655,9 +1796,23 @@ and no secret; after the approval the pump begins the signature again and everyt
 and the signature bytes are the same as with precomputation; the begin runs twice, once to check
 the request before the review and once to sign (2 perms more).
 
-1. **`LSF_PRECOMPUTE=0`**, a build variable: never a slice before approval. It is the reading of
-   DOCS `integration/requirements/security.md:76` that leaves no room for doubt, kept in case Ledger
-   or an auditor refuses the precomputation (question L4), and it is a test configuration.
+**What still runs before every review, in every case of this section** (stated plainly after a
+check of WP3: "nothing is computed before approval" is not literal). The request is checked by the
+signature's own first step, so that the engine's checks are used and not a copy of them in the
+shell: the key state of 8.4 (in the build that derives its seed: the derivation, and one perm in
+`lsf_dev_seed_check`, which derives P and SK.prf from the seed and compares P), then
+`lsf_dev_sign_begin`: a counter record, a ready key, its lifetime, the seed against P (the key
+derivation again, 1 perm), and the randomizer's base Keccak-256(SK.prf ‖ P ‖ frame ‖ m) (1 perm). **Two perms with the secret key, the second on the host's m, run once for every review that
+is shown, whatever the credit and also with `LSF_PRECOMPUTE=0`**; then, in the cases below,
+`lsf_dev_abort()` wipes what they left before the review appears [ran: a deferred review in the
+TEST build shows 2 perms and no slice before approval]. The cap of this section bounds the
+slices, not these two perms. Leaving the begin for after the approval, with a check before the
+review that does not take m, is decision U20.
+
+1. **`LSF_PRECOMPUTE=0`**, a build variable: never a slice before approval. It is the closest reading
+   of DOCS `integration/requirements/security.md:76` that this design builds (with the two perms of
+   the paragraph above), kept in case Ledger or an auditor refuses the precomputation (question L4),
+   and it is a test configuration.
 2. **The credit is used up.** A RAM counter, `G_op.credit`, is `OP_PRECOMPUTE_CREDIT` = 2 when the
    app starts and again whenever a signature is released. Every signing operation that enters
    `OP_COMPUTING` takes 1 from it; at 0, operations start in `OP_DEFERRED`.
@@ -1722,7 +1877,14 @@ The consent comes before `lsf_dev_keygen_begin`, which writes a header at once (
    "Generating key n%" is updated every 5% (about every 5 s) from `lsf_dev_keygen_progress()` (6.2: the
    units done of the 571,160 of a key generation, read from the engine state).
 5. `LSF_OK`: answer `0x9000` with P ‖ root, `nbgl_useCaseStatus("Key ready", true, ui_menu_main)`,
-   key state refreshed. An error: its status word and "Key generation failed".
+   key state refreshed. An error: its status word and "Key generation failed". If the device is
+   locked at that moment, the build that derives its seed records key state 5 in place of the
+   refresh, and the next command refreshes it (7.4, 8.4).
+
+As built, two details of the table. A TEST build checks P1, P2 and Lc first (`0x6A86`, `0x6A87`),
+then answers `0xB006`. In the flash-seed build, key state 6 (no counter record and no tag) leads
+through "new" to a **new random key**, not to the stored one again: the engine gives the stored
+seed only for a key that is ready or being made (`lsf_dev_stored_seed`).
 
 There is no cancel once it runs (a spinner has no button). Unplugging is the cancel.
 
@@ -1818,11 +1980,13 @@ The rest of this section is stage 1 and the one function that hides it from the 
 /* The 32-byte SK.seed for an operation on the stored key. false: out is zeroed.
      LSF_SEED_SOURCE=slip21: os_derive_bip32_with_seed_no_throw(HDW_SLIP21, CX_CURVE_SECP256K1,
                              path, 1 + strlen(label), out64, NULL, NULL, 0), result checked;
-                             path = unsigned int path[16], zeroed, holding 0x00 ‖ label;
-                             out64[0..32) = the SLIP-21 key k = node[32..64);
-                             out = seed_kdf(k, index 0); out64 wiped.
+                             path = unsigned int path[max(16, path_len)], zeroed, holding 0x00 ‖ label;
+                             out64[0..32) = the SLIP-21 key k = node[32..64), refused if its 32 bytes
+                             are all zero; out = seed_kdf(k, index 0); out64 wiped.
      LSF_SEED_SOURCE=flash, TEST builds: lsf_dev_stored_seed(&G_dev, out).                              */
 bool seed_get(uint8_t out[LSF_SEED_BYTES]);
+/* Stage 1's last step: the Keccak-256 of the 114 bytes below. false, and out zeroed, if the hash fails. */
+bool seed_kdf(const uint8_t k[32], uint32_t index, uint8_t out[LSF_SEED_BYTES]);
 /* The seed of a NEW key. slip21: as seed_get. flash: cx_rng_no_throw(out, 32), which returns
    nothing (SDK lib_cxng/include/lcx_rng.h:79); false if the 32 bytes are all zero (a generator
    that did not run). TEST builds: false (the host gives the seed through CLA 0xE1). */
@@ -1851,6 +2015,13 @@ SK.seed = Keccak-256(  "LSF-SEED-KDF-001"                                      1
 ```
 
 computed with the OS (`cx_keccak_256_hash`, result checked), the input wiped afterwards.
+
+**A key k of 32 zero bytes is refused** (`seed_get` returns false, `0xB00C`; added after two checks
+of WP3). `out64` is zeroed before the call and the SDK's wrapper starts from "success" (`SDK
+include/os_seed.h:89` [read]), so a call that returned success without writing, or was skipped,
+left 32 zero bytes, and the app made the key of SK.seed = Keccak-256(the 82 bytes below ‖ 32 zero
+bytes), `9d3fd688...5319`: a key anyone can compute [a check ran it with a fake call]. No OS was
+seen to answer so; the flash-seed build already refused 32 zero bytes of the generator.
 
 The first 82 bytes are fixed for this scheme revision and parameter set. In hexadecimal, one field
 per line, then all 82 bytes in one line:
@@ -1928,8 +2099,19 @@ zero byte, `path_len` = 1 + strlen(label) bytes (12 for `LEANSPHINCS`, 17 for `L
 in a zeroed `unsigned int path[16]`, the prototype's type (`include/os_seed.h:79-86`; the same as
 `uint32_t` on the Arm toolchain and on the x86 host). The OS reads it as words; an unaligned or
 short buffer is a known way to freeze a device (`app-bitcoin-new src/crypto.c:283-315` as cited
-there). The first 32 bytes of `out64` are the SLIP-21 key k; a label outside the load parameters is
-refused.
+there). **The buffer is at least max(16, `path_len`) words**: the syscall's `PLENGTH(4 * pathLength)`
+(`include/os_seed.h:22, 47` [read]) makes the OS check 4 x `path_len` bytes of it, 48 for
+`LEANSPHINCS` but 68 for `LEANSPHINCS-TEST`, more than the 64 of `path[16]`; so 16 words in the
+default build and 17 in the builds that declare the TEST label. The first 32 bytes of `out64` are
+the SLIP-21 key k. A label outside the load parameters is refused, **but under Speculos the test is
+a prefix match on the declared label** [ran, WP3, and read in Speculos 0.27.4's `os_bip32.c`: a
+`memcmp` over the declared label's length]: the default build, which declares `LEANSPHINCS`, could
+derive `LEANSPHINCS-TEST`; a build that declares `LEANSPHINCS-TEST` was refused `LEANSPHINCS`
+(`0x4215`). So the property of 3.4 holds there. If a device matches the same way, two things must
+hold for good: **no build or app that is trusted less declares a label that is a prefix of
+`LEANSPHINCS`** (it could derive the real node), and no label that starts with `LEANSPHINCS` is used
+for anything the default build must not be able to derive. Today both hold: the only other label
+is `LEANSPHINCS-TEST`. What a device does is not established (L3).
 
 **Name.** "The SLIP-21 build" in this document means the default build, the one whose seed comes
 from the recovery phrase through mechanism A below. Were mechanism C adopted, that build would keep
@@ -1937,7 +2119,9 @@ its role under the name "the recovery-phrase build"; nothing else in it changes.
 
 **Not established: whether the device's OS accepts this call.** The app passes `CX_CURVE_SECP256K1`
 as the curve argument of a SLIP-21 derivation while its curve mask holds only the SLIP-21 bit. It
-works under Speculos, which seems to check the path only [N6, inferred there]; every app in
+works under Speculos, which checks less than a device may: for a SLIP-21 derivation it ignores the
+curve argument, needs the mask bit `0x08`, matches the label as a prefix and does not check the
+length the firewall checks [read in Speculos 0.27.4's source by WP3 and a check]; every app in
 Ledger's database that has a SLIP-21 path also declares `secp256k1` [N6 ran], and Ledger's
 documentation lists four curves, `slip21` not among them (DOCS `references/app-permissions.md:96`
 [read]). The second item of the first device session
@@ -1953,7 +2137,7 @@ accepts. The candidates the SDK offers, with what each needs:
 | | call (SDK) | declaration (load parameters) | established | assessment |
 |---|---|---|---|---|
 | A (the design's choice) | `os_derive_bip32_with_seed_no_throw(HDW_SLIP21, CX_CURVE_SECP256K1, path, 12, out64, NULL, NULL, 0)` (`include/os_seed.h:29-36, 79-116` [read]): the SLIP-21 node of one label, then `seed_kdf` | `CURVE_APP_LOAD_PARAMS = slip21`, `PATH_SLIP21_APP_LOAD_PARAMS = "LEANSPHINCS"`: mask `0x08` (`install_params.py:36, 78-79` [read]) | under Speculos [N3 ran]. On a device: not established (the paragraph above) | kept. SLIP-21 is the standard for a symmetric secret from the recovery phrase, and the right it asks for is one node, no curve key |
-| B | `sys_hdkey_derive(HDKEY_DERIVE_MODE_SLIP21, ...)` (`include/os_hdkey.h:41-50, 86-95` [read]), which returns an error code (`0x550B` "PIN must be validated", `0x4215` "Forbidden derivation", `:74-85`) | the same; the authorisation is `HDKEY_DERIVE_AUTH_SLIP21`, the same bit `0x08` (`:27-36`) | nothing, not even under Speculos. **Open: the unit of `path_len` in SLIP-21 mode.** The header says only "Each index is a 32-bit value" and "Path buffer length" (`include/os_hdkey.h:61-63`), so whether it counts bytes, as `HDW_SLIP21` does (`include/os_seed.h:32-35`), or words is unknown; it is settled by running B under Speculos before the device session (WP3) | the same node as A, so the same key [inference: the same mode]; the call to try if A is refused |
+| B | `sys_hdkey_derive(HDKEY_DERIVE_MODE_SLIP21, ...)` (`include/os_hdkey.h:41-50, 86-95` [read]), which returns an error code (`0x550B` "PIN must be validated", `0x4215` "Forbidden derivation", `:74-85`) | the same; the authorisation is `HDKEY_DERIVE_AUTH_SLIP21`, the same bit `0x08` (`:27-36`) | nothing. **Speculos 0.27.4 does not implement it** [ran, WP3, in a scratch build that was not kept]: with `path_len` 12 (bytes) the call answers `0x4213` (not implemented: its path check counts bytes and passes, then no SLIP-21 case exists); with 3 or 4 (words) `0x4215` (forbidden); the private key is zero each time. **Still open: the unit of `path_len` on a device.** The header says only "Each index is a 32-bit value" and "Path buffer length" (`include/os_hdkey.h:61-63`) | the same node as A, so the same key [inference: the same mode]; the call to try if A is refused, with `path_len` in bytes first (the only unit that passes Speculos' path check) |
 | C | `os_derive_bip32_no_throw(CX_CURVE_SECP256K1, path, len, priv, NULL)` (`include/os_seed.h:135-144` [read]) on a hardened path of the app's own (or `HDW_ED25519_SLIP10` with ed25519, hardened only); the 32 private-key bytes take the node's place in `seed_kdf` | `CURVE_APP_LOAD_PARAMS = secp256k1` (or `ed25519`) and `PATH_APP_LOAD_PARAMS` = an app-specific hardened prefix that conflicts with no other app's (DOCS `references/app-permissions.md:76-96, 125` [read]) | the declaration and the call every curve app uses, so the most likely to be accepted [inference]; not run here | a wider right than A (the app could derive curve keys under its prefix) and **another key than A**: a choice to make before the first real key, never after. A third value of `LSF_SEED_SOURCE`, not built in this round; WP3 adds it only if A and B are refused |
 | D | `os_derive_eip2333_no_throw` (`include/os_seed.h:171`, curve `bls12381g1`, `install_params.py:37`); or a seed key of the app's own in `os_derive_bip32_with_seed_no_throw` (`:38-54`: another HMAC key than BIP-32's, hence another master) | a curve right in each case | not run | nothing gained over C; not proposed |
 | not a candidate | the master seed itself (`APPLICATION_FLAG_DERIVE_MASTER`, `include/appflags.h:7`) | an application flag | | far more than the app needs: it is the root of every other app's keys |
@@ -1972,9 +2156,10 @@ rests on the mask alone.
 ### 8.4 Key state at start
 
 `lsf_dev_init` no longer loads a secret into RAM (0.7.0 loads the seed and SK.prf, `lsf_dev.c:410-412`).
-`key_state_refresh()` (start of the app and after key generation): `lsf_dev_init` has read the
-header; if a header exists, `seed_get()` and `lsf_dev_seed_check()` tell "ready" or "interrupted"
-from "belongs to another seed" (another recovery phrase or passphrase); the seed is wiped at once.
+`key_state_refresh()` (in `platform/seed.c`, because it needs the seed; start of the app and after
+key generation): `lsf_dev_init` has read the header; if a header exists, `seed_get()` and
+`lsf_dev_seed_check()` tell "ready" or "interrupted" from "belongs to another seed" (another
+recovery phrase or passphrase); the seed is wiped at once.
 The states, as the app names them: 0 none, 1 interrupted, 2 ready, 3 another seed, 4 damaged, 5 the
 seed cannot be obtained, 6 no counter record and no tag, 7 counter lost and the key has signed. The
 result selects the home text (9.1), the GENERATE_KEY table (8.2), what GET_KEY_INFO reports (4.1:
@@ -1984,6 +2169,43 @@ and the root in RAM also when it refuses the key for its counter, so the seed ca
 `lsf_dev_sign_begin` checks the seed against P again at every signature. `lsf_dev_init` costs 302 to
 334 perms, 53 to 59 ms, before the first screen (N4 section 2 [N4 ran]); in states 6 and 7 the tag
 scan adds up to 1,024.
+
+As built:
+
+- **From the store**: `LSF_LOAD_RING` is state 6, `LSF_LOAD_RING_SIGNED` 7, `LSF_LOAD_TREE` 4,
+  `LSF_LOAD_MODE` (a header of another build mode) 4 with no seed check, because no P is loaded for
+  it; a ready key 2, a key generation in progress 1, anything else 0.
+- **The seed check and its answers.** The state from the store stands only when
+  `lsf_dev_seed_check` answers `LSF_OK`. `LSF_ERR_SEED` gives state 3. `seed_get()` false gives
+  state 5. **Any other answer gives state 5 too** (after a check of WP3: the first version took
+  every answer but `LSF_ERR_SEED` for "this seed's key", so a disturbed answer would have let
+  GET_PUBLIC_KEY give out a key of another recovery phrase). The engine has no other answer for a
+  loaded header, so such an answer establishes nothing about whose key is stored: state 5 shows no
+  key, signs nothing, offers no consent, and is looked at again at the next command. State 0 was
+  not chosen for it: it would offer the consent "new" over a stored key that may be another
+  seed's, and would stand until the app restarts.
+- **The builds that keep the seed** (TEST, flash) check it only for a key that is ready or being
+  made, because the engine gives the stored seed only then; for states 4, 6 and 7 the state from
+  the store stands (a stored seed cannot belong to another key). A ready key whose stored seed
+  cannot be read is state 5.
+- **`key_state_get()` is what the commands read** (GET_PUBLIC_KEY, GET_KEY_INFO, GENERATE_KEY, the
+  start of a signature). In the build that derives its seed it refreshes the state first, **at every
+  call** (after a check of WP3): the seed the OS derives from can change while the app runs, when a
+  passphrase is attached to a PIN and the device is unlocked with it, and nothing tells the app. A
+  state computed at start would then let GET_PUBLIC_KEY with P1 = 0 give the host the stored key of
+  the other passphrase, which 8.5 keeps from it; GET_KEY_INFO would report its count, and
+  GENERATE_KEY would offer "resume" for it. The cost is one derivation, one Keccak-256 and one perm
+  for each of these commands [not measured on a device]; commands reach the app only while the
+  device is unlocked. In the builds that keep the seed nothing can change under the app, and only
+  state 5 is looked at again. Whether an unlock can change the seed under a running app was not
+  run: Speculos has no lock.
+- **After a key generation that ends while the device is locked**, the build that derives its seed
+  records state 5 and derives nothing (7.4); the next command refreshes it.
+- **The home text is drawn from the state as it was when the home screen was last drawn.** A state
+  that a command has refreshed since (5 to 2 after a derivation that failed once; 2 to 3 after an
+  unlock under another passphrase) shows on the home screen only when it is drawn again, at the
+  end of the next operation. The answers to the host, the consent of GENERATE_KEY and every
+  refusal follow the refreshed state. Not changed in this round (WP4's snapshots would show it).
 
 ### 8.5 The lifetime counter and the restore problem, stated honestly
 
@@ -2117,20 +2339,28 @@ Consent: `nbgl_useCaseChoice(&ICON_APP, message, subMessage, confirmText, "Cance
 
 | case | message | subMessage | confirmText |
 |---|---|---|---|
-| new (seed from the recovery phrase) | "Create signing key" | "Restorable from your\nrecovery phrase. Its\nsignature count is not.\nTakes about 2 minutes." | "Create key" |
-| new (flash-seed build) | "Create signing key" | "Not restorable from\nyour recovery phrase.\nTakes about 2 minutes." | "Create key" |
+| new (seed from the recovery phrase) | "Create signing key" | "Restorable from your\nrecovery phrase.\n\nIts signature count\nis not." (two pages) | "Create key" |
+| new (flash-seed build) | "Create signing key" | "Not restorable from\nyour recovery phrase." | "Create key" |
 | resume | "Finish key creation" | "Continues where it\nstopped." | "Continue" |
-| replace stored (another seed) | "Replace stored key" | "The stored key is for\nanother recovery phrase.\nIts signature count\nwill be erased." | "Replace key" |
-| destroy and replace (flash seed) | "Destroy current key" | "A new key replaces it.\nThe current key cannot\nbe recovered." | "Destroy and replace" |
+| replace stored (another seed) | "Replace stored key" | "The stored key is for\nanother recovery\nphrase.\nIts signature count\nwill be erased." (two pages) | "Replace key" |
+| destroy and replace (flash seed) | "Destroy current key" | "A new key replaces it.\nThe current key\ncannot be recovered." | "Destroy and replace" |
+
+These are the texts as built. The words are those first written here; the line breaks are set for
+the Nano S Plus, where a page of the choice holds the message as its title and three lines of about
+21 characters [seen under Speculos]: "signature count is not." and "another recovery phrase." are
+wider than a line. "new" and "replace stored" take two pages, and the SDK shortens the title on
+them ("Create ...ey (1/2)"); the empty line of "new" puts what comes back on the first page and
+what does not on the second. **"Takes about 2 minutes." is not shown, in either build**: the line
+is one character wider than the screen's, and a page of its own was not added (the fallback this
+section already named; whether to add that page is decision U21). The progress screen shows the
+time passing.
 
 Progress: `nbgl_useCaseSpinner("Generating key\nNN%")` (`:3226`), redrawn when the 5% bucket changes,
 from two alternating static buffers (the Aleo app's way, N3 section d). With leaves as sub-steps a
 bucket is about 5 s; N7 saw the text change every 8 to 11 s in 10% steps with page units. End:
 `nbgl_useCaseStatus("Key ready", true, ui_menu_main)` or `nbgl_useCaseStatus("Key generation failed",
-false, ui_menu_main)` (`:2962`). The texts must fit a Nano page; the snapshots show it. If the four
-lines of "new" do not fit, the sentence on recovery stays and "Takes about 2 minutes." goes (the
-spinner shows the progress); the recovery sentence is what a user must know before the first key
-(8.5).
+false, ui_menu_main)` (`:2962`). The recovery sentence is what a user must know before the first key
+(8.5). Whether a Nano S Plus shows these pages exactly as Speculos does was not checked on a device.
 
 ### 9.5 Transaction and message review
 
@@ -2138,12 +2368,52 @@ SIGN_TX: `nbgl_useCaseReview(TYPE_TRANSACTION, &pairList, &ICON_APP, "Review tra
 
 | tag | value |
 |---|---|
-| "Amount" | `format_fpu64_trimmed(value, 9)` and " LSX" (the demonstration unit, 5.1) |
-| "To" | "0x" and 40 hexadecimal characters |
-| "Max fees" | `format_fpu64_trimmed(max_fee, 9)` and " LSX" |
-| "Chain ID" | decimal |
-| "Nonce" | decimal |
-| "Memo" | the memo, only when its length is not 0 |
+| "Amount" | `tx_format_amount(value)`: the digits of `format_fpu64_trimmed(value, 9)`, and " LSX" (the demonstration unit, 5.1) |
+| "To" | "0x" and 40 hexadecimal characters, lowercase |
+| "Max fees" | `tx_format_amount(max_fee)` |
+| "Chain ID" | decimal (`tx_format_u64`) |
+| "Nonce" | decimal (`tx_format_u64`) |
+| "Memo", or "Memo (1/n)" to "Memo (n/n)" | the memo, one pair for each of its pages, only when its length is not 0 |
+
+The formatters are the transaction library's own (portable, unit-tested and fuzzed; the fuzz target
+checks that the amount has the digits of the SDK's `format_fpu64_trimmed` and the integers those of
+`format_u64`). The SDK's `format_fpu64` does not write the NUL after the decimals when the value has
+more digits than decimals, so it is not called on a buffer that was not zeroed.
+
+**The memo's pages are cut by the device, not by the SDK** (after the blocking finding of the
+checks of WP2 and WP3). Handed whole to `nbgl_useCaseReview` as one pair, a memo of several pages
+was shown wrongly in some cases: the page starts come from `nbgl_getTextMaxLenInNbLines` (`SDK
+lib_nbgl/src/nbgl_step.c:155-171, 248-256` [read]) and the drawing wraps the same text by itself;
+when a line break at a space is followed by a word longer than a line the two differ by one line,
+and the last line of a page is shown again as the first of the next. [ran by a check and again
+here: the 60-byte memo `_AAbcbAb//cbAbc/bAc/Abbcb c_c/Ab_A __/c_AA//cAAcA_/Ab/cbbcA_` was whole on
+its first page and its last line was page 2; a 54-byte memo and another of 69 bytes, with different
+m, read the same across their pages.] Both functions are the OS's on a device and Speculos' shared
+library here, so what a device does is not established (L16). Now `tx_format_memo_pages()` of the
+transaction library cuts the memo:
+
+- a line is at most 11 characters: 11 of the widest glyph of the Nano's text font (10 pixels: `@`,
+  `M`, `W`, `m` in the SDK's font table) fit the 114 pixels of a line, so that neither the pager nor
+  the drawing ever has to break a line;
+- a line is the longest that ends at the memo's end or between two bytes that are not spaces: no
+  line starts or ends with a space, nothing is added and nothing dropped, and **a line break is
+  never a space**. The lines read one after another are the memo, byte for byte, and with the rule
+  of 5.1 every space is drawn as a gap inside a line: two different memos never have the same lines.
+  The price is that words are cut where a line is full ("rent for De", "cember");
+- a page is three lines (the last may have fewer), one pair of the review: its lines separated by
+  `\n` in the value, its title "Memo" when there is one page and "Memo (i/n)" otherwise. Each value
+  fits one page, so the SDK's pager never cuts a memo. 42 lines on 14 pages for 455 bytes without a
+  space; at most 75 lines on 25 pages (`ab c d e f g` over and over: a line of one character, then
+  eleven bytes that alternate).
+
+[ran under Speculos on the default build, after the change: the 8 accepted cases of
+`doc/TRANSACTION.md`, the memos of the checks, 33 times each of the 94 characters that are not the
+space (eleven of each glyph on a line), and 300 random memos: 355 reviews walked, 734 memo pages,
+1,906 lines. In every review the lines drawn, as the emulator's text events give them, are the
+lines the rule gives and, put together, the memo; no page has more than three lines; the 65 memos
+that break the rule of 5.1 were answered `0x6A80` with no review.] The destination,
+the hash of a message and the public key hold no space and stay one pair each, wrapped and paged
+by the SDK; they were shown exactly in every run of the checks.
 
 Every field of the payload is shown or is a constant (the version): nothing signed is hidden
 (R29). On a Nano the review ends with the SDK's "Sign transaction" and "Reject transaction" pages,
@@ -2156,7 +2426,13 @@ model of 7.3.
 SIGN_HASH with the setting on: `nbgl_useCaseReviewBlindSigning(TYPE_MESSAGE, &pairList, &ICON_APP,
 "Review message", NULL, NULL, NULL, review_choice)` (`:2833`; the SDK adds the "Blind signing ahead"
 warning). Pairs: "Hash" = "0x" and the 64 hexadecimal characters of m[0..32); "Domain" = "0x" and
-the 8 characters of m[32..36). All 36 bytes, no truncation.
+the 8 characters of m[32..36). All 36 bytes, no truncation. Seen under Speculos, and the SDK's
+doing: the warning is followed by a page that reads "Reject transaction" although the review is a
+message's (`displayWarningStep` takes that page from `getLastPageInfo`, which reads an operation
+type that the review sets only later, `SDK lib_nbgl/src/nbgl_use_case_nanos.c:1152-1218, 2298-2328`
+[read]); the review's own last page reads "Reject message". On its second page the blind-signing
+choice below has its title shortened by the SDK ("This me...r-signed"), and the public key's pages
+are titled "Address". None of it is the app's code; WP4's snapshots must expect it (L17).
 
 SIGN_HASH with the setting off: answer `0xB00A`, then `nbgl_useCaseChoice(&ICON_APP_WARNING, "This
 message cannot\nbe clear-signed", "Enable blind signing\nin the settings to\nsign it.", "Go to
@@ -2187,9 +2463,13 @@ device may not), the tick rate under load and the cost of a redraw on the device
 (Speculos writes with a memory copy); the code of the OS's side of NBGL on the app's stack (11); the
 watchdog of other devices; alignment faults (Speculos does not reproduce them, DOCS
 `references/framework.md:91`); every touch device (not targeted now); whether up to 27 s of "Signing
-n%" is acceptable to Ledger's reviewers (question L9); the cause of the lost reply of 7.5; whether
-the OS accepts the SLIP-21 derivation of 8.3 (Speculos does), and what the OS's USB stack delivers
-to an app that does not declare U2F (L15).
+n%" is acceptable to Ledger's reviewers (question L9); whether a device loses a reply as the
+emulator does in 7.5 (there the packet is dropped before the app and is not executed); whether
+the OS accepts the SLIP-21 derivation of 8.3 (Speculos does, and checks less: 8.3), and what the
+OS's USB stack delivers to an app that does not declare U2F (L15); whether an unlock can change
+the seed under a running app (8.4); how the device's own text functions count and break lines
+(9.5: the memo no longer depends on it, the destination, the hash and the public key still use
+the SDK's pager, L16); whether the consent pages of 9.4 look on a device as they do here.
 
 ---
 
@@ -2213,7 +2493,11 @@ const app_nvm_t N_nvm_real;
 
 `lsf_store_read` and `lsf_store_write` keep the bounds of `main.c:122-145` (inside the store, one
 page at most, a bad request does nothing). The settings accessors have the same kind of bound on
-their own page.
+their own page. As built there is one check for every access (`nvm_range_ok`: the region inside the
+object and before the guard page, one page at most, no addition that can wrap), and the settings
+are read from NVM each time they are needed. Speculos writes its `main_nvram.bin` only up to the
+last byte the app wrote (10,240 bytes after 18 pages of a key generation, 88,064 with a whole key,
+88,072 with the settings record), which is enough for `--load-nvram`.
 
 ### 10.2 Versioning
 
@@ -2222,7 +2506,8 @@ their own page.
   the key's P and root by their checks, not to the header's version.
 - Settings record: `'L' 'S' 'F' 'P'`, version (1), blind signing (1 byte: `0xB5` = enabled, anything
   else = disabled), 2 zero bytes. A record with another magic or version, an erased page (zeros or
-  `0xFF`) or a torn write reads as "disabled": fail closed. It is rewritten at the next toggle.
+  `0xFF`) or a torn write reads as "disabled": fail closed. It is rewritten at the next toggle. As
+  built the two last bytes must be zero as well for the record to read "enabled".
 
 ### 10.3 A store written by 0.7.0 or earlier: a clean break, with one carry-over (decision U15)
 
@@ -2302,6 +2587,22 @@ of the OS that a device runs on the app's stack is in neither figure (N7 2.6 [in
 To be measured by WP3 and WP5: `scripts/elf-budget.py`, `scripts/stack-estimate.py`,
 `tests/emu/speculos_app_stack.py`, and Ragger's `--get-stack-consumption` on the `stack` use case
 (N5 4.7). **Acceptance: globals at or under 13,000 bytes, deepest stack at or under 6,000.**
+
+**As built (WP3, after its checks; `scripts/build.sh`'s budget files, nothing measured on a
+device).**
+
+| | default build | TEST build |
+|---|---|---|
+| flash | 152,654 of 409,600: code 63,312, NVM 89,088, install parameters 78 | 155,736: code 66,296, NVM 89,088, install parameters 88 |
+| RAM, globals | 11,124 of 40,960; 29,832 left for the stack | 11,204; 29,752 left |
+| deepest stack, static estimate | 4,000: `main` > `standalone_app_main` > `app_main` > `op_pump` (64) > `lsf_dev_keygen_step` (736) > `lsf_stack_scrub` (3,088) > the canary's exit path | 4,072: ... > `apdu_dispatcher` > `lsf_test_dispatch` (112) > `lsf_dev_keygen_step` > the scrub |
+| deepest stack, emulated high-water mark (the method of `tests/emu/speculos_app_stack.py`) [ran on these builds] | 3,964 after a whole key generation, public key reviews, signatures, a rejection and SIGN_HASH | 4,012 after a key generation and signatures through CLA `0xE1` and one through the screen |
+
+The globals are at the top of the estimate above. Before the memo's pages (9.5) they were 10,340;
+the pages added 784 bytes: 530 for the lines in place of one string of 456, 25 page titles of 13
+bytes, and 30 pairs of 16 bytes in place of 6. The largest are `G_dev` 7,204 (7,244 with the statistics), the reception buffer 520, the
+memo's pages 530, the SDK's three I/O buffers 818, the pairs 480, the titles 325. With the stack
+protector the scrub's frame is 3,088 bytes.
 
 If RAM is short (not expected here: about 25 KB stay unused; it matters for the Nano X's 28 KB):
 memo limit 455 to 128 (about 650 bytes); one progress buffer instead of two; the scrub pad sized to
@@ -2430,13 +2731,19 @@ passes). The engine's tests define `LSF_TEST_HARNESS=1` (6.6).
 
 | directory | owner | what |
 |---|---|---|
-| `unit-tests/tx/` | WP2 | `transaction_deserialize`: every field, each boundary (memo 0, 1, 455, 456; total 55, 510, 511), wrong version, non-printable memo, short and trailing bytes; the formatters; split reception: order, repeated and skipped index, bad P2, empty chunk, overflow, reset by chunk 0 |
+| `unit-tests/tx/` | WP2 | `transaction_deserialize`: every field, each boundary (memo 0, 1, 455, 456; total 55, 510, 511), wrong version, non-printable memo, short and trailing bytes; the formatters; split reception: order, repeated and skipped index, bad P2, empty chunk, overflow, reset by chunk 0. As built also: the 255-chunk limit, another INS, NULL arguments, and **every byte of the reception's state zero after each error** (the test compiles `reassembly.c` into itself to see the static state; before, a reception that forgot to wipe its buffer passed every test: a check of WP2 showed it with a mutant); **the memo's rule** (5.1) against a second statement of it for every string of up to 20 bytes over one letter and the space, its refusals through the parser; **the memo's pages** (9.5): exact texts, every property of the layout (the bytes in order and nothing else, lines of 1 to 11 characters with no space at either end, each line the longest allowed, pages of 3 lines) for every such string, for 20,000 pseudo-random memos and for the worst case of 75 lines, the exact size needed and one byte less; the cases of `doc/TRANSACTION.md` (`tx_cases.py`, which states the rule and the layout a third time in Python) with their m and their pages |
 | `unit-tests/engine/` | WP1 | the slice rule (runs stop at their limit, a whole sub-step does not start when it does not fit, **a `done` above the budget gives the limit 1 and never a wrapped value**); abort and wipe; the gate helpers and the two encodings of the check bits; the FORS state's consistency test; as built also the approval and `R_OPEN`, the seed, key generation's sub-steps and their disturbed progress words, sub-step 5's decision word, the headers' sequence numbers, and both progress functions (monotonic, in range under disturbed words) |
-| `unit-tests/app/` | WP3 | the dispatcher (every INS: bad CLA, INS, P1, P2, Lc); `op` with a fake engine and fake I/O and NBGL: each transition of 6.5 and 7.2, the latched failure, reject at each state; **the choice word**: a word that is neither constant is a rejection, and the token and m handed to the fake engine are the stored ones; **the lock**: no slice, no begin and no release while the fake says "locked", the engine aborted and the request kept, the signature begun again and the key generation resumed after the unlock; **the credit**: the third start in a row computes no slice until an approval completes, and a released signature restores it; **the unexpected packet**: from no state does it lead to home without the user's choice or approval; `rx_kind`: an event, each of the three APDU types, any other type (answered `0x6901`, not parsed); `app_exit` wipes, also when reached from the exception path; the seed derivation of 8.3 (`seed_kdf`, stage 1's last step) against the known answer of 8.3: the SLIP-21 key k of Speculos' default recovery phrase in, SK.seed out, both produced by `unit-tests/app/seed_kat.py` (Python's `hashlib` and `hmac` and the Keccak-256 of `tests/signer/ref.py`, no code of `seed.c`; it prints the two values, which are written in the test and must equal those of 8.3); `seed_get()` with a fake derivation call: the path words, `path_len` 12, the curve and mode arguments, `out64` wiped, and every failure of the call giving `false` and a zeroed seed; m derivation against a known answer; every cell of the table of 4.2; SIGN_HASH's two refusals; the GENERATE_KEY table with every key state; the home text of every key state; the settings record (erased, torn, other version) |
+| `unit-tests/app/` | WP3 | the dispatcher (every INS: bad CLA, INS, P1, P2, Lc); `op` with a fake engine and fake I/O and NBGL: each transition of 6.5 and 7.2, the latched failure, reject at each state; **the choice word**: a word that is neither constant is a rejection, and the token and m handed to the fake engine are the stored ones; **the lock**: no slice, no begin and no release while the fake says "locked", the engine aborted and the request kept, the signature begun again and the key generation resumed after the unlock; **the credit**: the third start in a row computes no slice until an approval completes, and a released signature restores it; **the unexpected packet**: from no state does it lead to home without the user's choice or approval; `rx_kind`: an event, each of the three APDU types, any other type (answered `0x6901`, not parsed); `app_exit` wipes, also when reached from the exception path; the seed derivation of 8.3 (`seed_kdf`, stage 1's last step) against the known answer of 8.3: the SLIP-21 key k of Speculos' default recovery phrase in, SK.seed out, both produced by `unit-tests/app/seed_kat.py` (Python's `hashlib` and `hmac` and the Keccak-256 of `tests/signer/ref.py`, no code of `seed.c`; it prints the two values, which are written in the test and must equal those of 8.3); `seed_get()` with a fake derivation call: the path words, `path_len` 12, the curve and mode arguments, `out64` wiped, and every failure of the call giving `false` and a zeroed seed; m derivation against a known answer; every cell of the table of 4.2; SIGN_HASH's two refusals; the GENERATE_KEY table with every key state; the home text of every key state; the settings record (erased, torn, other version). As built also: the lock at the end of a key generation (no seed derived, state 5); and, after the checks of WP3: a key of 32 zero bytes answered with success, written or not (refused, nothing hashed); every answer of the seed check that is neither "this seed" nor "another seed" (state 5); **the seed changing while the app runs** (`key_state_get`: the stored key is then not given out, not counted, not offered for "resume"); rule 2 in the main loop (an APDU that does not parse, a packet of another type); rule 5 for the test commands that are then refused; the review's pairs of each case of `doc/TRANSACTION.md` with the memo's pages, and their wipe |
 
 WP0 writes the top-level `unit-tests/CMakeLists.txt`, which adds each sub-directory that exists; each
 package owns its sub-directory, fakes included (`unit-tests/app/fakes/` for I/O, NBGL, OS and the
-engine). The fake `cx_keccak_256_hash_iovec` uses the engine's sponge, and so does the fake
+engine). `unit-tests/tx` and `unit-tests/app` compile files of the SDK's `lib_standard_app` (`buffer.c`
+and what it calls, `parser.c`, `format.c`) and take `include/status_words.h`: the SDK is
+`-DBOLOS_SDK=<dir>`, else the environment's `BOLOS_SDK`, which Ledger's builder image sets (in the
+overlay it is the image's `/opt/nanosplus-secure-sdk`, whose files used here are byte for byte those
+of the pinned SDK [WP2 compared them]). `unit-tests/app` is built four times, as the default build,
+the build without precomputation, the flash-seed build and the TEST build have the shell, and
+`test_seed` three times. The fake `cx_keccak_256_hash_iovec` uses the engine's sponge, and so does the fake
 `cx_keccak_256_hash` that `seed_kdf` calls in the host build (`unit-tests/app/fakes/`:
 `lsf_sponge_init`, `lsf_sponge_absorb`, then `lsf_sponge_final` with the Keccak padding byte `0x01`,
 `ledger-app/src/crypto/lsf.c:18, 147-197`). The fakes are checked by the known answer itself, which
@@ -2488,9 +2795,10 @@ screen's text.
 | sign, first use then again | two messages under one top leaf (found with the reference's walk): both equal the reference; the count is 2 |
 | three rejections, then an approval | three SIGN_TX rejected in a row, a fourth approved: every answer as expected and the fourth signature = reference. (That the third and the fourth computed nothing before approval is shown on the TEST build, 12.4) |
 | second command during a review | a GET_VERSION sent while the review is on screen, and one during the finish, get `0x6901`; the operation then completes normally |
-| a command right after approval | at `LSF_WAIT`, the approving press and a GET_VERSION are sent back to back: the host must get the SIGN answer, and for the command either its answer or `0x6901`. A missing reply (7.5) is reported with where it is lost, and the test then records it as a known behaviour of the emulator or of the SDK |
-| transaction limits | memo empty, memo 455 bytes in 3 chunks, chunk order violated, 511 bytes, bad version, bad memo byte |
-| blind signing | setting off: `0xB00A` and the choice screen (both choices; a GET_VERSION while it is up is answered); setting on: the SDK's warning dismissed, then `review_then(approve)`, signature = reference; reserved domain: `0xB00B`; reject |
+| a command right after approval | at `LSF_WAIT`, the approving press and a GET_VERSION are sent back to back: the host must get the SIGN answer, and for the command either its answer or `0x6901`. A missing reply (7.5) is reported with where it is lost, and the test then records it as a known behaviour of the emulator or of the SDK. To meet the loss the test must race the last slice: the ticker paused, the signature approved at once, and at each tick the command sent from a second thread a few milliseconds after the tick (7.5); it then also checks that a lost command was not executed |
+| transaction limits | memo empty, memo 455 bytes in 3 chunks, chunk order violated, 511 bytes, bad version, bad memo byte, a memo that breaks the rule of its spaces |
+| **the memo on the screen** | for each case of `doc/TRANSACTION.md` and for random memos that keep the rule: the review is walked, and the lines of the memo's pages as the emulator's events give them, put together, must be the memo byte for byte; no line starts or ends with a space; each page has at most three lines. A comparison of text, not only golden pictures: the pictures of a wrong page look as plausible as those of a right one (9.5) |
+| blind signing | setting off: `0xB00A` and the choice screen (both choices; a GET_VERSION while it is up is answered); setting on: the SDK's warning dismissed (its second page reads "Reject transaction", the SDK's doing, 9.5), then `review_then(approve)`, signature = reference; reserved domain: `0xB00B`, also with the setting off; reject |
 | read-out | chunks out of order and twice; after a new SIGN_TX first chunk the old signature is gone (`0xB005`); after a GET_PUBLIC_KEY with P1 = 1 too; after one with P1 = 0 it is still there |
 | another recovery phrase | Speculos started with `--seed` and a second mnemonic on the NVM image of the first: the home text says the stored key is for another phrase; GET_KEY_INFO reports state 0 and a count of 0; GET_PUBLIC_KEY and SIGN_TX answer `0xB007`; GENERATE_KEY shows "replace stored"; accepted, the key equals the reference for the second mnemonic and the count is 0 |
 | key states on the home screen | NVM images prepared by the test (one page of the subtree damaged; the ring erased; the ring erased with a tag present; an interrupted key generation): each home text of 9.1, GET_KEY_INFO's state, and for the ring erased with a tag present GENERATE_KEY = `0xB002` |
@@ -2550,7 +2858,15 @@ through the screen (12.3, reject).
 
 libFuzzer with ASan and UBSan, the boilerplate's layout (`BP fuzzing/`): `fuzz_tx_parser.c`
 (`transaction_deserialize` and, on success, every formatter) and `fuzz_reassembly.c` (a byte string
-read as a sequence of P1, P2, Lc, data into `rx_push`). Acceptance here: 60 s each without a
+read as a sequence of P1, P2, Lc, data into `rx_push`). As built each target also checks what the
+code promises and aborts at the first difference: the parser target that an accepted payload
+serializes back to its bytes, that its memo keeps the rule of 5.1 (stated again in the target), that
+each formatter needs exactly its text's length, that the amount and the integers have the SDK's
+digits, and every property of the memo's pages; the reception target a model of rule 1 of 4.4,
+with the INS of each chunk taken from bit 0 of its P2 byte, so that a chunk of another INS arrives
+in the middle of a reception (after a check of WP2: the first version never did). The seeds in
+`fuzzing/corpus/` are written by `unit-tests/tx/tx_cases.py`. Like the unit tests, the targets need
+`BOLOS_SDK` for `lib_standard_app`. Acceptance here: 60 s each without a
 finding, in the overlay (which has compiler-rt, N5 section 6). ClusterFuzzLite in CI is left out of
 this round (the workflow needs Docker images we cannot try here).
 
@@ -2559,7 +2875,7 @@ this round (the workflow needs Docker images we cannot try here).
 | suite | here | GitHub CI |
 |---|---|---|
 | native signer tests | `tests/signer/run.sh` (the qemu part needs `env/arch` and IMG; about 5 minutes without it) | `signer_tests.yml` (our own job: gcc, Python; without the qemu part) |
-| unit tests | in the overlay: `cmake -B build -S unit-tests && cmake --build build && ctest --test-dir build --output-on-failure` | `reusable_unit_tests.yml` (its plain CMake branch, `:225, 241`) |
+| unit tests | in the overlay (which sets `BOLOS_SDK`): `cmake -B unit-tests/build -S unit-tests && cmake --build unit-tests/build && ctest --test-dir unit-tests/build --output-on-failure`. `unit-tests/build/` is ignored by git; a `build/` at the repository root is not | `reusable_unit_tests.yml` (its plain CMake branch, `:225, 241`); its environment must give `BOLOS_SDK` |
 | functional tests | `PATH=env/arch/root/usr/bin:env/full-app/venv-ragger/bin:$PATH PYTHONDONTWRITEBYTECODE=1 pytest tests/standalone --tb=short -v --device nanosp`; the venv `env/full-app/venv-ragger` is made from `tests/standalone/requirements.txt` | `reusable_ragger_tests.yml`, `test_dir: tests/standalone` |
 | TEST-build suites | `tests/emu/speculos_app.sh`, `speculos_oldstore.sh`, `speculos_faults.sh`, `speculos_sched.sh`, `unicorn_app.py` (the first took 11.9 s at 0.7.0, section 0) | not in CI in this round |
 | fuzzing | overlay | not in CI in this round |
@@ -2608,7 +2924,7 @@ expected state) and once with a copy to which our record is added.
 | manifest | root `ledger_app.toml`; `VARIANT_PARAM`, `VARIANT_VALUES` |
 | icons | `icons/leansphincs_14px.gif`: 14x14, 1 bit, pure black and white, no alpha, a name without "boilerplate" |
 | app_load_params | the record below; green only after Ledger merges it |
-| makefile | `Makefile.standard_app` included; names; no `HAVE_BOLOS_UX` in any Makefile of the repository; no forbidden flag (our own deterministic check as well) |
+| makefile | `Makefile.standard_app` included; names; no `HAVE_BOLOS_UX` in any Makefile of the repository; no forbidden flag (our own deterministic check as well). Now that the app has no `main.c`, the enforcer's grep for an entry point (3.1) took `legacy-p99r/ledger-app/src/main.c` in a check's run; the dry run still printed this app's flags, so the check passed for the right build, but which file it takes depends on the order of the directories on the runner: `scripts/check-default-flags.sh` on `src/app_main.c`'s compile line stays the check to rely on (WP6) |
 | readme | root `README.md` rewritten for 0.8.0, no heading with "boilerplate" |
 | changelog | root `CHANGELOG.md`, changed with every version change |
 | scan | `make ENABLE_SDK_WERROR=1 scan-build`: zero warnings under `-Werror`, zero analyzer reports. True of 0.7.0 today for both builds (section 0 [ran]); it must stay true of every package |
@@ -2738,8 +3054,11 @@ the `app_load_params` check against the real database; snapshot stability on Git
 | L11 | Does a non-NULL timeout of `os_io_rx_evt` give a non-blocking poll; are late ticks merged; is a press shorter than the app's busy time (up to 100 ms here) delivered as two events? |
 | L12 | Which SDK must CI use for a device on API level 26 while the builder image is on level 27? |
 | L13 | Does the OS clear an app's RAM when the app exits, also when the SDK ends it itself (a host's `B0 A7`, a failed stack canary, an assertion)? Can a host start an app without a confirmation on the device? |
-| L14 | If a command arrives while the app is computing and the app then answers the pending command, is the new command always delivered to the app afterwards? (Under Speculos its reply was lost, 7.5.) |
+| L14 | If a command arrives while the app is computing and the app then answers the pending command, is the new command always delivered to the app afterwards? (Under Speculos, when it arrived during the last slice, it got no reply in half or more of the tries and was not executed: dropped before the app, 7.5.) |
 | L15 | With `DISABLE_STANDARD_U2F = 1` (no U2F interface in the class mask the app gives the OS), can the OS's USB stack still hand a U2F cancel, raw or CBOR packet to the app? Which packet types can reach an app that owes an answer? |
+| L16 | On a Nano, a long value of a review with spaces in it can be shown wrongly: `nbgl_getTextMaxLenInNbLines`, which gives the start of the next page, and the drawing's own wrap differ by a line when a break at a space is followed by a word longer than a line, and a line is then shown twice (9.5; seen under Speculos' shared library of API level 26). Does the device's OS do the same? This app no longer hands such a text to the pager; other apps may |
+| L17 | `nbgl_useCaseReviewBlindSigning(TYPE_MESSAGE, ...)` on a Nano shows "Reject transaction" on the page after the "Blind signing ahead" warning (9.5). Intended? |
+| L18 | Is a SLIP-21 path authorised by a prefix match on the declared label, as Speculos does it (8.3)? Can the seed an app derives from change while the app runs, when a passphrase is attached to a PIN and the device is unlocked with it (8.4)? |
 
 ---
 
@@ -2844,9 +3163,17 @@ and WP5's suites bring the built app back.
   parser_status_e transaction_deserialize(buffer_t *buf, transaction_t *tx);
   /* transaction/utils.h: each returns false if the destination is too small */
   bool tx_format_amount(uint64_t v, char *dst, size_t dst_len);   /* trimmed, 9 decimals, " LSX" */
-  bool tx_format_address(const uint8_t to[20], char *dst, size_t dst_len);
+  bool tx_format_address(const uint8_t to[20], char *dst, size_t dst_len);   /* lowercase */
   bool tx_format_memo(const uint8_t *memo, size_t len, char *dst, size_t dst_len);
+  /* as built, also: */
+  bool tx_format_u64(uint64_t v, char *dst, size_t dst_len);      /* decimal: chain id, nonce (9.5) */
+  bool tx_memo_is_printable(const uint8_t *memo, size_t len);     /* every byte 0x20 to 0x7E */
+  bool tx_memo_is_valid(const uint8_t *memo, size_t len);         /* the memo's rule (5.1) */
+  /* the memo's pages (9.5): *pages strings in dst, each NUL-terminated, lines separated by '\n' */
+  bool tx_format_memo_pages(const uint8_t *memo, size_t len, char *dst, size_t dst_len, size_t *pages);
   ```
+  As built, `rx_push` also answers `RX_ERR_LENGTH` (and wipes) when `out` or `out_len` is `NULL`, or
+  `data` is `NULL` with `lc` not 0; each formatter leaves an empty string when it returns false.
 - **Acceptance**: unit tests of `tx` pass under ASan and UBSan, with every boundary of 12.2; both
   fuzz targets run 60 s in the overlay without a finding; `doc/TRANSACTION.md` has the table of 5.1,
   the derivation of 5.2 and at least six test cases with their bytes, their m and their screens' text.
@@ -2862,7 +3189,10 @@ and WP5's suites bring the built app back.
   command sets, CLA `0xE0` and the test set under `0xE1`.
 - **Acceptance**: `scripts/build.sh`, `scripts/build.sh fault` and `scripts/build.sh lifetime3`
   succeed; the default ELF contains neither `g_lsf_fault`, `lsf_test_dispatch` nor `lsf_dev_reset`,
-  and no symbol with `u2f` in its name; no device build defines `LSF_TEST_HARNESS` (the TEST,
+  and no function or object symbol with `u2f` in its name (two file entries remain, of SDK sources
+  that compile to empty objects, as in 0.7.0; `llvm-nm`, which the script reads, does not list
+  them); each ELF declares its own SLIP-21 label and no other (3.4); no device build defines
+  `LSF_TEST_HARNESS` (the TEST,
   `fault` and `lifetime3` builds pass the `#error` of 6.6 as TEST builds); `make ENABLE_SDK_WERROR=1 scan-build` for `nanos2` ends with "No bugs
   found" for the default and the TEST build; unit tests of `app` pass, every row of 12.2;
   `scripts/elf-budget.py` and `scripts/stack-estimate.py` within section 11; smoke runs under
@@ -2870,8 +3200,10 @@ and WP5's suites bring the built app back.
   `00 08 00`; the TEST build makes vector key 0 and signs its first message through CLA `0xE1`, byte
   for byte the vector; `clang-format` clean; the compile line of `src/app_main.c` in the default
   build has none of the four forbidden strings; a default build with a parameter changed in a
-  scratch copy (`LSF_T` 340 to 330) does not build: the static assertion of `lsf_dev.c` stops it,
-  and with that one taken out of the scratch copy, the one of `seed.c` does; `unit-tests/app/seed_kat.py`
+  scratch copy (`LSF_T` 340 to 330) does not build: the static assertions of `lsf.h` (the perm
+  counts of verification and key generation, in every object) and of `lsf_dev.c` (the header's
+  parameter set, and two perm counts) stop it, and with those four taken out of the scratch copy,
+  the one of `seed.c` does, alone [ran, four times]; `unit-tests/app/seed_kat.py`
   prints the known answer of 8.3 (k and SK.seed) for Speculos' default phrase; in a scratch build
   under Speculos, mechanism B of 8.3 (`sys_hdkey_derive`) is run once with `path_len` in bytes and
   once in words, and the report says which gives the node of A, or that Speculos does not implement
@@ -2941,7 +3273,8 @@ and WP5's suites bring the built app back.
 Each has a default that the implementation takes if there is no answer. U4, U5 and U13 to U16 were
 new or changed in the revision for 0.7.0; U2 to U6, U10 and U12 changed after the critiques, and
 U17 and U18 are new. **U2 was decided by the user on 2026-12-09** (below the table); the others are
-not decided yet, and their defaults stand.
+not decided yet, and their defaults stand. U19 to U21 were added on 2026-12-10, after the checks of
+the transaction library and of the shell; each has the default that is built.
 
 | # | decision | options | recommended | default |
 |---|---|---|---|---|
@@ -2963,6 +3296,9 @@ not decided yet, and their defaults stand.
 | U16 | Review slice | (a) 500 perms: 88 to 98 ms a slice, 25.7 s of review for the whole precomputation (28.9 s at a first use); (b) 285 perms: 50 ms runs but still 97 ms for a one-time key, 38.0 s (41.2 s); (c) 550: every slice near 98 ms, 24.4 s (27.6 s), no margin | (a), to be set after the first device session | (a) |
 | U17 | Ledger's agent instructions as a git submodule (R73) | (a) not added; (b) added as the boilerplate has it | (a) now: it only matters for a submission, and a submodule is one more thing a public repository pulls | (a) |
 | U18 | A key whose counter is lost after it has signed (8.2) | (a) refused for good; (b) the user may give a counter floor on the device (a wallet proposes it), and the key signs on from there | (a): fails closed. With the seed from the recovery phrase (U2) it leaves the recovery phrase without a usable key until a key index or (b) exists | (a) |
+| U19 | The memo of a transaction on the screen (5.1, 9.5) | (a) as built: spaces only between two characters, the device cuts lines of at most 11 characters, never at a space, so that the lines are the memo byte for byte; words are cut where a line is full, and a memo with 13 bytes that alternate a character and a space is refused; (b) lines broken at spaces, as a reader expects, and memos with a word over 11 bytes refused: a line break is then always one space; (c) a memo of one line only (11 bytes); (d) no memo in this demonstration format | (a): it refuses the fewest memos among the choices under which two memos never look the same | (a) |
+| U20 | The check of a signing request before its review (7.7) | (a) as built: the signature's begin, which runs 2 perms with the secret key, the second on the host's m, once for every review shown, in every build; (b) a check that does not take m (the key state, the count in RAM against the lifetime, the seed against P: 1 perm), and the begin only after the approval: "nothing with the host's message before approval" then holds to the letter with `LSF_PRECOMPUTE=0` and under a used-up credit, at the price of a second place that knows the engine's refusals | (a) while precomputation is the default (U5 a): the two perms are little beside it. (b) if U5 becomes (b) | (a) |
+| U21 | The time on the consent of a new key (9.4) | (a) as built: not shown ("Takes about 2 minutes." is a character wider than a line of the Nano S Plus, and the consent is already two pages); (b) a third page for it; (c) a shorter wording on the second page | (a) or (c) | (a) |
 
 **U2, decided on 2026-12-09.** The user's words, in order: "The seed should be derived exactly as the
 lean-sphincs", then, correcting a first reading of that sentence as "no derivation from the recovery
@@ -3057,3 +3393,49 @@ code was right, the text above now says what it does; where it was not, the code
 | 13.3 | the three settings WP0 added; the reformat moved no anchor | the existing style; `a * b` in an assertion |
 | 15 WP1 | the progress functions and the `#error` assigned; the mutants and scan-build as built | they were in none of the five steps |
 | 15 WP3 | `lsf_dev_reset` absent from the default ELF; no device build defines `LSF_TEST_HARNESS` | the marker is the tests' |
+
+**Changes made to match the implementation of WP2 and WP3 (2026-12-10).** The two packages declared
+where they departed from this document, and five independent checks of the result (the flows and
+the protocol, the security of the shell, the seed, the transaction library, the contract and the
+builds) found 23 points, one of them of the blocking class (the memo). Where the code was right the
+text above now says what it does; where it was not, the code was changed (marked "code") and a test
+was added that fails on the old code. Nothing ran on a device.
+
+| where | what the text now says | why |
+|---|---|---|
+| 5.1, 9.5, 11, 12.2, 12.3, 15 WP2, U19 | the memo's rule for its spaces; the memo cut by the device into lines of at most 11 characters and pages of 3 lines, one pair a page, a line break never a space; `tx_memo_is_valid`, `tx_format_memo_pages`; the test "the memo on the screen" for WP4 (code) | blocking finding: the SDK's pager showed a line of a long memo twice (its page starts and the drawing's wrap differ), and memos that differ in spaces had the same pages |
+| 4.2, 8.3, 12.2 | a key of 32 zero bytes from the SLIP-21 call is refused, `0xB00C` (code) | a call that returned success without writing gave the key of a public seed (two checks) |
+| 8.4, 12.2 | the state from the store stands only on the seed check's `LSF_OK`; any answer but that and `LSF_ERR_SEED` is state 5 (code) | every answer but `LSF_ERR_SEED` was taken for "this seed's key" |
+| 4.1, 8.4, 9.7, 12.2, L18 | `key_state_get()` refreshes the key state at every command that depends on it, in the build that derives its seed (code); the home text can lag | a seed that changes at an unlock would have let GET_PUBLIC_KEY give out the stored key of another passphrase (inferred by a check, not run: no lock under Speculos) |
+| 4.4 rule 2, 7.1 | an APDU that does not parse and a packet of another type wipe a reception (code); the OS's `0xB0` commands do not | rule 2 was applied by the dispatcher only (two checks) |
+| 4.4 rule 5, 4.5 | the test commands KEYGEN, SIGN (P1 = 0) and RESET wipe a released signature before their own checks (code) | they wiped only when accepted |
+| 3.4, 4.5, 15 WP3 | the curve and the SLIP-21 label set with `override`; `scripts/build.sh` reads the label back from each ELF and fails when it cannot read the symbols (code) | a make command line gave a TEST build the real label; the symbol checks passed when `llvm-nm` failed |
+| 12.2, 12.5 | the reception's state checked byte by byte after each error; the reception's fuzz target sends chunks of another INS (code, tests only) | a reception that did not wipe its buffer passed every test; a branch the fuzzer never took |
+| 7.7, U20 | 2 perms with the secret key, the second on the host's m, run before every review, in every build; `LSF_PRECOMPUTE=0` is no longer called the reading "that leaves no room for doubt" | the text said "nothing is computed before approval" and the begin ran all the same (as designed) |
+| 7.5, 4.4 rule 4, 12.3, L14 | the lost reply reproduced on the shell: the packet is dropped before the app and is not executed; how a test must race the last slice | a check ran it (3 of 6 and 5 of 10 tries) |
+| 9.5, 12.3, L17 | the SDK's wording seen under Speculos: "Reject transaction" after the blind-signing warning of a message, the shortened title, "Address" | not the app's code; the snapshots must expect it |
+| 8.3, 3.4, L18 | under Speculos a SLIP-21 label is matched as a prefix; what must then hold for the real label; what Speculos checks of the call | observed by WP3 and a check; the first text said "a label outside the load parameters is refused" |
+| 8.3 | mechanism B: Speculos does not implement it (`0x4213` with bytes, `0x4215` with words) | WP3 ran it |
+| 8.3 | the path buffer is at least max(16, `path_len`) words: 17 for the TEST label | the OS's firewall checks 4 x `path_len` bytes, 68 for `LEANSPHINCS-TEST` |
+| 8.3 | `seed_kdf`'s prototype in `seed.h` | the unit tests call it |
+| 3.2, 8.4 | `key_state_refresh` and `key_state_get` in `platform/seed.c`; the state by store condition; the builds that keep the seed check it only for a ready or interrupted key; a header of another mode is state 4 without a seed check | they need the seed and are unit-tested there; the engine gives the stored seed only then; no P is loaded for another mode |
+| 7.4, 8.2, 8.4 | a key generation that ends while the device is locked records state 5 and derives nothing (code, at the end of WP3) | 7.4: no seed is derived while locked |
+| 7.1 | `op_init()` in place of `store_init()`; `G_tick` cleared after a dispatched command; `app_exit` as built | the settings are never cached; a tick seen while idle was a slice of the next operation |
+| 7.2, 4.2 | `op_init`, `op_state`, `G_op`, the TEST hooks; the choice word stored only while a choice is on screen; an approval not served while locked; the key state before the seed in `op_sign_start`; m kept with its complement; a release needs a readable signature; "no signature in progress" is `G_dev.op != LSF_OP_SIGN` | each adds a check or states one that 7.2 left open; in `OP_DEFERRED` the engine holds no m to compare with |
+| 6.5 | `OP_RECEIVING` is derived from the reception | the state and the reception cannot then disagree |
+| 4.1 | GET_KEY_INFO's per mille is 0 outside states 1 and 2; the FAULT build's countermeasure byte is `0xBF` | a stored key of another seed is not disclosed through it; the engine sets bit `0x80` with the injector |
+| 4.2 | `sw_of`'s request values by column; a failed Keccak-256 of the payload is `0xB003`; a formatter's refusal `0x6A80`; `0x6A86` for a 256th chunk; an empty last chunk accepted, an empty payload `0x6A80` | 7.2 has no request value for the test set; not the host's data; 4.4 named no status word |
+| 4.4 rule 5 | applied before the command's own checks | "before it does anything else" |
+| 4.5 | GET_SCHED_STATS's counting; DERIVE_PROBE's bytes and refusals; KEYGEN P1 = 1 without a readable stored seed `0xB002`; the per-APDU count taken before the key state refresh; GENERATE_KEY's parameter checks before `0xB006` | 4.5 gave the fields only; the counts stay those of 0.7.0 |
+| 5.1, 15 WP2 | `parser_status_e` as built; `transaction_t`'s pointers valid until `rx_reset()`; the constants of `tx_types.h`; `tx_format_u64`; `rx_push`'s refusal of NULL arguments | 5.1 said "as in the boilerplate"; every displayed field comes from unit-tested, fuzzed code |
+| 5.2, 5.3 | a failed hash is `0xB003`; the reserved class is checked before the setting | not the host's data; no choice screen for a message that could never be blind-signed |
+| 8.2 | a TEST build checks P1, P2, Lc before `0xB006`; the flash-seed build makes a new random key from state 6 | the engine gives the stored seed only for a ready or interrupted key |
+| 9.4, U21 | the consent texts with the line breaks that fit; "Takes about 2 minutes." not shown | a page of the Nano S Plus holds three lines of about 21 characters (Speculos) |
+| 9.5 | the address in lowercase; the transaction library's own formatters in place of `format_fpu64_trimmed` | 9.5 gave no case; the SDK's function leaves a string unterminated in one case |
+| 10.1, 10.2 | one bound check for every NVM access; Speculos' image ends at the last byte written; the settings record needs its two zero bytes | as built; stricter, fails closed |
+| 3.3 | the FAULT and LIFETIME3 builds go to `$LSF_OUT_DIR` when it is set; the ELF only | every build before the release goes to a scratch directory |
+| 3.4 | the three switches refuse values other than 0 and 1; `LSF_SEED_STORED` with `override` | a mistyped value must not build |
+| 11 | the budgets as built | measured by the build's own tools |
+| 12.2, 12.5, 12.6 | `BOLOS_SDK` for the unit tests and the fuzz targets; the build directory `unit-tests/build`; what the tests cover as built | the parser needs `lib_standard_app`; a `build/` at the root is not ignored |
+| 13.2 | which file the enforcer's entry-point grep takes now | the app has no `main.c` any more |
+| 15 WP3 | "no function or object symbol with u2f"; which assertions stop a build with `LSF_T` 330 | two file entries of empty SDK objects remain; five assertions fire, `seed.c`'s alone once the other four are out |
