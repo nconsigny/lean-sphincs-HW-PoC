@@ -58,7 +58,9 @@
 #                                                      (and the copy without a change pass). LSF_MUTANTS=0
 #                                                      leaves this out, loudly.
 #   Cortex-M33 Thumb-2 with the assembly Keccak, under qemu-arm (needs env/builder and env/arch, as
-#   legacy-p99r/tests/native/ls_dev_check.sh; skipped loudly without them)
+#   legacy-p99r/tests/native/ls_dev_check.sh; skipped loudly without them). The two builds run inside the
+#   builder image through scripts/in-rootfs-overlay.sh, with the writable layer $LSF_OVERLAY (default
+#   env/full-app/overlay): the image's own files are never written.
 #   LSF_THUMB2=0 tests/signer/run.sh                    skip the qemu parts
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -80,6 +82,7 @@ case "${1:-}" in
 esac
 QEMU=${LS_QEMU_ARM:-$ENVDIR/arch/root/usr/bin/qemu-arm-static}
 BUILDER=${LS_BUILDER_IMAGE:-$ENVDIR/builder}
+OVERLAY=${LSF_OVERLAY:-$ENVDIR/full-app/overlay}
 
 # ---- Stage 1: the scheme layer ----
 KAT_SRC="$T/lsf_kat.c $S/lsf.c $S/keccak.c"
@@ -120,7 +123,7 @@ cat /tmp/o/lsf.su | awk -F'\t' '{print "  " $2, $1}' | sed 's|/app/ledger-app/sr
 CORE="$S/keccak.c $S/keccak_thumb2.S $S/keccak_v2_thumb2.S $S/lsf.c"
 arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -I $S $T/lsf_kat.c $CORE -o /work/lsf_kat
 SH
-        "$ROOT/scripts/in-rootfs.sh" "$BUILDER" -b "$ROOT:/app" -b "$OUT/thumb2-kat:/work" -- sh /work/build.sh
+        "$ROOT/scripts/in-rootfs-overlay.sh" "$BUILDER" "$OVERLAY" -b "$ROOT:/app" -b "$OUT/thumb2-kat:/work" -- sh /work/build.sh
         $PY -I "$T/kat.py" --cli "$OUT/thumb2-kat/lsf_kat" --run "$QEMU -cpu cortex-m33" --random 100
     fi
 else
@@ -210,7 +213,7 @@ CORE="$S/keccak.c $S/keccak_thumb2.S $S/keccak_v2_thumb2.S $S/lsf.c $S/lsf_dev.c
 arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli
 arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_FAULT_HOOK=1 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli_fault
 SH
-        "$ROOT/scripts/in-rootfs.sh" "$BUILDER" -b "$ROOT:/app" -b "$OUT/thumb2:/work" -- sh /work/build.sh
+        "$ROOT/scripts/in-rootfs-overlay.sh" "$BUILDER" "$OVERLAY" -b "$ROOT:/app" -b "$OUT/thumb2:/work" -- sh /work/build.sh
         $PY -I "$T/check.py" --cli "$OUT/thumb2/lsf_cli" --run "$QEMU -cpu cortex-m33" --quick
         $PY -I "$T/faults.py" --cli "$OUT/thumb2/lsf_cli_fault" --run "$QEMU -cpu cortex-m33"
         oldstore --cli "$OUT/thumb2/lsf_cli" --run "$QEMU -cpu cortex-m33"
