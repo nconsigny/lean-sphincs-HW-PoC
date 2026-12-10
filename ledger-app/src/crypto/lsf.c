@@ -511,6 +511,17 @@ void lsf_rand_next(uint8_t R[LSF_N]) {
     }
 }
 
+void lsf_rand_add(uint8_t R[LSF_N], uint32_t n) {
+    uint32_t carry = 0;
+    for (uint32_t i = LSF_N; i-- > 0;) {
+        // a byte of R, a byte of n (its four low bytes; zero above) and the carry: at most 255 + 255 + 1
+        uint32_t sum = (uint32_t) R[i] + (n & 0xFFu) + carry;
+        R[i] = (uint8_t) sum;
+        carry = sum >> 8;
+        n >>= 8;
+    }
+}
+
 // The block R (18) | P (18) | root (18) | FRAME (42) | m (36), 132 bytes: words 0 .. 5 (R and P's first 6
 // bytes) are the attempt's.
 void lsf_digest_init(lsf_digest_t *d, const uint8_t P[LSF_N], const uint8_t root[LSF_N],

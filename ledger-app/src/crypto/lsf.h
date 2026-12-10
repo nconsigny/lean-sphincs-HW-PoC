@@ -381,6 +381,8 @@ void lsf_fors_key(const uint8_t P[LSF_N], uint32_t tree, uint32_t leaf, const ui
 void lsf_rand_init(const lsf_key_t *k, const uint8_t m[LSF_MSG_BYTES], uint8_t R0[LSF_N]);
 // R <- R + 1 modulo 2^144, R a big-endian number: the next randomizer of the walk.
 void lsf_rand_next(uint8_t R[LSF_N]);
+// R <- R + n modulo 2^144: what n times lsf_rand_next gives, the randomizer a walk reaches after n misses.
+void lsf_rand_add(uint8_t R[LSF_N], uint32_t n);
 
 // The digest Keccak-256(R || P || root || FRAME || m): its index (28 bits) and the 16 FORS indices (10 bits
 // each). A context holds the fixed part of the block, so that an attempt of the walk is one permutation.

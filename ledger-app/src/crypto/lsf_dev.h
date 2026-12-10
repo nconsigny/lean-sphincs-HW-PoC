@@ -48,17 +48,41 @@
 //   LSF_CM_DOUBLE_FORS        the FORS key is computed twice at every signature, the two compared
 //   LSF_CM_COUNTER_RECHECK    each layer's least-counter search is run a second time from 0: it must
 //                             stop at the same counter with the same digits
+//   LSF_CM_WALK_RECHECK       the randomizer walk is run a second time, after the approval (R_OPEN, below):
+//                             SK.prf and the base of the randomizer are derived again from the seed, then the
+//                             digests are made again; the second walk must land after the same number of
+//                             misses, on the same index and the same 16 FORS indices. Only then does the
+//                             randomizer enter the signature. A fault in the base, in a step, in SK.prf or in
+//                             the count of misses makes the two walks land differently; a landing missed in
+//                             the first walk makes the second land earlier; a false landing makes it walk
+//                             past: each is refused, and nothing is released under another randomizer.
 // A second computation starts from the seed again: the secrets of a FORS tree or of a one-time key are one
 // SHAKE256 call (lsf.h), made anew for it; nothing of the first computation is read but the value compared.
-// Every check that passes sets a bit; a signature is released only with all of them set, after it
-// verified. The checks see ONE transient fault. They do not see the same fault twice (both
-// computations wrong alike), a fault in a computation together with a skip of its comparison, or
-// a rollback of the flash. Nor do they see a fault in the randomizer walk: the signature made at
-// another randomizer is valid and is released (no one-time key signs a second value by it, and the
-// counter counts it; README.md, "What this does not cover").
+// Every check that passes sets a bit, kept in two encodings (the bits and their complement, set together);
+// a signature is released only with all of them set, after it verified. The checks see ONE transient
+// fault. They do not see the same fault twice (both computations wrong alike), a fault in a computation
+// together with a skip of its comparison, or a rollback of the flash.
 // Always there, without a flag: the verification of the whole signature before release; the top one-time
-// key compared with the cached leaf; and, at key generation, the surrogates and the root above the kept
-// subtree computed twice (10 permutations more; the kept subtree itself is computed once).
+// key compared with the cached leaf; the user's approval and the counted release (below); and, at key
+// generation, the surrogates and the root above the kept subtree computed twice (10 permutations more; the
+// kept subtree itself is computed once).
+//
+// THE APPROVAL AND WHAT IS HELD BACK. A signature is computed while the user reviews what is signed, and is
+// released only with the user's approval, which the application hands over with lsf_dev_sign_approve: a
+// constant word together with the message. Before the approval the signer computes everything but the top
+// layer, and lsf_dev_sign_step then answers LSF_WAIT. At that point the signature buffer holds bytes 18 to
+// 4,673 (the 16 FORS openings, the two lower layers, the top layer's 4-byte counter) and does NOT hold
+//   - the randomizer R (bytes 0 to 17): it is wiped where the walk ends and is nowhere in lsf_dev_t until,
+//     after the approval, R_OPEN walks to it again;
+//   - the top layer's 36 chain values and 18 path nodes (bytes 4,674 to 5,645);
+// and nothing has been verified or written to the store. Without R the buffer is not a signature of
+// anything. After the approval, in this order: R_OPEN, TOP, VERIFY; the two writes of a signature (the tag
+// of a top leaf's first signature, then the counter) come last, after the verification and the release gate,
+// each behind a test of the approval word of its own. The approval is held in two encodings (the word
+// lsf_dev_t.approved and the check bit LSF_CK_APPROVED) and tested at seven places; the read-back of the
+// counter record sets LSF_CK_COUNTED, without which no signature can be read: every release is counted.
+// The limit of this: it is about what the device has computed and holds, not about what it could compute.
+// The seed is in RAM during the whole operation.
 //
 // The platform gives lsf_store_read / lsf_store_write (bounded to the store) and nothing else; the
 // device backs them with NVM, the native tests with a byte array.
@@ -107,6 +131,9 @@ LSF_STATIC_ASSERT(LSF_NODES_PER_PG *LSF_N + 8u <= LSF_PAGE && LSF_KEPT % LSF_TAG
 #ifndef LSF_CM_COUNTER_RECHECK
 #define LSF_CM_COUNTER_RECHECK 1
 #endif
+#ifndef LSF_CM_WALK_RECHECK    // the randomizer walk run a second time, after approval
+#define LSF_CM_WALK_RECHECK 1  // bit 0x20 of LSF_CM_FLAGS
+#endif
 
 // A test-only fault injector (LSF_FAULT_HOOK, lsf.h: the native tests, and an emulator-only build of the app
 // that is never in dist/: scripts/build.sh fault). When the signer reaches point g_lsf_fault it injects one
@@ -130,8 +157,20 @@ LSF_STATIC_ASSERT(LSF_NODES_PER_PG *LSF_N + 8u <= LSF_PAGE && LSF_KEPT % LSF_TAG
 //   Points 28 to 33 are faults on control flow: a second computation is not made at all (the FORS key, the
 //   bottom tree, the middle tree at a top leaf's first signature, a layer's counter search). Its check bit
 //   then stays clear: the release gate (LSF_CK_*) must refuse the signature.
-//   Point 34 is NOT covered by any check (README.md, "What this does not cover"): the base of the randomizer
-//   walk is disturbed. The signature is released: it is valid, under another randomizer.
+//   Points 34 to 37 are faults in the randomizer walk. 34: the base of the first walk is disturbed (the
+//   signature made there would be valid, under another randomizer); 35: the first walk's landing is skipped
+//   once, so that it lands at the next kept randomizer (again a signature that would verify); 36: the base of
+//   the second walk is disturbed; 37: the walk is not run again (R is taken as the base plus the misses, and
+//   LSF_CK_WALK stays clear: the release gate must refuse). The walk run again after the approval refuses
+//   each. With LSF_CM_WALK_RECHECK=0, 34 and 36 are still refused (R is derived again and the verification
+//   is not an option) and 35 is released.
+//   Point 38 skips the counter write and its branch: no read-back sets LSF_CK_COUNTED, and the signature is
+//   refused, the counter unchanged.
+//   Points 39 to 41 clear the approval word inside the last sub-step: after the test at its head (the release
+//   gate must refuse, nothing written), after the gate (the test before the tag write at a top leaf's first
+//   signature, the one before the counter write otherwise, must refuse before its write), and after the tag
+//   write (the test before the counter write must refuse; the tag stays). Points 38 to 41 are refused in
+//   every variant: the approval and the counted release are not options.
 enum {
     LSF_FP_NONE = 0,
     LSF_FP_FORS_KEY = 1,          // FORS tree 0, first computation: the FORS key changes
@@ -163,8 +202,15 @@ enum {
     LSF_FP_SKIP_BOTTOM2 = 29,     // the second build of the bottom tree is not made
     LSF_FP_SKIP_MIDDLE2 = 30,     // the second build of the middle tree is not made (a top leaf's first signature)
     LSF_FP_SKIP_RECHECK0 =
-        31,            // the second counter search of layer 0 (then 32: layer 1, 33: the top layer) is not made
-    LSF_FP_WALK = 34,  // the base of the randomizer walk, one bit (not covered: a valid signature is released)
+        31,                  // the second counter search of layer 0 (then 32: layer 1, 33: the top layer) is not made
+    LSF_FP_WALK = 34,        // the base of the randomizer walk, one bit
+    LSF_FP_WALK_MISS = 35,   // the first walk's landing is skipped once: it lands at the next kept randomizer
+    LSF_FP_WALK2 = 36,       // the base of the second walk, one bit
+    LSF_FP_SKIP_WALK2 = 37,  // the walk is not run again
+    LSF_FP_SKIP_COUNT = 38,  // the counter write and its branch are skipped
+    LSF_FP_UNAPPROVE_VERIFY = 39,  // the approval word cleared after the test at the head of the verification
+    LSF_FP_UNAPPROVE_GATE = 40,    // the approval word cleared after the release gate
+    LSF_FP_UNAPPROVE_TAG = 41,     // the approval word cleared after the tag write (before the counter write)
     LSF_FP_N
 };
 #if LSF_FAULT_HOOK
@@ -180,8 +226,8 @@ extern uint32_t g_lsf_fault;
 // A budget counts perms, and LSF_WRITE_COST for each page write ("units").
 #define LSF_WRITE_COST  15u   // a page write was measured at about 2.5 ms (README.md)
 #define LSF_RUN_OVER    14u   // a run passes its limit by at most this: the last FORS leaf, FORS key
-#define LSF_ATOM_PRE    556u  // largest whole sub-step before the top layer: a lower-tree leaf, 5 nodes
-#define LSF_ATOM_POST   865u  // from the top layer on: verification and commit at a first use, two writes
+#define LSF_ATOM_PRE    556u  // largest whole sub-step before approval: a lower-tree leaf, 5 nodes
+#define LSF_ATOM_POST   865u  // after approval: verification and commit at a first use, two writes
 #define LSF_ATOM_KEYGEN 588u  // key generation: a leaf, its page's check, the header's, two writes
 #define LSF_KG_OVER     30u  // a run of key generation's last unit: a page of tag records, a write
 LSF_STATIC_ASSERT(LSF_RUN_OVER == 1u + LSF_A + LSF_PERMS_FORS_KEY,
@@ -195,14 +241,16 @@ LSF_STATIC_ASSERT(LSF_ATOM_PRE == LSF_PERMS_LEAF + LSF_H0 && LSF_ATOM_PRE == LSF
 // and stops at it. A WHOLE sub-step (a one-time key, TOP, VERIFY) is started only as the first sub-step of
 // the call, or if done + its size <= budget. The call ends with LSF_MORE as soon as done >= budget or the
 // next whole sub-step does not fit. A budget of 0 is taken as 1. Hence one call does at most
-//     max(budget + LSF_RUN_OVER, LSF_ATOM_PRE)    units if it runs neither TOP nor VERIFY,
-//     max(budget + LSF_RUN_OVER, LSF_ATOM_POST)   units in any case.
+//     max(budget + LSF_RUN_OVER, LSF_ATOM_PRE)    units before approval,
+//     max(budget + LSF_RUN_OVER, LSF_ATOM_POST)   units after approval
+// (a call made while the signature is not approved runs none of R_OPEN, TOP and VERIFY).
 // No state of a secrets call is derived again when a run resumes: NOTHING COMPUTED, AND NO PERM COUNT,
 // DEPENDS ON THE BUDGETS. The stack is scrubbed (LSF_SCRUB_BYTES) at the end of every call.
 //
 // The sub-steps of a signature, in the order they run (the enumeration LSF_PH_* is not in that order):
 //   GRIND            run     the digests of the randomizer walk, 1 perm each; the landing also reads the top
-//                            leaf's tag (1). At most LSF_GRIND_UNIT digests in one run.
+//                            leaf's tag (1). At most LSF_GRIND_UNIT digests in one run. At the landing the
+//                            randomizer is wiped: the count of misses, the index and the FORS indices stay.
 //   FORS, FORS2      run     leaves of the current FORS tree: a leaf is 1 to 12 perms (its hash, the nodes it
 //                            completes, a squeeze when a 136-byte block of secrets is used up; the first leaf
 //                            also the absorb of the tree's secrets call); the 16th tree's last leaf also the
@@ -213,11 +261,17 @@ LSF_STATIC_ASSERT(LSF_ATOM_PRE == LSF_PERMS_LEAF + LSF_H0 && LSF_ATOM_PRE == LSF
 //   COUNTER, RECHECK run     counters of a layer's search and of its second run, 1 perm each
 //   TREE, TREE2      whole   a one-time key of a lower tree and the 0 to 5 nodes it completes: 551 to 556 perms
 //                            (taken as LSF_ATOM_PRE when the rule asks whether it fits)
+//   (LSF_WAIT here without approval)
+//   R_OPEN           run     SK.prf and the base of the randomizer derived again from the seed (2 perms, a
+//                            sub-step of their own), then the digests of the walk again, 1 perm each, in runs
+//                            as GRIND's; at the landing the comparison with the first walk, and R into the
+//                            signature. 2 + w perms for a walk of w digests: 258 expected
 //   TOP              whole   the top one-time key, the cached leaf, the path: 551 perms
 //   VERIFY           whole   the verification, the tag, the gate, the two writes: 832 or 835 perms and 1 or 2
 //                            page writes (taken as LSF_ATOM_POST)
 // The order: GRIND, FORS x 16, FORS2 x 16, then for layers 0 and 1 COUNTER, RECHECK, TREE x 32, TREE2 x 32 (the
-// middle tree's only at a top leaf's first signature), then for the top layer COUNTER, RECHECK, TOP, VERIFY.
+// middle tree's only at a top leaf's first signature), then for the top layer COUNTER, RECHECK; then, and only
+// once the signature is approved, R_OPEN, TOP, VERIFY.
 //
 // lsf_dev_keygen_step does whole units and ends with the first unit that reaches its budget (so it always does
 // one unit, and passes the budget by less than one unit): a page of 28 leaves (LSF_UNIT_MAX = 15,435
@@ -246,6 +300,7 @@ void lsf_store_write(uint32_t off, const uint8_t *src, uint32_t len);
 enum {
     LSF_OK = 0,
     LSF_MORE = 1,
+    LSF_WAIT = 2,  // lsf_dev_sign_step: all that may run before approval is done, and nothing is approved
     LSF_ERR_NO_KEY = -1,
     LSF_ERR_LIFETIME = -2,  // the counter is at LSF_LIFETIME
     LSF_ERR_STORE = -3,     // a stored page failed its check
@@ -257,7 +312,10 @@ enum {
 enum { LSF_KEY_NONE = 0, LSF_KEY_KEYGEN = 1, LSF_KEY_READY = 2 };
 enum { LSF_OP_NONE = 0, LSF_OP_KEYGEN = 1, LSF_OP_SIGN = 2, LSF_OP_SIG_READY = 3 };
 enum { LSF_LOAD_OK = 0, LSF_LOAD_MODE = 1, LSF_LOAD_TREE = 2 };
-// The phases of signing; the last three are the countermeasures' second computations.
+// The phases of signing; FORS2, TREE2 and RECHECK are the countermeasures' second computations. The first
+// nine have a column each in the statistics (LSF_STATS). R_OPEN, the randomizer walk run again after approval,
+// has none: its permutations are counted in the walk's column (LSF_PH_GRIND), so the nine columns keep their
+// order.
 enum {
     LSF_PH_GRIND,
     LSF_PH_FORS,
@@ -268,19 +326,29 @@ enum {
     LSF_PH_FORS2,
     LSF_PH_TREE2,
     LSF_PH_RECHECK,
-    LSF_PH_N
+    LSF_PH_N,                  // the columns of the statistics
+    LSF_PH_R_OPEN = LSF_PH_N,  // after approval: SK.prf and the base again, the walk again, R into the signature
+    LSF_PH_END
 };
 enum { LSF_TAG_OFF_STATE = 0, LSF_TAG_EMPTY = 1, LSF_TAG_VALID = 2 };
-// The checks a signature must have passed before it is released (lsf_dev_t.u.s.checks).
-#define LSF_CK_FORS     0x01u  // the FORS key computed twice, equal
-#define LSF_CK_BOTTOM   0x02u  // the bottom tree built twice, equal
-#define LSF_CK_MIDDLE   0x04u  // the middle tree built twice, equal
-#define LSF_CK_COUNTER0 0x08u  // the least counter of layer 0 found twice (0x10: layer 1, 0x20: the top layer)
-#define LSF_CK_TOP_LEAF 0x40u  // the top one-time key equals the cached leaf
+// The checks a signature must have passed before it is released. They are kept twice, lsf_dev_t.u.s.checks
+// and its complement u.s.checks_n, set together by one helper: a test of the bits first requires
+// checks ^ checks_n == 0xFFFFFFFF (the bits sit in RAM for the whole review).
+#define LSF_CK_FORS       0x01u        // the FORS key computed twice, equal
+#define LSF_CK_BOTTOM     0x02u        // the bottom tree built twice, equal
+#define LSF_CK_MIDDLE     0x04u        // the middle tree built twice, equal
+#define LSF_CK_COUNTER0   0x08u        // the least counter of layer 0 found twice (0x10: layer 1, 0x20: the top layer)
+#define LSF_CK_TOP_LEAF   0x40u        // the top one-time key equals the cached leaf
+#define LSF_CK_APPROVED   0x80u        // lsf_dev_sign_approve took the user's approval of the message
+#define LSF_CK_WALK       0x100u       // the walk run again landed where the first did
+#define LSF_CK_COUNTED    0x200u       // the counter record of this signature was read back
+#define LSF_APPROVE_TOKEN 0x3CA5C35Au  // what the caller passes to lsf_dev_sign_approve
+#define LSF_APPROVED      0x5AC3963Cu  // the approval word the engine keeps: mixed bits, another value
 // The countermeasures compiled in, as INFO reports them.
-#define LSF_CM_FLAGS                                                                                            \
-    ((LSF_CM_TOP_TAGS ? 0x01u : 0u) | (LSF_CM_DOUBLE_MIDDLE ? 0x02u : 0u) | (LSF_CM_DOUBLE_BOTTOM ? 0x04u : 0u) \
-     | (LSF_CM_DOUBLE_FORS ? 0x08u : 0u) | (LSF_CM_COUNTER_RECHECK ? 0x10u : 0u) | (LSF_FAULT_HOOK ? 0x80u : 0u))
+#define LSF_CM_FLAGS                                                                                                  \
+    ((LSF_CM_TOP_TAGS ? 0x01u : 0u) | (LSF_CM_DOUBLE_MIDDLE ? 0x02u : 0u) | (LSF_CM_DOUBLE_BOTTOM ? 0x04u : 0u)       \
+     | (LSF_CM_DOUBLE_FORS ? 0x08u : 0u) | (LSF_CM_COUNTER_RECHECK ? 0x10u : 0u) | (LSF_CM_WALK_RECHECK ? 0x20u : 0u) \
+     | (LSF_FAULT_HOOK ? 0x80u : 0u))
 
 typedef struct {
     // The key (from the header).
@@ -296,11 +364,14 @@ typedef struct {
     uint32_t perms_total;
     uint32_t perms_phase[LSF_PH_N];
 #endif
+    // The approval word: LSF_APPROVED once lsf_dev_sign_approve has taken the user's approval of u.s.m, from then
+    // until the signature is discarded; 0 otherwise.
+    uint32_t approved;
     union {
         uint8_t page[LSF_PAGE];  // key generation's page being filled
         struct {
             uint8_t        m[LSF_MSG_BYTES];
-            uint8_t        R[LSF_N];
+            uint8_t        R[LSF_N];  // the randomizer of a walk in progress; zero from its landing on
             uint8_t        msg[LSF_N];
             uint8_t        x[LSF_V];
             uint16_t       leaves[LSF_K];
@@ -309,10 +380,13 @@ typedef struct {
             uint8_t        x2[LSF_V];              // the digits of the counter search run again
             uint8_t        tag_root[LSF_N];        // the top leaf's tag: what its key signed first
             uint32_t       idx;                    // the index of the digest, 28 bits
-            uint32_t       attempts;
+            uint32_t       attempts;               // the misses of the walk: it lands at its base + attempts
+            uint32_t       attempts2;              // the misses of the walk run again (R_OPEN)
+            uint32_t       walk2_on;               // R_OPEN: the base is derived again, the second walk goes on
             uint32_t       phase, c, layer, counter, counter2;
             uint32_t       tag_state, tag_counter;  // the tag as read when the walk ended
             uint32_t       checks;                  // LSF_CK_*
+            uint32_t       checks_n;                // their complement
             lsf_treehash_t th;
             // The FORS tree in progress (LSF_PH_FORS, LSF_PH_FORS2), kept from one step to the next: whether
             // one is, and the SHAKE256 state of its secrets call. SECRET while the tree is in progress: it
@@ -327,16 +401,44 @@ typedef struct {
 // Reads the key, checks it and the subtree, reads the counter. (The tags are checked when used.)
 void lsf_dev_init(lsf_dev_t *d);
 
+// Zeroes all of *d and scrubs the stack. No flash access. For app exit.
+void lsf_dev_wipe(lsf_dev_t *d);
+
+// Ends any operation: zeroes the signature buffer, the operation state (with the carried SHAKE256 state of a
+// FORS tree) and the approval word; scrubs the stack; op = LSF_OP_NONE. Keeps what lsf_dev_init loaded: the
+// key (its seed and SK.prf with it, as long as lsf_dev_init loads them), the surrogates, key_status,
+// kg_pages, count, load_error. Never writes flash. Callable in every state, also when nothing runs. A key
+// generation aborted this way can be resumed (its pages are in flash): for now through lsf_dev_init, which
+// finds it.
+void lsf_dev_abort(lsf_dev_t *d);
+
 // Key generation from a 32-byte seed; then steps until LSF_OK. A key generation interrupted
 // (a reset) resumes at its last page: lsf_dev_init finds it, lsf_dev_keygen_step continues.
 int lsf_dev_keygen_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]);
 int lsf_dev_keygen_step(lsf_dev_t *d, uint32_t budget);
 
-// Signing of a 36-byte message; then steps (the slice rule above) until LSF_OK, when the signature can be read.
-// An error ends the signature: its buffer and its working state, the carried SHAKE256 state of a FORS tree
-// among them, are wiped, and so they are by a new lsf_dev_sign_begin.
-int            lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t m[LSF_MSG_BYTES]);
-int            lsf_dev_sign_step(lsf_dev_t *d, uint32_t budget);
+// ---- signing ----
+// Refuses without a ready key (LSF_ERR_NO_KEY) or at the lifetime (LSF_ERR_LIFETIME). Otherwise: does what
+// lsf_dev_abort does, derives the randomizer base (1 perm), LSF_MORE. Nothing is approved. No flash access.
+int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t m[LSF_MSG_BYTES]);
+// One slice (the slice rule), or one of:
+//   LSF_WAIT  everything that may run before approval is done and the signature is not approved.
+//             Calling again is a no-op (no perm) that returns LSF_WAIT again.
+//   LSF_OK    verified, every check passed, approved, tag and counter written and read back:
+//             the signature can be read. The working values are wiped from RAM.
+//   < 0       an error: everything of the operation is wiped (as lsf_dev_abort), nothing was
+//             released; flash was not written, except when the counter write fails its read-back after a
+//             tag was written (the tag stays: it holds a value that passed every check).
+int lsf_dev_sign_step(lsf_dev_t *d, uint32_t budget);
+// Records the user's approval of m: RAM only, no computation, no flash. LSF_OK if a signature is in
+// progress, token == LSF_APPROVE_TOKEN and m equals, byte for byte, the m the begin was given: the
+// approval word and LSF_CK_APPROVED are then set. LSF_ERR_SEQUENCE, with nothing changed, if no
+// signature is in progress. In every other case (another token, another m) LSF_ERR_FAULT, and the
+// operation is wiped as by lsf_dev_abort. Valid at any time between the begin and the end of the
+// operation.
+int lsf_dev_sign_approve(lsf_dev_t *d, uint32_t token, const uint8_t m[LSF_MSG_BYTES]);
+// The 5,646 bytes if op == LSF_OP_SIG_READY, the approval word is intact, and the check bits, which
+// must be consistent with their complement, hold LSF_CK_APPROVED and LSF_CK_COUNTED; else NULL.
 const uint8_t *lsf_dev_signature(const lsf_dev_t *d);
 
 // Erases the key, the subtree, the counter and the tags.

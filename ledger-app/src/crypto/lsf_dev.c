@@ -294,15 +294,15 @@ static uint32_t ring_count(const lsf_dev_t *d) {
     return best;
 }
 
-static bool ring_write(lsf_dev_t *d, uint32_t count) {
+// Builds the record `count` and writes it to its slot. Nothing is read back here.
+static void ring_put(const lsf_dev_t *d, uint32_t count) {
     uint8_t  r[RING_BYTES];
-    uint32_t slot = count % LSF_RING_SLOTS, back;
+    uint32_t slot = count % LSF_RING_SLOTS;
     put_le32(r, RING_MAGIC);
     put_le32(r + 4, count);
     memcpy(r + 8, d->key.root, LSF_N);
     check8("LSFC", d->key.P, slot, r, 26, r + 26);
     store_write(LSF_RING_OFF + slot * LSF_PAGE, r, RING_BYTES);
-    return ring_read(d, slot, &back) && back == count;
 }
 
 // The ring's pages whole, not only their records: where an older app's store had other things (the tags of
@@ -497,6 +497,26 @@ void lsf_dev_reset(lsf_dev_t *d) {
     lsf_wipe(d, sizeof(*d));
 }
 
+void lsf_dev_wipe(lsf_dev_t *d) {
+    lsf_wipe(d, sizeof(*d));
+    lsf_stack_scrub();
+}
+
+// Ends any operation, in RAM only: the signature buffer, the operation state (the union: a signature's working
+// values with the carried SHAKE256 state of a FORS tree and the check bits, or key generation's page) and the
+// approval word are zeroed.
+static void op_wipe(lsf_dev_t *d) {
+    lsf_wipe(d->sig, sizeof(d->sig));
+    lsf_wipe(&d->u, sizeof(d->u));
+    d->approved = 0;
+    d->op = LSF_OP_NONE;
+}
+
+void lsf_dev_abort(lsf_dev_t *d) {
+    op_wipe(d);
+    lsf_stack_scrub();
+}
+
 // ---- Key generation ----
 
 int lsf_dev_keygen_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]) {
@@ -655,10 +675,10 @@ int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t m[LSF_MSG_BYTES]) {
     if (d->count >= LSF_LIFETIME) {
         return LSF_ERR_LIFETIME;
     }
-    lsf_wipe(&d->u, sizeof(d->u));
-    lsf_wipe(d->sig, sizeof(d->sig));
+    op_wipe(d);
     g_lsf_perms = 0;
     memcpy(d->u.s.m, m, LSF_MSG_BYTES);
+    d->u.s.checks_n = 0xFFFFFFFFu;  // no check has passed: the complement of no bit
     // R0, the base of the randomizer: the walk tries R0, R0 + 1, R0 + 2, ... (big-endian, modulo 2^144).
     lsf_rand_init(&d->key, m, d->u.s.R);
     d->u.s.phase = LSF_PH_GRIND;
@@ -748,14 +768,14 @@ static int fors_run(lsf_dev_t *d, bool to_sig, uint8_t root_out[LSF_N], uint32_t
 }
 
 // After the least counter of the current layer is found (and found again): the counter into the
-// signature, then this layer's tree, or the top layer.
+// signature, then this layer's tree, or, for the top layer, what waits for the approval.
 static void counter_done(lsf_dev_t *d, uint32_t leaf) {
     put_be32(d->sig + LAYER_OFF[d->u.s.layer], d->u.s.counter);
     if (d->u.s.layer < LSF_LAYERS - 1u) {
         lsf_treehash_init(&d->u.s.th, HEIGHTS[d->u.s.layer], leaf, 0);
         d->u.s.phase = LSF_PH_TREE;
     } else {
-        d->u.s.phase = LSF_PH_TOP;
+        d->u.s.phase = LSF_PH_R_OPEN;  // all that may run before approval is done
     }
 }
 
@@ -766,23 +786,58 @@ static void layer_done(lsf_dev_t *d) {
 }
 
 // An error ends the signature: its buffer and all of its working state are wiped, the carried state of a
-// FORS tree's secrets call with them (it is inside the union).
+// FORS tree's secrets call with them (it is inside the union), and the approval word.
 static void fail(lsf_dev_t *d) {
-    lsf_wipe(d->sig, sizeof(d->sig));
-    lsf_wipe(&d->u, sizeof(d->u));
-    d->op = LSF_OP_NONE;
+    op_wipe(d);
 }
 
-// The checks a signature must have passed; the middle tree's is asked for where it applies.
-#define CHECKS_ALWAYS                                                                                        \
-    (LSF_CK_TOP_LEAF | (LSF_CM_DOUBLE_FORS ? LSF_CK_FORS : 0u) | (LSF_CM_DOUBLE_BOTTOM ? LSF_CK_BOTTOM : 0u) \
+// ---- The check bits, in two encodings (lsf_dev.h) ----
+
+// Sets check bits: in `checks`, and cleared in the complement `checks_n`.
+static void checks_set(lsf_dev_t *d, uint32_t bits) {
+    d->u.s.checks |= bits;
+    d->u.s.checks_n &= ~bits;
+}
+
+// True if the two encodings agree and every bit of `need` is set.
+static bool checks_have(const lsf_dev_t *d, uint32_t need) {
+    return (d->u.s.checks ^ d->u.s.checks_n) == 0xFFFFFFFFu && (d->u.s.checks & need) == need;
+}
+
+// The checks of what is computed before approval; the middle tree's is asked for where it applies.
+#define CHECKS_PRE                                                                         \
+    ((LSF_CM_DOUBLE_FORS ? LSF_CK_FORS : 0u) | (LSF_CM_DOUBLE_BOTTOM ? LSF_CK_BOTTOM : 0u) \
      | (LSF_CM_COUNTER_RECHECK ? LSF_CK_COUNTER0 * 7u : 0u))
+// The checks a signature must have passed at the release gate: those, the cached leaf, the walk run again
+// and the approval.
+#define CHECKS_ALWAYS (CHECKS_PRE | LSF_CK_TOP_LEAF | (LSF_CM_WALK_RECHECK ? LSF_CK_WALK : 0u) | LSF_CK_APPROVED)
+#define CHECK_MIDDLE  (LSF_CM_DOUBLE_MIDDLE ? LSF_CK_MIDDLE : 0u)
+
+// The counter record of a signature, written and read back. The read-back that agrees sets LSF_CK_COUNTED,
+// here, in the function that compares it: a release without this write does not have the bit.
+static bool ring_write(lsf_dev_t *d, uint32_t count) {
+    uint32_t back = 0;
+    ring_put(d, count);
+    if (!ring_read(d, count % LSF_RING_SLOTS, &back) || back != count) {
+        return false;
+    }
+    checks_set(d, LSF_CK_COUNTED);
+    return true;
+}
+
+// R_OPEN's end: the randomizer enters the signature, and its working copy is wiped.
+static void r_open_end(lsf_dev_t *d) {
+    memcpy(d->sig, d->u.s.R, LSF_N);
+    lsf_wipe(d->u.s.R, LSF_N);
+    d->u.s.walk2_on = 0;
+    d->u.s.phase = LSF_PH_TOP;
+}
 
 // The counters of one run of a layer's search, whatever its limit.
 #define COUNTER_RUN 4096u
 
 // What the slice rule takes for the size of the sub-step of a phase, in units: 0 for a run (it is given a
-// limit), the largest of its kind for a whole sub-step (lsf_dev.h).
+// limit: the walk, FORS leaves, counters, R_OPEN), the largest of its kind for a whole sub-step (lsf_dev.h).
 static uint32_t sign_whole_size(uint32_t phase) {
     switch (phase) {
         case LSF_PH_TREE:
@@ -798,8 +853,9 @@ static uint32_t sign_whole_size(uint32_t phase) {
 }
 
 // One sub-step of signing (lsf_dev.h): a run, which stops at `limit` permutations (at least 1), or a whole
-// sub-step. Returns LSF_MORE, LSF_OK (the signature is ready) or an error. The bounds at the head of each
-// phase cannot fail in a correct run: they keep a disturbed state from walking out of the buffers.
+// sub-step. Returns LSF_MORE, LSF_WAIT (the next sub-step needs the approval, and it is not there), LSF_OK (the
+// signature is ready) or an error. The bounds at the head of each phase cannot fail in a correct run: they keep
+// a disturbed state from walking out of the buffers.
 static int sign_substep(lsf_dev_t *d, uint32_t limit) {
     uint32_t tree, leaf;
     switch (d->u.s.phase) {
@@ -807,7 +863,7 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
             lsf_digest_t dg;
             uint32_t     run = limit < LSF_GRIND_UNIT ? limit : LSF_GRIND_UNIT;
             if (fault_at(LSF_FP_WALK)) {
-                d->u.s.R[0] ^= 1u;  // test only: the walk goes on from another randomizer (no check sees it)
+                d->u.s.R[0] ^= 1u;  // test only: the walk goes on from another randomizer
             }
             // The digest's context is built again at every run, at no permutation; R and the count of misses
             // are the walk's state.
@@ -815,8 +871,12 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
             // A run of digests (one permutation each): at most `limit`, and at most LSF_GRIND_UNIT (4,096).
             for (uint32_t n = 0; n < run; n++) {
                 lsf_digest(&dg, d->u.s.R, &d->u.s.idx, d->u.s.leaves);
-                if (lsf_index_kept(d->u.s.idx)) {
-                    memcpy(d->sig, d->u.s.R, LSF_N);
+                // (test only, LSF_FP_WALK_MISS: the landing is taken for a miss once)
+                if (lsf_index_kept(d->u.s.idx) && !fault_at(LSF_FP_WALK_MISS)) {
+                    // The landing. The randomizer is held back: it does not go into the signature, and it is
+                    // wiped here. The count of misses, the index and the FORS indices stay; R_OPEN walks to
+                    // it again after the approval.
+                    lsf_wipe(d->u.s.R, LSF_N);
                     d->u.s.phase = LSF_PH_FORS;
                     d->u.s.c = 0;
 #if LSF_CM_TOP_TAGS
@@ -883,7 +943,7 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
             if (!equal(again, d->u.s.msg, LSF_N)) {
                 return LSF_ERR_FAULT;
             }
-            d->u.s.checks |= LSF_CK_FORS;
+            checks_set(d, LSF_CK_FORS);
             d->u.s.phase = LSF_PH_COUNTER;
             return LSF_MORE;
         }
@@ -930,7 +990,7 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
             if (d->u.s.counter2 != d->u.s.counter || !equal(d->u.s.x2, d->u.s.x, LSF_V)) {
                 return LSF_ERR_FAULT;
             }
-            d->u.s.checks |= LSF_CK_COUNTER0 << d->u.s.layer;
+            checks_set(d, LSF_CK_COUNTER0 << d->u.s.layer);
             counter_done(d, leaf);
             return LSF_MORE;
         }
@@ -1006,14 +1066,100 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
                 if (!equal(d->u.s.th.node[0], d->u.s.msg, LSF_N)) {
                     return LSF_ERR_FAULT;
                 }
-                d->u.s.checks |= d->u.s.layer == 0 ? LSF_CK_BOTTOM : LSF_CK_MIDDLE;
+                checks_set(d, d->u.s.layer == 0 ? LSF_CK_BOTTOM : LSF_CK_MIDDLE);
                 layer_done(d);
             }
             return LSF_MORE;
         }
+        case LSF_PH_R_OPEN: {
+            // The first sub-step that needs the approval. Without it nothing here runs: LSF_WAIT, at no
+            // permutation, as often as it is asked. (Once the second walk is begun the approval was there: a
+            // word that is not intact then is a disturbed one.)
+            if (d->approved != LSF_APPROVED) {
+                return d->u.s.walk2_on == 0 ? LSF_WAIT : LSF_ERR_FAULT;
+            }
+            // Every check of what was computed before approval has passed, in check bits that agree with their
+            // complement: they have been in RAM for the whole review. The middle tree's where it was built
+            // twice (its top leaf's tag, read when the walk ended, was not there).
+            uint32_t pre = CHECKS_PRE;
+            if (!LSF_CM_TOP_TAGS || d->u.s.tag_state != LSF_TAG_VALID) {
+                pre |= CHECK_MIDDLE;
+            }
+            if (d->u.s.layer != LSF_LAYERS - 1u || !checks_have(d, pre)) {
+                return LSF_ERR_FAULT;
+            }
+            if (d->u.s.walk2_on == 0) {
+                // A sub-step of its own, 2 permutations: SK.prf again from the seed (the P of that derivation
+                // must be the key's), and with it the base of the randomizer again. SK.prf is wiped.
+                lsf_key_t k;
+                bool      same;
+                lsf_keys(&k, d->key.seed);
+                same = equal(k.P, d->key.P, LSF_N);
+                lsf_rand_init(&k, d->u.s.m, d->u.s.R);
+                lsf_wipe(&k, sizeof(k));
+                if (!same) {
+                    return LSF_ERR_FAULT;
+                }
+                if (fault_at(LSF_FP_WALK2)) {
+                    d->u.s.R[0] ^= 1u;  // test only: the second walk goes on from another randomizer
+                }
+#if LSF_CM_WALK_RECHECK
+                if (!fault_at(LSF_FP_SKIP_WALK2)) {
+                    d->u.s.attempts2 = 0;
+                    d->u.s.walk2_on = 1;
+                    return LSF_MORE;
+                }
+#endif
+#if !LSF_CM_WALK_RECHECK || LSF_FAULT_HOOK
+                // Without the countermeasure (tests only; and test only, LSF_FP_SKIP_WALK2): the walk is not
+                // run again. The randomizer is the base and the misses the first walk counted; no check bit.
+                lsf_rand_add(d->u.s.R, d->u.s.attempts);
+                r_open_end(d);
+                return LSF_MORE;
+#endif
+            }
+#if LSF_CM_WALK_RECHECK
+            {
+                // The walk again: a run of digests (one permutation each), at most `limit` and at most
+                // LSF_GRIND_UNIT. It must land exactly where the first walk did: after the same number of
+                // misses, on the same index and the same 16 FORS indices. Only then does R enter the signature.
+                lsf_digest_t dg;
+                uint32_t     run = limit < LSF_GRIND_UNIT ? limit : LSF_GRIND_UNIT;
+                lsf_digest_init(&dg, d->key.P, d->key.root, d->u.s.m);
+                for (uint32_t n = 0; n < run; n++) {
+                    uint16_t leaves[LSF_K];
+                    uint32_t idx = 0;
+                    lsf_digest(&dg, d->u.s.R, &idx, leaves);
+                    if (lsf_index_kept(idx)) {
+                        uint32_t diff = (d->u.s.attempts2 ^ d->u.s.attempts) | (idx ^ d->u.s.idx);
+                        for (uint32_t c = 0; c < LSF_K; c++) {
+                            diff |= (uint32_t) (leaves[c] ^ d->u.s.leaves[c]);
+                        }
+                        if (diff != 0) {
+                            return LSF_ERR_FAULT;  // the two walks land differently
+                        }
+                        checks_set(d, LSF_CK_WALK);
+                        r_open_end(d);
+                        return LSF_MORE;
+                    }
+                    if (d->u.s.attempts2 >= d->u.s.attempts) {
+                        return LSF_ERR_FAULT;  // no landing where the first walk landed: at most attempts + 1 digests
+                    }
+                    lsf_rand_next(d->u.s.R);
+                    d->u.s.attempts2++;
+                }
+                return LSF_MORE;
+            }
+#else
+            return LSF_ERR_FAULT;  // this build has no second walk: nothing sets its flag
+#endif
+        }
         case LSF_PH_TOP: {
             uint8_t  lv[LSF_N], cached[LSF_N];
             uint8_t *base = d->sig + LSF_OFF_LAYER2 + 4u;
+            if (d->approved != LSF_APPROVED) {
+                return LSF_ERR_FAULT;  // the top layer is held back until the approval
+            }
             lsf_position(d->u.s.idx, LSF_LAYERS - 1u, &tree, &leaf);
             if (tree != 0 || leaf >= LSF_KEPT || d->u.s.layer != LSF_LAYERS - 1u) {
                 return LSF_ERR_FAULT;
@@ -1031,7 +1177,7 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
             if (!equal(lv, cached, LSF_N)) {
                 return LSF_ERR_FAULT;  // the one-time key differs from the cached leaf
             }
-            d->u.s.checks |= LSF_CK_TOP_LEAF;
+            checks_set(d, LSF_CK_TOP_LEAF);
             // The top path: the 10 siblings inside the kept subtree, from the leaf up, then the 8 surrogates.
             for (uint32_t z = 0; z < LSF_KEPT_B; z++) {
                 read_node(node_index(z, (leaf >> z) ^ 1u), d->sig + LSF_OFF_TOP_PATH + z * LSF_N);
@@ -1050,9 +1196,16 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
             uint8_t  pk[LSF_PK_BYTES], top_msg[LSF_N];
             uint32_t idx = 0;
             uint32_t need = CHECKS_ALWAYS;
+            if (d->approved != LSF_APPROVED) {
+                return LSF_ERR_FAULT;  // nothing is verified, and nothing written, without the approval
+            }
+            if (fault_at(LSF_FP_UNAPPROVE_VERIFY)) {
+                d->approved = 0;  // test only: the approval word is lost after its test here
+            }
             memcpy(pk, d->key.P, LSF_N);
             memcpy(pk + LSF_N, d->key.root, LSF_N);
-            // The verifier's own reading of the signature: its index and what its top key signs.
+            // The verifier's own reading of the signature: its index and what its top key signs. (A randomizer
+            // that is not the one the signature was built for fails here too: its digest gives other indices.)
             if (!lsf_verify_top(pk, d->u.s.m, d->sig, &idx, top_msg)) {
                 return LSF_ERR_FAULT;
             }
@@ -1075,31 +1228,59 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
                         return LSF_ERR_FAULT;
                     }
                 } else {
-                    need |= LSF_CM_DOUBLE_MIDDLE ? LSF_CK_MIDDLE : 0u;
+                    need |= CHECK_MIDDLE;
                 }
-                if ((d->u.s.checks & need) != need) {
+                // THE RELEASE GATE: every check passed, in check bits that agree with their complement, the
+                // walk run again and the approval among them, and the approval word. Nothing is written
+                // before it.
+                if (!checks_have(d, need) || d->approved != LSF_APPROVED) {
                     return LSF_ERR_FAULT;
                 }
+                if (fault_at(LSF_FP_UNAPPROVE_GATE)) {
+                    d->approved = 0;  // test only: the approval word is lost after the gate
+                }
                 // The first signature under a top leaf records what its key signed, written and read
-                // back before the signature can be read.
-                if (ts == LSF_TAG_EMPTY && !tag_write(d, top_leaf, top_msg, top_counter)) {
-                    return LSF_ERR_STORE;
+                // back before the signature can be read. The first write to the store: the approval again.
+                if (ts == LSF_TAG_EMPTY) {
+                    if (d->approved != LSF_APPROVED) {
+                        return LSF_ERR_FAULT;
+                    }
+                    if (!tag_write(d, top_leaf, top_msg, top_counter)) {
+                        return LSF_ERR_STORE;
+                    }
                 }
                 if (fault_at(LSF_FP_CUT_AFTER_TAG)) {
                     return LSF_ERR_SEQUENCE;  // test only: as if the power was cut here
                 }
             }
 #else
-            need |= LSF_CM_DOUBLE_MIDDLE ? LSF_CK_MIDDLE : 0u;
-            if ((d->u.s.checks & need) != need) {
+            need |= CHECK_MIDDLE;
+            // THE RELEASE GATE (as above).
+            if (!checks_have(d, need) || d->approved != LSF_APPROVED) {
                 return LSF_ERR_FAULT;
             }
-#endif
-            // The counter is written, and read back, before the signature can be read.
-            if (!ring_write(d, d->count + 1u)) {
-                return LSF_ERR_STORE;
+            if (fault_at(LSF_FP_UNAPPROVE_GATE)) {
+                d->approved = 0;  // test only: the approval word is lost after the gate
             }
-            d->count++;
+#endif
+            if (fault_at(LSF_FP_UNAPPROVE_TAG)) {
+                d->approved = 0;  // test only: the approval word is lost after the tag write
+            }
+            // The counter is written, and read back, before the signature can be read: the approval again,
+            // then the write. The read-back that agrees sets LSF_CK_COUNTED.
+            if (d->approved != LSF_APPROVED) {
+                return LSF_ERR_FAULT;
+            }
+            if (!fault_at(LSF_FP_SKIP_COUNT)) {  // (test only: the write and its branch are skipped)
+                if (!ring_write(d, d->count + 1u)) {
+                    return LSF_ERR_STORE;
+                }
+                d->count++;
+            }
+            // Every release is counted: without the bit of the counter's read-back, no signature.
+            if (!checks_have(d, LSF_CK_COUNTED)) {
+                return LSF_ERR_FAULT;
+            }
             return LSF_OK;
         }
         default:
@@ -1136,7 +1317,8 @@ static int sign_step(lsf_dev_t *d, uint32_t budget) {
         }
         r = sign_substep(d, slice_limit(sl.budget, done));
 #if LSF_STATS
-        d->perms_phase[phase < LSF_PH_N ? phase : 0] += g_lsf_perms - before;
+        // R_OPEN (and a phase that is none) is counted in the walk's column: the nine columns keep their order.
+        d->perms_phase[phase < LSF_PH_N ? phase : LSF_PH_GRIND] += g_lsf_perms - before;
 #endif
         if (r != LSF_MORE) {
             break;
@@ -1146,16 +1328,38 @@ static int sign_step(lsf_dev_t *d, uint32_t budget) {
     d->perms_total += g_lsf_perms - sl.perms;
 #endif
     if (r == LSF_OK) {
-        // The working state of a FORS tree is long gone (its tree ended); nothing of it stays in any case.
-        lsf_secrets_wipe(&d->u.s.fs);
-        d->u.s.fors_on = 0;
+        // The working values of the operation are wiped at once (the carried state of a FORS tree is long
+        // gone: its tree ended). The signature, the approval word and the check bits stay until the signature
+        // is discarded: lsf_dev_signature asks for them.
+        uint32_t checks = d->u.s.checks, checks_n = d->u.s.checks_n;
+        lsf_wipe(&d->u, sizeof(d->u));
+        d->u.s.checks = checks;
+        d->u.s.checks_n = checks_n;
         d->op = LSF_OP_SIG_READY;
     } else if (r < 0) {
         fail(d);
     }
-    return r;
+    return r;  // LSF_MORE and LSF_WAIT: the operation stays as it is
+}
+
+int lsf_dev_sign_approve(lsf_dev_t *d, uint32_t token, const uint8_t m[LSF_MSG_BYTES]) {
+    if (d->op != LSF_OP_SIGN) {
+        return LSF_ERR_SEQUENCE;  // nothing changed
+    }
+    if (token != LSF_APPROVE_TOKEN || !equal(m, d->u.s.m, LSF_MSG_BYTES)) {
+        lsf_dev_abort(d);
+        return LSF_ERR_FAULT;
+    }
+    // The approval word is made from the token (a word that passed the test above gives LSF_APPROVED), not
+    // loaded as a constant: were the test skipped, another token would leave another word.
+    d->approved = token ^ (LSF_APPROVE_TOKEN ^ LSF_APPROVED);
+    checks_set(d, LSF_CK_APPROVED);
+    return LSF_OK;
 }
 
 const uint8_t *lsf_dev_signature(const lsf_dev_t *d) {
-    return d->op == LSF_OP_SIG_READY ? d->sig : NULL;
+    if (d->op != LSF_OP_SIG_READY || d->approved != LSF_APPROVED || !checks_have(d, LSF_CK_APPROVED | LSF_CK_COUNTED)) {
+        return NULL;
+    }
+    return d->sig;
 }

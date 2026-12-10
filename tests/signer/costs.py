@@ -6,11 +6,14 @@ under vector key 0, and what each fault countermeasure adds (ledger-app/src/cryp
 
 Run it on a build with every countermeasure (the default) and on one with none
 (-DLSF_CM_TOP_TAGS=0 -DLSF_CM_DOUBLE_MIDDLE=0 -DLSF_CM_DOUBLE_BOTTOM=0 -DLSF_CM_DOUBLE_FORS=0
--DLSF_CM_COUNTER_RECHECK=0): the difference is what the countermeasures cost.
+-DLSF_CM_COUNTER_RECHECK=0 -DLSF_CM_WALK_RECHECK=0): the difference is what the countermeasures cost.
 
 The fixed parts are exact; the grinding into the kept subtree (2^(18-10) = 256 attempts expected) and the three
 WOTS+C counter searches (about 1,719 attempts each) vary by message, so the expected signature is the fixed
-parts plus those expectations, and the measured means are printed next to it. The upstream cost model
+parts plus those expectations, and the measured means are printed next to it. The walk's column holds the base
+of the randomizer (1), the walk's attempts, the tag read (1), and what runs after the approval: SK.prf and the
+base derived again (2) and, with the walk run again, its attempts a second time. Also printed: what is left to
+do after the approval when the review outlasted the computation. The upstream cost model
 (lean-sphincs commit 898685d, scripts/scheme.py) is printed for comparison: key generation 565,258, signing
 78,319 for its own signer profile (a 16 KiB cache, a one-time signature made apart from the trees, no
 verification).
@@ -77,7 +80,7 @@ def main():
         out = cli.cmd("sign %s %d 0" % (m.hex(), 1 << 30))
         rows["later"].append([int(out[3])] + list(map(int, out[7:7 + len(PHASES)])))
     cli.close()
-    print("countermeasures compiled in (tags, middle, bottom, FORS, recheck): %s; %d signatures" % (" ".join(cm), args.n))
+    print("countermeasures compiled in (tags, middle, bottom, FORS, recheck, walk): %s; %d signatures" % (" ".join(cm), args.n))
     print("key generation: %d permutations (the upstream model: %d; %d more: the store's checks and records, and the "
           "surrogates and the root computed twice)" % (keygen, MODEL_KEYGEN, keygen - MODEL_KEYGEN))
     res = {"cm": cm, "n": args.n, "tries_expected": TRIES, "keygen": keygen}
@@ -90,13 +93,14 @@ def main():
         print("%-5s use of a top leaf, %3d signatures: mean %9.0f   %s" % (kind, len(r), mean[0], "  ".join(
             "%s %.0f" % (n, v) for n, v in zip(PHASES, mean[1:]))))
     walks = [r[1] for kind in rows for r in rows[kind]]
-    print("the walk's phase (the randomizer, the attempts%s): min %d, mean %.1f, max %d" % (
-        ", the tag read" if cm[0] == "1" else "", min(walks), st.mean(walks), max(walks)))
+    tags, recheck, walk2 = cm[0] == "1", cm[4] == "1", cm[5] == "1"
+    print("the walk's phase (the randomizer's base, the attempts%s; after the approval SK.prf and the base again%s): min %d, mean %.1f, max %d" % (
+        ", the tag read" if tags else "", ", the attempts again" if walk2 else "", min(walks), st.mean(walks), max(walks)))
     # Everything but the walk and the counter searches is fixed (per kind of use): take it from a row.
-    tags, recheck = cm[0] == "1", cm[4] == "1"
 
     def expected(row):
-        return (1 + GRIND + (1 if tags else 0)) + row[2] + 3 * TRIES + row[4] + row[5] + row[6] + row[7] + row[8] + (3 * TRIES if recheck else 0)
+        return ((1 + GRIND + (1 if tags else 0)) + (2 + (GRIND if walk2 else 0)) + row[2] + 3 * TRIES + row[4] + row[5] + row[6]
+                + row[7] + row[8] + (3 * TRIES if recheck else 0))
 
     first, later = rows["first"][0], rows["later"][0]
     print("fixed parts: FORS %d, the two lower trees %d, the top key %d, verification and records %d (first use) / %d (later), "
@@ -106,6 +110,14 @@ def main():
     res["expected_first"], res["expected_later"] = expected(first), expected(later)
     print("EXPECTED signature, a top leaf's first: %.1f permutations" % res["expected_first"])
     print("EXPECTED signature, a top leaf that has signed: %.1f permutations" % res["expected_later"])
+    # What is held back until the approval: the walk again (or only its base), the top key, the verification
+    # and its records.
+    after = 2 + (GRIND if walk2 else 0)
+    res["after_approval_first"], res["after_approval_later"] = after + first[5] + first[6], after + later[5] + later[6]
+    print("EXPECTED after the approval (the randomizer %d, the top key %d, the verification and its records %d / %d): %d permutations "
+          "at a top leaf's first signature, %d under a top leaf that has signed; before it: %.1f and %.1f"
+          % (after, first[5], first[6], later[6], res["after_approval_first"], res["after_approval_later"],
+             res["expected_first"] - res["after_approval_first"], res["expected_later"] - res["after_approval_later"]))
     print("the upstream model's signature: %d (its profile: 256 + 34,931 + 35,326 as here, and 3 x 345 for one-time signatures made "
           "apart from the trees, 1,612 to rebuild part of the kept subtree from a 16 KiB cache, 3 x 1,719.2 for the counters, "
           "the randomizer; no verification, no records)" % MODEL_SIGN)

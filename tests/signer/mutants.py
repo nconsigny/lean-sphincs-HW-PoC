@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """That the device tests can fail: copies of the signer (ledger-app/src/crypto) with ONE check, ONE second
-computation, ONE limit of the slice rule or ONE wipe taken out, each built with lsf_cli and run through the test
-that must then fail.
+computation, ONE limit of the slice rule, ONE wipe or ONE test of the approval taken out, each built with lsf_cli
+and run through the test that must then fail.
 
     env/venv/bin/python -I tests/signer/mutants.py --out tests/signer/build/mutants [--jobs 8] [--only NAME ...]
 
@@ -18,7 +18,18 @@ Not here, because the tests cannot see them, and README.md says so: checks that 
 compared in RAM before the top key is computed and again against the flash at release; the top one-time key
 compared with the cached leaf and the verification of the whole signature; the lifetime refused when a signature
 begins and again before its release): taking out one of a pair changes nothing a test can observe, taking out
-both is a mutant below.
+both is a mutant below. Likewise the comparison of the two walks at the second one's landing and its bound of
+digests: a second walk that lands elsewhere puts another randomizer into a signature built for the first one's
+indices, which the verification refuses too.
+
+The approval is tested at seven places (lsf_dev.h); each has its mutant, and each mutant the one disturbance that
+only its test stops before anything is computed or written: the head of R_OPEN (no approval: LSF_WAIT), the heads
+of TOP and VERIFY (the approval word flipped before that sub-step: refused before any permutation), the release
+gate (the approval bit taken out of both encodings of the check bits: the word, which the other tests look at, is
+intact), the test before the tag write and the one before the counter write (the approval word cleared inside
+the last sub-step, by the fault injector), and the reading of the signature. A word cleared between the test at
+the head of VERIFY and the gate (the injector's point 39) is refused by the gate and, without it, by the test
+before the first write with the same outcome: that point shows the refusal and cannot tell the two apart.
 """
 import argparse
 import concurrent.futures
@@ -37,9 +48,31 @@ FORS_CONSISTENT = ("    if (d->u.s.th.height != LSF_A || d->u.s.th.next >= (1u <
                    "        || d->u.s.fs.left != ((1u << LSF_A) - d->u.s.th.next) * LSF_N\n"
                    "        || d->u.s.fs.pos != (given == 0 ? 0u : (given - 1u) % LSF_RATE + 1u)) {\n"
                    "        return LSF_ERR_FAULT;\n    }\n")
-WIPE_FAIL = "    lsf_wipe(d->sig, sizeof(d->sig));\n    lsf_wipe(&d->u, sizeof(d->u));\n    d->op = LSF_OP_NONE;\n"
-WIPE_BEGIN = "    lsf_wipe(&d->u, sizeof(d->u));\n    lsf_wipe(d->sig, sizeof(d->sig));\n    g_lsf_perms = 0;\n"
-KEEP_FS = "    { lsf_secrets_t MUT_keep = d->u.s.fs; lsf_wipe(&d->u, sizeof(d->u)); d->u.s.fs = MUT_keep; }\n"
+WIPE_FAIL = "static void fail(lsf_dev_t *d) {\n    op_wipe(d);\n"
+WIPE_BEGIN = "    op_wipe(d);\n    g_lsf_perms = 0;\n"
+WIPE_ABORT = "void lsf_dev_abort(lsf_dev_t *d) {\n    op_wipe(d);\n"
+KEEP_FS = "    { lsf_secrets_t MUT_keep = d->u.s.fs; op_wipe(d); d->u.s.fs = MUT_keep; }\n"
+LANDING = "                    lsf_wipe(d->u.s.R, LSF_N);\n                    d->u.s.phase = LSF_PH_FORS;\n"
+WALK_AGAIN = ("#if LSF_CM_WALK_RECHECK\n                if (!fault_at(LSF_FP_SKIP_WALK2)) {\n                    d->u.s.attempts2 = 0;\n"
+              "                    d->u.s.walk2_on = 1;\n                    return LSF_MORE;\n                }\n#endif\n")
+R_OPEN_APPROVAL = ("            if (d->approved != LSF_APPROVED) {\n"
+                   "                return d->u.s.walk2_on == 0 ? LSF_WAIT : LSF_ERR_FAULT;\n            }\n")
+R_OPEN_CHECKS = "            if (d->u.s.layer != LSF_LAYERS - 1u || !checks_have(d, pre)) {\n"
+TOP_APPROVAL = ("            if (d->approved != LSF_APPROVED) {\n"
+                "                return LSF_ERR_FAULT;  // the top layer is held back until the approval\n            }\n")
+VERIFY_APPROVAL = ("            if (d->approved != LSF_APPROVED) {\n"
+                   "                return LSF_ERR_FAULT;  // nothing is verified, and nothing written, without the approval\n            }\n")
+GATE = "                if (!checks_have(d, need) || d->approved != LSF_APPROVED) {\n                    return LSF_ERR_FAULT;\n                }\n"
+TAG_APPROVAL = ("                if (ts == LSF_TAG_EMPTY) {\n                    if (d->approved != LSF_APPROVED) {\n"
+                "                        return LSF_ERR_FAULT;\n                    }\n")
+COUNT_APPROVAL = ("            if (d->approved != LSF_APPROVED) {\n                return LSF_ERR_FAULT;\n            }\n"
+                  "            if (!fault_at(LSF_FP_SKIP_COUNT)) {")
+COUNTED = "            if (!checks_have(d, LSF_CK_COUNTED)) {\n                return LSF_ERR_FAULT;\n            }\n            return LSF_OK;\n"
+READABLE = "    if (d->op != LSF_OP_SIG_READY || d->approved != LSF_APPROVED || !checks_have(d, LSF_CK_APPROVED | LSF_CK_COUNTED)) {\n"
+APPROVE_TEST = ("    if (token != LSF_APPROVE_TOKEN || !equal(m, d->u.s.m, LSF_MSG_BYTES)) {\n        lsf_dev_abort(d);\n"
+                "        return LSF_ERR_FAULT;\n    }\n")
+OK_WIPE = ("        uint32_t checks = d->u.s.checks, checks_n = d->u.s.checks_n;\n        lsf_wipe(&d->u, sizeof(d->u));\n"
+           "        d->u.s.checks = checks;\n        d->u.s.checks_n = checks_n;\n")
 LEAF_HEAD = ("void lsf_wots_leaf(const lsf_key_t *k, uint32_t layer, uint32_t tree, uint32_t leaf, const uint8_t *x, uint8_t *chains,\n"
              "                   uint8_t out[LSF_N]) {")
 TREE2_LEAF = ("            lsf_wots_leaf(&d->key, d->u.s.layer, tree, j, NULL, NULL, lv);\n"
@@ -56,7 +89,7 @@ CACHED_LEAF = ("            if (!equal(lv, cached, LSF_N)) {\n"
 VERIFY = ("            if (!lsf_verify_top(pk, d->u.s.m, d->sig, &idx, top_msg)) {\n"
           "                return LSF_ERR_FAULT;\n            }\n")
 VERIFY_IGNORED = "            (void) lsf_verify_top(pk, d->u.s.m, d->sig, &idx, top_msg);\n"
-LIFE_BEGIN = "    if (d->count >= LSF_LIFETIME) {\n        return LSF_ERR_LIFETIME;\n    }\n    lsf_wipe(&d->u, sizeof(d->u));"
+LIFE_BEGIN = "    if (d->count >= LSF_LIFETIME) {\n        return LSF_ERR_LIFETIME;\n    }\n    op_wipe(d);"
 LIFE_RELEASE = "            if (d->count >= LSF_LIFETIME) {\n                return LSF_ERR_LIFETIME;\n            }\n#if LSF_CM_TOP_TAGS"
 
 # name: (what the mutant does or lacks, the test that must fail, [(file, old, new), ...])
@@ -87,27 +120,25 @@ MUTANTS = {
          "            d->u.s.counter2 = d->u.s.counter;\n            d->u.s.phase = LSF_PH_RECHECK;")]),
     "fors2-no-compare": ("the second FORS key is not compared", "faults", [
         ("lsf_dev.c", "            if (!equal(again, d->u.s.msg, LSF_N)) {\n                return LSF_ERR_FAULT;\n            }\n"
-                      "            d->u.s.checks |= LSF_CK_FORS;", "            d->u.s.checks |= LSF_CK_FORS;")]),
+                      "            checks_set(d, LSF_CK_FORS);", "            checks_set(d, LSF_CK_FORS);")]),
     "tree2-no-compare": ("the root of a tree built again is not compared", "faults", [
         ("lsf_dev.c", "                if (!equal(d->u.s.th.node[0], d->u.s.msg, LSF_N)) {\n                    return LSF_ERR_FAULT;\n                }\n"
-                      "                d->u.s.checks |= d->u.s.layer == 0 ? LSF_CK_BOTTOM : LSF_CK_MIDDLE;",
-         "                d->u.s.checks |= d->u.s.layer == 0 ? LSF_CK_BOTTOM : LSF_CK_MIDDLE;")]),
+                      "                checks_set(d, d->u.s.layer == 0 ? LSF_CK_BOTTOM : LSF_CK_MIDDLE);",
+         "                checks_set(d, d->u.s.layer == 0 ? LSF_CK_BOTTOM : LSF_CK_MIDDLE);")]),
     "bottom-not-rebuilt": ("the bottom tree is not built again, its check bit is set", "faults", [
         ("lsf_dev.c", "                if (d->u.s.layer == 0) {\n                    again = LSF_CM_DOUBLE_BOTTOM;",
-         "                if (d->u.s.layer == 0) {\n                    again = false; d->u.s.checks |= LSF_CK_BOTTOM;")]),
+         "                if (d->u.s.layer == 0) {\n                    again = false; checks_set(d, LSF_CK_BOTTOM);")]),
     "middle-never-twice": ("the middle tree is never built twice (the gate then refuses every first signature under a top leaf)", "faults", [
         ("lsf_dev.c", "                    again = LSF_CM_DOUBLE_MIDDLE && (!LSF_CM_TOP_TAGS || d->u.s.tag_state != LSF_TAG_VALID);",
          "                    again = false;")]),
-    "no-gate": ("no release gate of check bits", "faults", [
-        ("lsf_dev.c", "                if ((d->u.s.checks & need) != need) {\n                    return LSF_ERR_FAULT;\n                }\n"
-                      "                // The first signature under a top leaf records",
-         "                // The first signature under a top leaf records")]),
+    "no-gate": ("no release gate of check bits (the approval word is still tested there)", "faults", [
+        ("lsf_dev.c", GATE, GATE.replace("!checks_have(d, need) || ", ""))]),
     "tag-no-compare": ("neither comparison with the tag (in RAM before the top key, against the flash at release)", "faults", [
         ("lsf_dev.c", TAG_EARLY, ""), ("lsf_dev.c", TAG_RELEASE, "")]),
     "tag-not-read-back": ("the tag record is not read back after it is written", "faults", [
         ("lsf_dev.c", "    return tag_read(d, leaf, back, &bc) == LSF_TAG_VALID && equal(back, root, LSF_N) && bc == counter;", "    return true;")]),
     "ring-not-read-back": ("the counter record is not read back after it is written", "faults", [
-        ("lsf_dev.c", "    return ring_read(d, slot, &back) && back == count;", "    (void) back; return true;")]),
+        ("lsf_dev.c", "    if (!ring_read(d, count % LSF_RING_SLOTS, &back) || back != count) {\n        return false;\n    }\n", "    (void) back;\n")]),
     "zeros-are-empty": ("an erased tag record (zeros) is taken for an empty one", "faults", [
         ("lsf_dev.c", "    if ((s[30] != TAG_KIND_EMPTY && s[30] != TAG_KIND_TAG) || s[31] != 0) {\n        return LSF_ERR_STORE;\n    }\n    c = get_be32(s + LSF_N);",
          "    { uint8_t z = 0; for (uint32_t i = 0; i < LSF_TAG_SLOT; i++) { z |= s[i]; } if (z == 0) { return LSF_TAG_EMPTY; } }\n"
@@ -124,11 +155,14 @@ MUTANTS = {
     "record-above-lifetime-ignored": ("a counter record above the lifetime is taken for no record", "check", [
         ("lsf_dev.c", "    if (*count > LSF_LIFETIME) {\n        *count = LSF_LIFETIME;\n    }\n    return true;", "    return *count <= LSF_LIFETIME;")]),
     "no-lifetime": ("neither refusal at the lifetime (when a signature begins, before its release)", "lifetime", [
-        ("lsf_dev.c", LIFE_BEGIN, "    lsf_wipe(&d->u, sizeof(d->u));"), ("lsf_dev.c", LIFE_RELEASE, "#if LSF_CM_TOP_TAGS")]),
+        ("lsf_dev.c", LIFE_BEGIN, "    op_wipe(d);"), ("lsf_dev.c", LIFE_RELEASE, "#if LSF_CM_TOP_TAGS")]),
     # The slice rule (lsf_dev.h): a run without its limit does what the signer did before it had the rule.
     "walk-run-unbounded": ("a run of the randomizer walk does not stop at its limit (4,096 digests, as before the slice rule)", "slices", [
-        ("lsf_dev.c", "            uint32_t     run = limit < LSF_GRIND_UNIT ? limit : LSF_GRIND_UNIT;",
-         "            uint32_t     run = LSF_GRIND_UNIT;")]),
+        ("lsf_dev.c", "            lsf_digest_t dg;\n            uint32_t     run = limit < LSF_GRIND_UNIT ? limit : LSF_GRIND_UNIT;",
+         "            lsf_digest_t dg;\n            uint32_t     run = LSF_GRIND_UNIT;")]),
+    "walk2-run-unbounded": ("a run of the walk run again after the approval does not stop at its limit (4,096 digests)", "slices", [
+        ("lsf_dev.c", "                uint32_t     run = limit < LSF_GRIND_UNIT ? limit : LSF_GRIND_UNIT;",
+         "                uint32_t     run = LSF_GRIND_UNIT;")]),
     "fors-run-unbounded": ("a run of FORS leaves does not stop at its limit (a whole tree, as before the slice rule)", "slices", [
         ("lsf_dev.c", "    } while (ok && d->u.s.th.next < (1u << LSF_A) && g_lsf_perms - start < limit);",
          "    } while (ok && d->u.s.th.next < (1u << LSF_A));")]),
@@ -150,9 +184,45 @@ MUTANTS = {
     "fors-no-consistency-test": ("the carried state of a FORS tree is not tested before a run goes on with it", "slices", [
         ("lsf_dev.c", FORS_CONSISTENT, "    (void) given;\n")]),
     "error-leaves-carried-state": ("a signature that fails leaves the carried SHAKE256 state of its FORS tree in RAM", "slices", [
-        ("lsf_dev.c", WIPE_FAIL, "    lsf_wipe(d->sig, sizeof(d->sig));\n" + KEEP_FS + "    d->op = LSF_OP_NONE;\n")]),
+        ("lsf_dev.c", WIPE_FAIL, "static void fail(lsf_dev_t *d) {\n" + KEEP_FS)]),
     "begin-leaves-carried-state": ("a new begin leaves the carried SHAKE256 state of the signature it replaces in RAM", "slices", [
-        ("lsf_dev.c", WIPE_BEGIN, KEEP_FS + "    lsf_wipe(d->sig, sizeof(d->sig));\n    g_lsf_perms = 0;\n")]),
+        ("lsf_dev.c", WIPE_BEGIN, KEEP_FS + "    g_lsf_perms = 0;\n")]),
+    # The approval and what is held back (lsf_dev.h).
+    "abort-leaves-carried-state": ("lsf_dev_abort leaves the carried SHAKE256 state of a FORS tree in RAM", "slices", [
+        ("lsf_dev.c", WIPE_ABORT, "void lsf_dev_abort(lsf_dev_t *d) {\n" + KEEP_FS)]),
+    "r-copied-at-landing": ("the randomizer is copied into the signature buffer where the walk ends, before any approval", "slices", [
+        ("lsf_dev.c", LANDING, "                    memcpy(d->sig, d->u.s.R, LSF_N);\n" + LANDING)]),
+    "r-not-wiped-at-landing": ("the randomizer stays in the signer's state after the walk has landed", "slices", [
+        ("lsf_dev.c", LANDING, "                    d->u.s.phase = LSF_PH_FORS;\n")]),
+    "r-open-takes-kept-r": ("R_OPEN takes a kept copy of the first walk's randomizer and does not walk again; its check bit is set", "faults", [
+        ("lsf_dev.c", "static uint32_t sign_whole_size(uint32_t phase) {", "static uint8_t MUT_R[LSF_N];\nstatic uint32_t sign_whole_size(uint32_t phase) {"),
+        ("lsf_dev.c", LANDING, "                    memcpy(MUT_R, d->u.s.R, LSF_N);\n" + LANDING),
+        ("lsf_dev.c", WALK_AGAIN, "                memcpy(d->u.s.R, MUT_R, LSF_N);\n                checks_set(d, LSF_CK_WALK);\n"
+                                  "                r_open_end(d);\n                if (1) {\n                    return LSF_MORE;\n                }\n")]),
+    "walk-not-run-again": ("the walk is not run again: the base derived again plus the first walk's misses is taken, and the check bit set", "faults", [
+        ("lsf_dev.c", WALK_AGAIN, "                lsf_rand_add(d->u.s.R, d->u.s.attempts);\n                checks_set(d, LSF_CK_WALK);\n"
+                                  "                r_open_end(d);\n                if (1) {\n                    return LSF_MORE;\n                }\n")]),
+    "r-open-without-approval-test": ("R_OPEN runs without the approval (no LSF_WAIT)", "slices", [("lsf_dev.c", R_OPEN_APPROVAL, "")]),
+    "r-open-without-check-bits": ("R_OPEN does not ask for the check bits of what was computed before approval", "slices", [
+        ("lsf_dev.c", R_OPEN_CHECKS, "            (void) pre;\n            if (d->u.s.layer != LSF_LAYERS - 1u) {\n")]),
+    "top-without-approval-test": ("the top one-time key is computed without a test of the approval word", "slices", [("lsf_dev.c", TOP_APPROVAL, "")]),
+    "verify-without-approval-test": ("the last sub-step begins without a test of the approval word", "slices", [("lsf_dev.c", VERIFY_APPROVAL, "")]),
+    "gate-without-approval": ("the release gate asks neither for the approval bit nor for the approval word", "slices", [
+        ("lsf_dev.c", GATE, GATE.replace("!checks_have(d, need) || d->approved != LSF_APPROVED", "!checks_have(d, need & ~LSF_CK_APPROVED)"))]),
+    "tag-write-without-approval-test": ("the tag is written without a test of the approval word of its own", "faults", [
+        ("lsf_dev.c", TAG_APPROVAL, "                if (ts == LSF_TAG_EMPTY) {\n")]),
+    "counter-write-without-approval-test": ("the counter record is written without a test of the approval word of its own", "faults", [
+        ("lsf_dev.c", COUNT_APPROVAL, "            if (!fault_at(LSF_FP_SKIP_COUNT)) {")]),
+    "release-without-counted-bit": ("neither LSF_OK nor the reading of the signature asks for the bit of the counter's read-back", "faults", [
+        ("lsf_dev.c", COUNTED, COUNTED.replace("LSF_CK_COUNTED", "0u")),
+        ("lsf_dev.c", READABLE, READABLE.replace("LSF_CK_APPROVED | LSF_CK_COUNTED", "LSF_CK_APPROVED"))]),
+    "signature-readable-without-approval": ("the signature can be read without the approval word and the approval bit", "slices", [
+        ("lsf_dev.c", READABLE, "    if (d->op != LSF_OP_SIG_READY || !checks_have(d, LSF_CK_COUNTED)) {\n")]),
+    "approve-without-token-and-message-test": ("lsf_dev_sign_approve does not test its token and its message", "slices", [("lsf_dev.c", APPROVE_TEST, "")]),
+    "check-bits-one-encoding": ("the check bits are not compared with their complement", "slices", [
+        ("lsf_dev.c", "    return (d->u.s.checks ^ d->u.s.checks_n) == 0xFFFFFFFFu && (d->u.s.checks & need) == need;",
+         "    return (d->u.s.checks & need) == need;")]),
+    "ok-leaves-working-values": ("LSF_OK leaves the working values of the signature in RAM", "slices", [("lsf_dev.c", OK_WIPE, "")]),
 }
 TESTS = {   # test: (defines of the build, the command after the interpreter)
     "faults": (["-DLSF_FAULT_HOOK=1"], ["faults.py"], []),

@@ -25,6 +25,19 @@ Work towards app 0.8.0, the full app of `doc/DESIGN.md`. The app itself is still
   state (30 in all)
 - `unit-tests/engine/`: the arithmetic of the slice rule, runs and whole sub-steps, the consistency test
   of a FORS tree's carried state
+- Signing engine: the approval. `lsf_dev_sign_approve(d, token, m)` takes a constant word and the message;
+  without it `lsf_dev_sign_step` ends in `LSF_WAIT`, with neither the randomizer nor the top layer in the
+  buffer and nothing written. After it: `R_OPEN` (SK.prf and the randomizer's base derived again, the walk
+  run again: `LSF_CM_WALK_RECHECK`, `LSF_CK_WALK`), the top key, the verification, the release gate, the
+  two writes, each behind a test of the approval word. Check bits in two encodings; `LSF_CK_COUNTED`, set
+  by the read-back of the counter record and required to read a signature; `lsf_dev_abort`, `lsf_dev_wipe`;
+  `lsf_rand_add`; fault points 35 to 41
+- `tests/signer/slices.py`: the approval at any time, `LSF_WAIT`, what is held back (for every vector), no
+  write before the last sub-step, abort in every phase, the approval word and the check bits disturbed one
+  at a time, the approval's token and message; `faults.py`: the faults of the walk, a skipped counter
+  write, an approval word cleared inside the last sub-step; 18 more mutants (48 in all)
+- `unit-tests/engine/test_engine_approval.c`: the check bits, `LSF_WAIT`, the approval, the walk run
+  again, abort and wipe, the counted release, the reading of a signature
 
 ### Changed
 
@@ -37,6 +50,13 @@ Work towards app 0.8.0, the full app of `doc/DESIGN.md`. The app itself is still
   are those of 0.7.0 for every budget. `lsf_dev_t` grows from 6,992 to 7,204 bytes with the statistics
   (7,164 without)
 - `tests/signer/run.sh` builds its Thumb-2 parts through `scripts/in-rootfs-overlay.sh`
+- Signing engine: a fault in the randomizer walk is refused (0.7.0 released a valid signature under
+  another randomizer), and a release whose counter write was skipped is refused. A signature costs 2
+  permutations and the walk's digests more: 135,065 expected under a top leaf that has signed, 152,731 at a
+  first use; 1,641 (1,644) of them after the approval. `lsf_dev_t` is 7,220 bytes with the statistics
+  (7,180 without)
+- The application (`ledger-app/src/main.c`, still 0.7.0's) does not call the approval: built from this
+  tree it releases no signature. The shell of 0.8.0 replaces it
 
 ### Removed
 

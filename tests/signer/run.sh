@@ -29,14 +29,22 @@
 #                                                      crosses a run of 4,096
 #   native, AddressSanitizer + UBSan                   the same
 #   native, slices (tests/signer/slices.py)            a signature in steps of EVERY budget from 1 to 5,000, of
-#                                                      very large ones and of a budget drawn for every step:
-#                                                      the vector's bytes, the same permutations in every
-#                                                      phase, no step beyond the bound of the slice rule
-#                                                      (lsf_dev.h), the steps a model of the rule gives;
-#                                                      nothing written before the last sub-step; the carried
-#                                                      state of a FORS tree's secrets call wiped at the end of
-#                                                      its tree, by an error and by a new begin, and refused
-#                                                      when disturbed. LSF_SWEEP=N: budgets 1 to N (0: none).
+#                                                      very large ones and of a budget drawn for every step,
+#                                                      approved before its first step, at a step drawn and when
+#                                                      the signer answers LSF_WAIT: the vector's bytes, the same
+#                                                      permutations in every phase, no step beyond the bound of
+#                                                      the slice rule (lsf_dev.h), the steps a model of the
+#                                                      rule gives. Without an approval: LSF_WAIT, and for every
+#                                                      signature of the vectors the randomizer and the top
+#                                                      layer are not in the buffer nor the randomizer anywhere
+#                                                      in the state; nothing written before the last sub-step
+#                                                      and never by an abort; lsf_dev_abort in every phase and
+#                                                      lsf_dev_wipe; the approval word and the check bits
+#                                                      disturbed one at a time; lsf_dev_sign_approve with another
+#                                                      token or message; the carried state of a FORS tree's
+#                                                      secrets call wiped at the end of its tree, by an error,
+#                                                      by an abort and by a new begin, and refused when
+#                                                      disturbed. LSF_SWEEP=N: budgets 1 to N (0: none).
 #                                                      Without the sweep (--quick) also under ASan+UBSan, with
 #                                                      LSF_GRIND_UNIT=8 and under qemu
 #   native, LSF_STATS=0                                the signer as the app's default build has it, without
@@ -58,21 +66,26 @@
 #                                                      injected fault refused (wrong leaves, skipped counters,
 #                                                      disturbed squeezes and absorbs of secrets calls, second
 #                                                      computations not made, a disturbed top path, the
-#                                                      surrogates at key generation); the tag records (empty at
-#                                                      key generation, a power cut after a tag write, a tag or
-#                                                      counter write lost or wrong, damaged and erased records,
-#                                                      a key generation only begun); and, shown as not covered,
-#                                                      a disturbed randomizer walk (a valid signature). Then
+#                                                      surrogates at key generation; the randomizer walk: its
+#                                                      base, a landing skipped, the base of the walk run again,
+#                                                      the walk not run again; the counter write skipped; the
+#                                                      approval word cleared inside the last sub-step); the tag
+#                                                      records (empty at key generation, a power cut after a
+#                                                      tag write, a tag or counter write lost or wrong, damaged
+#                                                      and erased records, a key generation only begun). Then
 #                                                      the variants: every LSF_CM_* = 0 (the same faults released
 #                                                      as signatures that verify: the threat), no double middle
 #                                                      (a first-use fault recorded: that leaf refuses from then
 #                                                      on), no tags (the middle tree twice at every signature).
-#                                                      Each variant also reproduces the vectors.
-#   native, mutants (tests/signer/mutants.py)          30 copies of the signer with one check, one second
-#                                                      computation, one limit of the slice rule or one wipe
-#                                                      taken out: each must make its test fail (and the copy
-#                                                      without a change pass). LSF_MUTANTS=0 leaves this out,
-#                                                      loudly.
+#                                                      Each variant also reproduces the vectors, refuses a
+#                                                      skipped counter write and a cleared approval word, and
+#                                                      holds back the same bytes until the approval
+#                                                      (slices.py --quick).
+#   native, mutants (tests/signer/mutants.py)          48 copies of the signer with one check, one second
+#                                                      computation, one limit of the slice rule, one wipe or
+#                                                      one test of the approval taken out: each must make its
+#                                                      test fail (and the copy without a change pass).
+#                                                      LSF_MUTANTS=0 leaves this out, loudly.
 #   Cortex-M33 Thumb-2 with the assembly Keccak, under qemu-arm (needs env/builder and env/arch, as
 #   legacy-p99r/tests/native/ls_dev_check.sh; skipped loudly without them). The two builds run inside the
 #   builder image through scripts/in-rootfs-overlay.sh, with the writable layer $LSF_OVERLAY (default
@@ -170,7 +183,7 @@ echo "== native, AddressSanitizer and UBSan"
 $CC $WARN $STATS $SAN -I "$S" $SRC -o "$OUT/lsf_cli_san"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_san" --quick
 SWEEP="${LSF_SWEEP:-5000}"
-echo "== native, slices: every budget from 1 to $SWEEP, the slice rule's bound, the carried state of a FORS tree"
+echo "== native, slices: every budget from 1 to $SWEEP, the slice rule's bound, the approval and what is held back, abort, the carried state of a FORS tree"
 $PY -I "$T/slices.py" --cli "$OUT/lsf_cli" --sweep "$SWEEP"
 if [ "$SWEEP" -lt 5000 ]; then
     echo "SKIPPED: the budgets above $SWEEP of the sweep from 1 to 5,000 (LSF_SWEEP=$SWEEP)"
@@ -201,7 +214,7 @@ $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_fault"
 echo "== native, fault injection under AddressSanitizer and UBSan"
 $CC $WARN $STATS $SAN -DLSF_FAULT_HOOK=1 -I "$S" $SRC -o "$OUT/lsf_cli_fault_san"
 $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_fault_san"
-variant() {  # variant <name> <faults.py option> <defines...>: the vectors, then the faults
+variant() {  # variant <name> <faults.py option> <defines...>: the vectors, the faults, then the approval and what is held back
     local name="$1" opt="$2"
     shift 2
     echo "== native, variant: $name"
@@ -209,12 +222,13 @@ variant() {  # variant <name> <faults.py option> <defines...>: the vectors, then
     $PY -I "$T/check.py" --cli "$OUT/lsf_cli_$opt" --quick >/dev/null || { echo "FAIL  the vectors differ in this variant"; exit 1; }
     echo "PASS  the vectors are the same (honest signatures do not change)"
     $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_$opt" "--$opt"
+    $PY -I "$T/slices.py" --cli "$OUT/lsf_cli_$opt" --quick
 }
-variant "every countermeasure compiled out" off -DLSF_CM_TOP_TAGS=0 -DLSF_CM_DOUBLE_MIDDLE=0 -DLSF_CM_DOUBLE_BOTTOM=0 -DLSF_CM_DOUBLE_FORS=0 -DLSF_CM_COUNTER_RECHECK=0
+variant "every countermeasure compiled out" off -DLSF_CM_TOP_TAGS=0 -DLSF_CM_DOUBLE_MIDDLE=0 -DLSF_CM_DOUBLE_BOTTOM=0 -DLSF_CM_DOUBLE_FORS=0 -DLSF_CM_COUNTER_RECHECK=0 -DLSF_CM_WALK_RECHECK=0
 variant "no double middle (tags only)" no-middle -DLSF_CM_DOUBLE_MIDDLE=0
 variant "no tags (double middle at every signature)" no-tags -DLSF_CM_TOP_TAGS=0
 if [ "${LSF_MUTANTS:-1}" = 1 ]; then
-    echo "== native, mutants: the signer with one check, one second computation, one limit or one wipe taken out must fail its test"
+    echo "== native, mutants: the signer with one check, one second computation, one limit, one wipe or one test of the approval taken out must fail its test"
     $PY -I "$T/mutants.py" --out "$OUT/mutants" --cc "$CC"
 else
     echo "SKIPPED: the mutants (LSF_MUTANTS=0)"

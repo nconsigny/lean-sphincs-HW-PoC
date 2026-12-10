@@ -1,23 +1,23 @@
 # Unit tests of the signing engine (doc/DESIGN.md 12.2): ledger-app/src/crypto/lsf_dev.c over lsf.c, with a
-# byte array for a store. The test file includes lsf_dev.c itself, so that it reaches the static helpers of
-# the slice rule. Built twice: with the statistics of the TEST builds and without them, as the default build
-# has the engine.
-set(LSF_ENGINE_SOURCES
-    test_engine_slices.c
+# byte array for a store. Each test file includes lsf_dev.c itself (through engine_fixture.h), so that it
+# reaches the static helpers: the slice rule, the check bits, the release gate. Each is built twice: with the
+# statistics of the TEST builds and without them, as the default build has the engine.
+set(LSF_ENGINE_CORE
     ${LSF_APP_SRC}/crypto/lsf.c
     ${LSF_APP_SRC}/crypto/keccak.c
 )
 
-lsf_unit_test(
-    NAME test_engine_slices
-    SOURCES ${LSF_ENGINE_SOURCES}
-    INCLUDES ${LSF_APP_SRC}/crypto
-    DEFINES LSF_STATS=1
-)
-
-lsf_unit_test(
-    NAME test_engine_slices_no_stats
-    SOURCES ${LSF_ENGINE_SOURCES}
-    INCLUDES ${LSF_APP_SRC}/crypto
-    DEFINES LSF_STATS=0
-)
+foreach(LSF_ENGINE_TEST test_engine_slices test_engine_approval)
+    lsf_unit_test(
+        NAME ${LSF_ENGINE_TEST}
+        SOURCES ${LSF_ENGINE_TEST}.c ${LSF_ENGINE_CORE}
+        INCLUDES ${LSF_APP_SRC}/crypto ${CMAKE_CURRENT_SOURCE_DIR}
+        DEFINES LSF_STATS=1
+    )
+    lsf_unit_test(
+        NAME ${LSF_ENGINE_TEST}_no_stats
+        SOURCES ${LSF_ENGINE_TEST}.c ${LSF_ENGINE_CORE}
+        INCLUDES ${LSF_APP_SRC}/crypto ${CMAKE_CURRENT_SOURCE_DIR}
+        DEFINES LSF_STATS=0
+    )
+endforeach()

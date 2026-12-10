@@ -28,6 +28,8 @@
 //   digest R ROOT M                 -> "digest INDEX F0,..,F15 T0,L0,T1,L1,T2,L2 kept K perms N"
 //   rand M                          -> "rand R0 perms N"                  lsf_rand_init
 //   next R                          -> "next R"                           lsf_rand_next
+//   add R N                         -> "add R' R''"                       lsf_rand_add(R, N), and N times lsf_rand_next
+//                                                                         (R'' is "-" when N is above 2^20)
 //   walk R0 ROOT M                  -> "walk R STEPS INDEX perms N"       the randomizer walk from R0
 //   verify PK M SIG                 -> "verify OK perms N index I top TOPMSG"   lsf_verify and lsf_verify_top
 //   keygen SEED                     -> "keygen PK KEPTROOT LEAF0 LEAFLAST KEPTKECCAK SUR perms N"
@@ -608,6 +610,27 @@ int main(void) {
             lsf_rand_next(R);
             printf("next ");
             hex(R, LSF_N);
+            printf("\n");
+        } else if (strcmp(cmd, "add") == 0) {
+            uint8_t  R[LSF_N], R2[LSF_N];
+            uint32_t count = num(a[1]);
+            if (unhex(a[0], R, sizeof(R))) {
+                printf("err args\n");
+                continue;
+            }
+            memcpy(R2, R, LSF_N);
+            lsf_rand_add(R, count);
+            printf("add ");
+            hex(R, LSF_N);
+            printf(" ");
+            if (count <= (1u << 20)) {
+                for (uint32_t i = 0; i < count; i++) {
+                    lsf_rand_next(R2);
+                }
+                hex(R2, LSF_N);
+            } else {
+                printf("-");
+            }
             printf("\n");
         } else if (strcmp(cmd, "walk") == 0) {
             lsf_digest_t dg;

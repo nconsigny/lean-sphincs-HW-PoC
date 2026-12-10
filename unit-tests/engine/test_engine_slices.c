@@ -2,10 +2,8 @@
 // limit, a whole sub-step does not start when it does not fit, a `done` above the budget gives the limit 1 and
 // never a wrapped value) and the FORS tree made in runs, with the consistency test of its carried state.
 //
-// The engine is included as source, so the static helpers are called directly. The key is not a generated
-// one (a key generation is 568,022 permutations): P and SK.prf come from a seed, the root is arbitrary, the
-// tag records are written empty for it. That is all a signature needs up to its top layer, where the test
-// stops: the walk, the FORS trees, the counter searches and the lower trees do not read the kept subtree.
+// The engine is included as source, so the static helpers are called directly (engine_fixture.h, with the
+// store and the key of these tests). No signature here is approved: the tests stop before the top layer.
 
 #include <setjmp.h>
 #include <stdarg.h>
@@ -14,102 +12,7 @@
 
 #include <cmocka.h>
 
-#undef fail  // cmocka's macro; the engine has a function of that name
-
-#include "lsf_dev.c"
-
-static uint8_t   store[LSF_STORE_BYTES];
-static lsf_dev_t D;
-
-void lsf_store_read(uint32_t off, uint8_t *dst, uint32_t len) {
-    assert_true(off <= LSF_STORE_BYTES && len <= LSF_STORE_BYTES - off);
-    memcpy(dst, store + off, len);
-}
-
-void lsf_store_write(uint32_t off, const uint8_t *src, uint32_t len) {
-    assert_true(off <= LSF_STORE_BYTES && len <= LSF_STORE_BYTES - off);
-    if (src == NULL) {
-        memset(store + off, 0, len);
-    } else {
-        memcpy(store + off, src, len);
-    }
-}
-
-// ---- Helpers ----
-
-static uint8_t  M[LSF_MSG_BYTES];  // a message whose walk has at least 40 misses under the test key
-static uint32_t M_MISSES;
-
-static uint32_t walk_misses(const uint8_t m[LSF_MSG_BYTES]) {
-    lsf_digest_t dg;
-    uint8_t      R[LSF_N];
-    uint16_t     leaves[LSF_K];
-    uint32_t     idx = 0, n = 0;
-    lsf_rand_init(&D.key, m, R);
-    lsf_digest_init(&dg, D.key.P, D.key.root, m);
-    for (;;) {
-        lsf_digest(&dg, R, &idx, leaves);
-        if (lsf_index_kept(idx)) {
-            return n;
-        }
-        lsf_rand_next(R);
-        n++;
-    }
-}
-
-// A ready key in D, over a store that holds its empty tag records and nothing else.
-static int setup(void **state) {
-    static const uint8_t seed[LSF_SEED_BYTES] = {'u', 'n', 'i', 't', ' ', 't', 'e', 's', 't'};
-    (void) state;
-    memset(store, 0, sizeof(store));
-    memset(&D, 0, sizeof(D));
-    lsf_keys(&D.key, seed);
-    for (uint32_t i = 0; i < LSF_N; i++) {
-        D.key.root[i] = (uint8_t) (0xA0u + i);
-    }
-#if LSF_CM_TOP_TAGS
-    assert_true(tags_arm(&D));  // it uses the page buffer of key generation: before any signature
-#endif
-    memset(&D.u, 0, sizeof(D.u));
-    D.key_status = LSF_KEY_READY;
-    if (M_MISSES == 0) {
-        for (uint32_t i = 0; i < 256 && M_MISSES < 40; i++) {
-            M[0] = (uint8_t) i;
-            M_MISSES = walk_misses(M);
-        }
-        assert_true(M_MISSES >= 40);
-    }
-    return 0;
-}
-
-static bool all_zero(const void *p, size_t len) {
-    const uint8_t *b = p;
-    uint8_t        any = 0;
-    for (size_t i = 0; i < len; i++) {
-        any |= b[i];
-    }
-    return any == 0;
-}
-
-// One step; *perms is what it did.
-static int step(uint32_t budget, uint32_t *perms) {
-    uint32_t before = g_lsf_perms;
-    int      r = lsf_dev_sign_step(&D, budget);
-    *perms = g_lsf_perms - before;
-    return r;
-}
-
-// Begins a signature of M and runs its walk and nothing more: one digest a step (a larger budget would go on
-// into the first FORS tree in the step of the landing).
-static void to_fors(void) {
-    uint32_t perms;
-    assert_int_equal(lsf_dev_sign_begin(&D, M), LSF_MORE);
-    while (D.u.s.phase == LSF_PH_GRIND) {
-        assert_int_equal(step(1, &perms), LSF_MORE);
-    }
-    assert_int_equal(D.u.s.phase, LSF_PH_FORS);
-    assert_int_equal(D.u.s.fors_on, 0);
-}
+#include "engine_fixture.h"
 
 // The permutations of leaf j of a FORS tree: its hash, the nodes it completes, a squeeze when its secret
 // begins a new 136-byte block of the call's output; the first leaf also the call's absorb.
@@ -186,7 +89,8 @@ static void test_sizes_of_whole_sub_steps(void **state) {
     assert_int_equal(sign_whole_size(LSF_PH_TREE2), 556);
     assert_int_equal(sign_whole_size(LSF_PH_TOP), 551);
     assert_int_equal(sign_whole_size(LSF_PH_VERIFY), 865);
-    assert_int_equal(sign_whole_size(LSF_PH_N), 0);
+    assert_int_equal(sign_whole_size(LSF_PH_R_OPEN), 0);  // a run: the walk again
+    assert_int_equal(sign_whole_size(LSF_PH_END), 0);
 }
 
 // ---- Runs stop at their limit ----
@@ -447,7 +351,7 @@ static void test_begin_wipes_the_carried_state(void **state) {
     // at, the phase is.
     assert_int_equal(step(300 + M_MISSES, &perms), LSF_MORE);
     assert_int_equal(D.u.s.fors_on, 1);
-    D.u.s.phase = LSF_PH_N;
+    D.u.s.phase = LSF_PH_END;
     assert_int_equal(step(1, &perms), LSF_ERR_SEQUENCE);
     assert_int_equal(D.op, LSF_OP_NONE);
     assert_true(all_zero(&D.u, sizeof(D.u)));

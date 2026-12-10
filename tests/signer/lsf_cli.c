@@ -3,31 +3,58 @@
 //   keygen SEED BUDGET RESTART   key generation in steps of BUDGET permutations; RESTART 1: the device
 //                                state is dropped and re-read from the store after every step (a reset)
 //                                -> "pk HEX perms N steps S"
-//   sign M BUDGET RESTART        -> "sig HEX perms N steps S phases g f c t top v f2 t2 r units U writes W pre A
+//   sign M BUDGET RESTART [WHEN] -> "sig HEX perms N steps S phases g f c t top v f2 t2 r units U writes W pre A
 //                                post B count C"  or "err CODE". RESTART 1: re-reads the store (lsf_dev_init)
-//                                before signing. S counts the begin and the steps. U, W, A and B are measured
-//                                by this harness around each lsf_dev_sign_step: the units of all steps (a
-//                                permutation is 1 unit, a write to the store LSF_WRITE_COST) and their writes;
-//                                the most units of one step among the steps that ran neither the top one-time
-//                                key nor the verification (A), and among the others (B). N is the signer's own
-//                                total with the begin (the harness's in a build without LSF_STATS); if the
-//                                signer's total or the sum of its phases is not what the harness counted, the
-//                                answer is "err miscount ..." (keygen too).
-//   signr M SEED MAX             the same with another budget for every step, drawn from 0 .. MAX by a
+//                                before signing. The signature is approved as the application does it
+//                                (lsf_dev_sign_approve with the token and the message of the begin): right
+//                                after the begin (WHEN absent or 0), after WHEN steps, or when a step answers
+//                                LSF_WAIT (WHEN `wait`, and whenever a step answers it before the approval).
+//                                S counts the begin and the steps. U, W, A and B are measured by this harness
+//                                around each lsf_dev_sign_step: the units of all steps (a permutation is 1
+//                                unit, a write to the store LSF_WRITE_COST) and their writes; the most units
+//                                of one step among the steps made before the approval (A), and among those
+//                                made after it (B). N is the signer's own total with the begin (the harness's
+//                                in a build without LSF_STATS); if the signer's total or the sum of its phases
+//                                is not what the harness counted, the answer is "err miscount ..." (keygen
+//                                too). "err 0": the last step answered LSF_OK and no signature can be read.
+//   signr M SEED MAX [WHEN]      the same with another budget for every step, drawn from 0 .. MAX by a
 //                                generator seeded with SEED; the answer ends with " trace b:u:k ...", one item
-//                                a step: its budget, its units, and 1 if it ran the top key or the verification
+//                                a step: its budget, its units, and 1 if it was made after the approval
 //   sbegin M                     lsf_dev_sign_begin only -> "sbegin R"
+//   signb M BUDGET               the begin, then steps while they answer "more": without an approval they
+//                                end with LSF_WAIT (2) -> "signb R steps S perms P writes W largest L" (L: the
+//                                most units of one step)
+//   approve [TOKEN [M]]          lsf_dev_sign_approve, with the right token and the message of the last
+//                                begin unless others are given (TOKEN in C notation) -> "approve R"
+//   abort                        lsf_dev_abort -> "ok"
+//   wipe                         lsf_dev_wipe -> "ok"
 //   sstep BUDGET [COUNT [PHASE]] up to COUNT steps (default 1) of the signature in progress, while they
 //                                return "more" and, if PHASE is given, until the signature is in that phase
 //                                (LSF_PH_*) -> "sstep R steps S perms P writes W phase PH c C layer L next N
-//                                on F" (S, P, W since the begin; C the FORS tree; N the next leaf of the tree
-//                                in progress; F whether a FORS tree is in progress)
-//   finish BUDGET                steps until the signature in progress ends; answers as `sign`
-//   state                        -> "state op O phase PH c C layer L next N on F fszero Z": Z is 1 if every
-//                                byte of the carried state of a FORS tree's secrets call is zero
+//                                on F approved A checks K ckok Q walk2 X readable S" (S, P, W since the begin;
+//                                C the FORS tree; N the next leaf of the tree in progress; F whether a FORS
+//                                tree is in progress; A: 1 the approval word is LSF_APPROVED, 0 it is zero, 2
+//                                anything else; K the check bits; Q whether they agree with their complement;
+//                                X whether the second walk is in progress; S whether lsf_dev_signature gives
+//                                the signature)
+//   finish BUDGET                steps until the signature in progress ends or waits; answers as `sign`
+//                                ("err 2": it waits for the approval)
+//   state                        -> "state op O phase PH c C layer L next N on F approved A checks K ckok Q
+//                                walk2 X readable S fszero Z wzero W": Z is 1 if every byte of the carried
+//                                state of a FORS tree's secrets call is zero, W if every byte of the operation
+//                                state but the check bits and their complement is
+//   sigbuf                       -> "sigbuf HEX": the signature buffer as it is, also when nothing is released
+//   opzero                       -> "opzero Z op O": Z is 1 if the signature buffer, the operation state (the
+//                                union) and the approval word are all zero
+//   ramfind HEX                  -> "ramfind F": 1 if these bytes occur anywhere in lsf_dev_t
+//   storesum                     -> "storesum HEX writes W": a 64-bit FNV-1a sum of the store (not the signer's
+//                                sponge: that would move the permutation count, the clock this harness reads)
+//                                and the calls of lsf_store_write since the start
 //   flip NAME [N]                one bit of the signature's working state: `fors` (bit N of the carried
 //                                SHAKE256 state of the FORS tree in progress), `left`, `pos` (bit N of that
-//                                call's counters), `next`, `height` (bit N of the tree-hash state's)
+//                                call's counters), `next`, `height` (bit N of the tree-hash state's),
+//                                `approved` (bit N of the approval word), `checks`, `checks_n` (bit N of the
+//                                check bits, of their complement), `ckboth` (bit N of both: they still agree)
 //   snap                         keeps a copy of the store; `restore` puts it back (follow it with `init`)
 //   build                        -> "build dev BYTES stats S grind G" (sizeof(lsf_dev_t), LSF_STATS, LSF_GRIND_UNIT)
 //   verify PK M SIG              -> "verify 1|0"
@@ -52,7 +79,7 @@
 //                                wrong (MODE 1: bit 0 of its byte 5); N 0 disarms. -> "wfault LEFT", LEFT being
 //                                what remained of the fault armed by the command before: the writes still to
 //                                come before it (0: that fault happened, or none was armed)
-//   cm                           -> "cm TAGS MIDDLE BOTTOM FORS RECHECK" (the countermeasures compiled in)
+//   cm                           -> "cm TAGS MIDDLE BOTTOM FORS RECHECK WALK" (the countermeasures compiled in)
 //   sign ...                     its phases: grind fors counter tree top verify fors2 tree2 recheck (zeros in a
 //                                build without LSF_STATS)
 #include <stdio.h>
@@ -70,12 +97,15 @@ static uint32_t  store_writes;              // calls of lsf_store_write (a lost 
 
 // The signature in progress, as this harness measures it around the signer's calls.
 static struct {
-    uint32_t steps;   // the begin and the steps
-    uint32_t perms;   // permutations
-    uint32_t writes;  // writes to the store
-    uint32_t pre;     // the most units of a step that ran neither the top one-time key nor the verification
-    uint32_t post;    // the most units of a step that ran one of them
+    uint32_t steps;     // the begin and the steps
+    uint32_t perms;     // permutations
+    uint32_t writes;    // writes to the store
+    uint32_t pre;       // the most units of a step made before the approval
+    uint32_t post;      // the most units of a step made after it
+    uint32_t approved;  // this harness has approved it (lsf_dev_sign_approve answered LSF_OK)
 } ST;
+static uint8_t M_BEGIN[LSF_MSG_BYTES];  // the message of the last begin: what `approve` approves
+#define WHEN_WAIT 0xFFFFFFFFu           // approve when a step answers LSF_WAIT
 
 void lsf_store_read(uint32_t off, uint8_t *dst, uint32_t len) {
     if (off > LSF_STORE_BYTES || len > LSF_STORE_BYTES - off) {
@@ -128,24 +158,37 @@ static void hex(const uint8_t *p, size_t len) {
 static int sign_begin_measured(const uint8_t m[LSF_MSG_BYTES]) {
     int r = lsf_dev_sign_begin(&G, m);
     memset(&ST, 0, sizeof(ST));
+    memcpy(M_BEGIN, m, LSF_MSG_BYTES);
     ST.steps = 1;
     ST.perms = r == LSF_MORE ? g_lsf_perms : 0;  // the begin sets the count to 0, then makes the randomizer's base
     return r;
 }
 
+// The approval, as the application gives it. It costs no permutation and no write: both are checked.
+static int approve_measured(uint32_t token, const uint8_t m[LSF_MSG_BYTES]) {
+    uint32_t p0 = g_lsf_perms, w0 = store_writes;
+    int      r = lsf_dev_sign_approve(&G, token, m);
+    if (g_lsf_perms != p0 || store_writes != w0) {
+        fprintf(stderr, "lsf_dev_sign_approve computed or wrote\n");
+        abort();
+    }
+    if (r == LSF_OK) {
+        ST.approved = 1;
+    }
+    return r;
+}
+
 // One step of the signature in progress. `units` and `post`, if not NULL: what the step did, and whether it
-// ran the top one-time key or the verification.
+// was made after the approval.
 static int sign_step_measured(uint32_t budget, uint32_t *units, int *post) {
     uint32_t p0 = g_lsf_perms, w0 = store_writes;
-    uint32_t phase0 = G.op == LSF_OP_SIGN ? G.u.s.phase : (uint32_t) LSF_PH_N;
+    int      after = ST.approved != 0;
     int      r = lsf_dev_sign_step(&G, budget);
     uint32_t u = (g_lsf_perms - p0) + LSF_WRITE_COST * (store_writes - w0);
-    int      top = r == LSF_OK || phase0 == LSF_PH_TOP || phase0 == LSF_PH_VERIFY;
-    top = top || (r == LSF_MORE && G.u.s.phase == LSF_PH_VERIFY);  // the top key ran in this step
     ST.steps++;
     ST.perms += g_lsf_perms - p0;
     ST.writes += store_writes - w0;
-    if (top) {
+    if (after) {
         ST.post = u > ST.post ? u : ST.post;
     } else {
         ST.pre = u > ST.pre ? u : ST.pre;
@@ -154,7 +197,26 @@ static int sign_step_measured(uint32_t budget, uint32_t *units, int *post) {
         *units = u;
     }
     if (post != NULL) {
-        *post = top;
+        *post = after;
+    }
+    return r;
+}
+
+// WHEN of sign and signr: absent or 0, right after the begin; `wait`, when a step answers LSF_WAIT; N, after N
+// steps.
+static uint32_t parse_when(int given, const char *s) {
+    if (!given) {
+        return 0;
+    }
+    return strcmp(s, "wait") == 0 ? WHEN_WAIT : (uint32_t) strtoul(s, NULL, 10);
+}
+
+// Before step number `n` of a signature whose last answer was r: approves it if it is time (after `when`
+// steps, or because the signer waits). Returns r, or the approval's error.
+static int approve_if_due(int r, uint32_t n, uint32_t when) {
+    if (ST.approved == 0 && (r == LSF_WAIT || (r == LSF_MORE && n >= when))) {
+        int a = approve_measured(LSF_APPROVE_TOKEN, M_BEGIN);
+        return a == LSF_OK ? LSF_MORE : a;
     }
     return r;
 }
@@ -202,6 +264,30 @@ static void print_state(const char *head, int r) {
         printf("state op %u", G.op);
     }
     printf(" phase %u c %u layer %u next %u on %u", G.u.s.phase, G.u.s.c, G.u.s.layer, G.u.s.th.next, G.u.s.fors_on);
+    printf(" approved %d checks %u ckok %d walk2 %u readable %d", G.approved == LSF_APPROVED ? 1 : G.approved == 0 ? 0 : 2,
+           G.u.s.checks, (G.u.s.checks ^ G.u.s.checks_n) == 0xFFFFFFFFu, G.u.s.walk2_on, lsf_dev_signature(&G) != NULL);
+}
+
+static bool all_zero(const void *p, size_t len) {
+    const uint8_t *b = p;
+    uint8_t        any = 0;
+    for (size_t i = 0; i < len; i++) {
+        any |= b[i];
+    }
+    return any == 0;
+}
+
+// True if the working values of a signature are zero: all of the operation state but the check bits and their
+// complement.
+static bool work_zero(void) {
+    static lsf_dev_t t;
+    bool             zero;
+    memcpy(&t.u, &G.u, sizeof(t.u));
+    t.u.s.checks = 0;
+    t.u.s.checks_n = 0;
+    zero = all_zero(&t.u, sizeof(t.u));
+    memset(&t.u, 0, sizeof(t.u));
+    return zero;
 }
 
 static char line[40000];
@@ -211,9 +297,9 @@ int main(void) {
     keccak_setup();  // the round constants to RAM (device code path); a no-op on the host
     lsf_dev_init(&G);
     while (fgets(line, sizeof(line), stdin)) {
-        char     cmd[16], a[16000], b[200], c[12000];
+        char     cmd[16], a[16000], b[200], c[12000], e[32];
         unsigned budget = 0, restart = 0;
-        int      n = sscanf(line, "%15s %15999s %199s %11999s", cmd, a, b, c);
+        int      n = sscanf(line, "%15s %15999s %199s %11999s %31s", cmd, a, b, c, e);
         if (n < 1) {
             continue;
         }
@@ -270,9 +356,11 @@ int main(void) {
             if (restart) {
                 lsf_dev_init(&G);
             }
+            uint32_t when = parse_when(n >= 5, e), steps = 0;
             r = sign_begin_measured(m);
-            while (r == LSF_MORE) {
+            while ((r = approve_if_due(r, steps, when)) == LSF_MORE) {
                 r = sign_step_measured(budget, NULL, NULL);
+                steps++;
             }
             print_signed(r);
             printf("\n");
@@ -282,14 +370,15 @@ int main(void) {
             static uint32_t trace[200000][2];
             uint8_t         m[LSF_MSG_BYTES];
             uint32_t        x = (uint32_t) strtoul(b, NULL, 10), max = (uint32_t) strtoul(c, NULL, 10), nt = 0;
+            uint32_t        when = parse_when(n >= 5, e);
             int             r;
-            if (n != 4 || unhex(a, m, LSF_MSG_BYTES)) {
+            if (n < 4 || unhex(a, m, LSF_MSG_BYTES)) {
                 printf("err bad message\n");
                 continue;
             }
             x = x != 0 ? x : 1u;
             r = sign_begin_measured(m);
-            while (r == LSF_MORE) {
+            while ((r = approve_if_due(r, nt, when)) == LSF_MORE) {
                 uint32_t units = 0;
                 int      post = 0;
                 x ^= x << 13;
@@ -300,11 +389,11 @@ int main(void) {
                 if (nt < sizeof(trace) / sizeof(trace[0])) {
                     trace[nt][0] = budget;
                     trace[nt][1] = (units << 1) | (uint32_t) post;
-                    nt++;
                 }
+                nt++;
             }
             print_signed(r);
-            if (r == LSF_OK && nt == ST.steps - 1u) {
+            if (r == LSF_OK && nt == ST.steps - 1u && nt <= sizeof(trace) / sizeof(trace[0])) {
                 printf(" trace");
                 for (uint32_t i = 0; i < nt; i++) {
                     printf(" %u:%u:%u", trace[i][0], trace[i][1] >> 1, trace[i][1] & 1u);
@@ -318,8 +407,39 @@ int main(void) {
                 continue;
             }
             printf("sbegin %d\n", sign_begin_measured(m));
+        } else if (strcmp(cmd, "signb") == 0) {
+            uint8_t m[LSF_MSG_BYTES];
+            int     r;
+            if (n < 3 || unhex(a, m, LSF_MSG_BYTES)) {
+                printf("err bad message\n");
+                continue;
+            }
+            budget = (unsigned) strtoul(b, NULL, 10);
+            r = sign_begin_measured(m);
+            while (r == LSF_MORE) {
+                r = sign_step_measured(budget, NULL, NULL);
+            }
+            printf("signb %d steps %u perms %u writes %u largest %u\n", r, ST.steps, ST.perms, ST.writes,
+                   ST.pre > ST.post ? ST.pre : ST.post);
+        } else if (strcmp(cmd, "approve") == 0) {
+            uint8_t  m[LSF_MSG_BYTES];
+            uint32_t token = n >= 2 ? (uint32_t) strtoul(a, NULL, 0) : LSF_APPROVE_TOKEN;
+            memcpy(m, M_BEGIN, LSF_MSG_BYTES);
+            if (n >= 3 && unhex(b, m, LSF_MSG_BYTES)) {
+                printf("err bad message\n");
+                continue;
+            }
+            printf("approve %d\n", approve_measured(token, m));
+        } else if (strcmp(cmd, "abort") == 0) {
+            uint32_t p0 = g_lsf_perms, w0 = store_writes;
+            lsf_dev_abort(&G);
+            printf(g_lsf_perms == p0 && store_writes == w0 ? "ok\n" : "err abort computed or wrote\n");
+        } else if (strcmp(cmd, "wipe") == 0) {
+            uint32_t p0 = g_lsf_perms, w0 = store_writes;
+            lsf_dev_wipe(&G);
+            printf(g_lsf_perms == p0 && store_writes == w0 ? "ok\n" : "err wipe computed or wrote\n");
         } else if (strcmp(cmd, "sstep") == 0) {
-            unsigned long count = n >= 3 ? strtoul(b, NULL, 10) : 1, until = n >= 4 ? strtoul(c, NULL, 10) : LSF_PH_N;
+            unsigned long count = n >= 3 ? strtoul(b, NULL, 10) : 1, until = n >= 4 ? strtoul(c, NULL, 10) : LSF_PH_END;
             int           r = G.op == LSF_OP_SIGN ? LSF_MORE : LSF_ERR_SEQUENCE;
             budget = (unsigned) strtoul(a, NULL, 10);
             while (r == LSF_MORE && count-- > 0 && G.u.s.phase != until) {
@@ -336,13 +456,35 @@ int main(void) {
             print_signed(r);
             printf("\n");
         } else if (strcmp(cmd, "state") == 0) {
-            const uint8_t *fs = (const uint8_t *) &G.u.s.fs;
-            uint8_t        any = 0;
-            for (size_t i = 0; i < sizeof(G.u.s.fs); i++) {
-                any |= fs[i];
-            }
             print_state(NULL, 0);
-            printf(" fszero %d\n", any == 0);
+            printf(" fszero %d wzero %d\n", all_zero(&G.u.s.fs, sizeof(G.u.s.fs)), work_zero());
+        } else if (strcmp(cmd, "sigbuf") == 0) {
+            printf("sigbuf ");
+            hex(G.sig, LSF_SIG_BYTES);
+            printf("\n");
+        } else if (strcmp(cmd, "opzero") == 0) {
+            printf("opzero %d op %u\n",
+                   all_zero(G.sig, sizeof(G.sig)) && all_zero(&G.u, sizeof(G.u)) && all_zero(&G.approved, sizeof(G.approved)),
+                   G.op);
+        } else if (strcmp(cmd, "ramfind") == 0) {
+            uint8_t        pat[64];
+            size_t         len = strlen(a) / 2;
+            const uint8_t *ram = (const uint8_t *) &G;
+            int            found = 0;
+            if (n < 2 || len == 0 || len > sizeof(pat) || unhex(a, pat, len)) {
+                printf("err ramfind\n");
+                continue;
+            }
+            for (size_t i = 0; i + len <= sizeof(G) && !found; i++) {
+                found = memcmp(ram + i, pat, len) == 0;
+            }
+            printf("ramfind %d\n", found);
+        } else if (strcmp(cmd, "storesum") == 0) {
+            uint64_t h = 0xCBF29CE484222325ull;
+            for (size_t i = 0; i < sizeof(store); i++) {
+                h = (h ^ store[i]) * 0x100000001B3ull;
+            }
+            printf("storesum %08x%08x writes %u\n", (unsigned) (h >> 32), (unsigned) h, store_writes);
         } else if (strcmp(cmd, "flip") == 0) {
             uint32_t bit = n >= 3 ? (uint32_t) strtoul(b, NULL, 10) : 0;
             if (strcmp(a, "fors") == 0) {
@@ -355,6 +497,15 @@ int main(void) {
                 G.u.s.th.next ^= 1u << (bit % 32u);
             } else if (strcmp(a, "height") == 0) {
                 G.u.s.th.height ^= 1u << (bit % 32u);
+            } else if (strcmp(a, "approved") == 0) {
+                G.approved ^= 1u << (bit % 32u);
+            } else if (strcmp(a, "checks") == 0) {
+                G.u.s.checks ^= 1u << (bit % 32u);
+            } else if (strcmp(a, "checks_n") == 0) {
+                G.u.s.checks_n ^= 1u << (bit % 32u);
+            } else if (strcmp(a, "ckboth") == 0) {
+                G.u.s.checks ^= 1u << (bit % 32u);
+                G.u.s.checks_n ^= 1u << (bit % 32u);
             } else {
                 printf("err flip\n");
                 continue;
@@ -469,8 +620,8 @@ int main(void) {
             wfault_mode = n >= 3 && strtoul(b, NULL, 10) == 1 ? 1 : 0;
             printf("wfault %u\n", left);
         } else if (strcmp(cmd, "cm") == 0) {
-            printf("cm %d %d %d %d %d\n", LSF_CM_TOP_TAGS, LSF_CM_DOUBLE_MIDDLE, LSF_CM_DOUBLE_BOTTOM, LSF_CM_DOUBLE_FORS,
-                   LSF_CM_COUNTER_RECHECK);
+            printf("cm %d %d %d %d %d %d\n", LSF_CM_TOP_TAGS, LSF_CM_DOUBLE_MIDDLE, LSF_CM_DOUBLE_BOTTOM, LSF_CM_DOUBLE_FORS,
+                   LSF_CM_COUNTER_RECHECK, LSF_CM_WALK_RECHECK);
         } else if (strcmp(cmd, "reset") == 0) {
             lsf_dev_reset(&G);
             printf("ok\n");

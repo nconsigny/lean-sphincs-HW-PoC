@@ -259,6 +259,16 @@ def kats(cli, kat):
         check(cli.cmd("rand", r["m"]) == ["rand", r["R0"], "perms", "1"] and r["perms"] == 1, "the base of the randomizer, 1 permutation")
     check(all(cli.cmd("next", r["R"]) == ["next", r["next"]] for r in kat["next"]),
           "the next randomizer: + 1 on 18 bytes, big-endian, %d cases (carries, the wrap at 2^144)" % len(kat["next"]))
+    # R + n in one addition (lsf_rand_add: what the signer takes for a walk's landing when the walk is not run
+    # again) against n times the next randomizer, and both against this script's own sum.
+    adds = [(r["R"], n) for r in kat["next"] for n in (0, 1, 2, 255, 256, 257, 65535, 65536, (1 << 20) - 1, 1 << 20)]
+    adds += [(r["R"], n) for r in kat["next"] for n in ((1 << 24) - 1, 1 << 24, (1 << 32) - 1)]
+    bad = 0
+    for R, n in adds:
+        want = ((int(R, 16) + n) % 2**(8 * N)).to_bytes(N, "big").hex()
+        bad += cli.cmd("add", R, n) != ["add", want, want if n <= 1 << 20 else "-"]
+    check(bad == 0, "the randomizer after n misses, R + n in one addition: %d cases equal n times the next randomizer (n up to 2^20) "
+          "and the sum on 18 bytes, big-endian, modulo 2^144 (n up to 2^32 - 1)" % len(adds))
     for w in kat["walk"]:
         out = cli.cmd("walk", w["R0"], w["root"], w["m"])
         check(out == ["walk", w["R"], str(w["steps"]), str(w["index"]), "perms", str(w["steps"] + 1)] and w["R"][-4:] < w["R0"][-4:],

@@ -100,13 +100,27 @@ def lose_ready_header(cli):
 
 
 def sub_steps(walk, counters, first):
-    """The steps of a signature at budget 1 in a build with every countermeasure, as lsf_cli counts them. A step is
-    then one sub-step (lsf_dev.h, the slice rule): the begin; a digest of the walk (walk misses and the landing);
-    a leaf of a FORS tree (16 trees of 1,024, twice); a counter of a layer's search or of its second run; a
-    one-time key of the bottom tree (32, twice) or of the middle tree (32; twice at a top leaf's first signature);
-    the top key; the verification."""
+    """The steps of a signature at budget 1 in a build with every countermeasure, approved before its first step,
+    as lsf_cli counts them. A step is then one sub-step (lsf_dev.h, the slice rule): the begin; a digest of the
+    walk (walk misses and the landing); a leaf of a FORS tree (16 trees of 1,024, twice); a counter of a layer's
+    search or of its second run; a one-time key of the bottom tree (32, twice) or of the middle tree (32; twice at
+    a top leaf's first signature); the base of the randomizer derived again; a digest of the walk run again; the
+    top key; the verification."""
     return (1 + (walk + 1) + 2 * K * (1 << ref.A) + sum(2 * (c + 1) for c in counters)
-            + 3 * LEAVES + (LEAVES if first else 0) + 2)
+            + 3 * LEAVES + (LEAVES if first else 0) + 1 + (walk + 1) + 2)
+
+
+def walk_digests(k, m):
+    """The digests of the randomizer walk of m under vector key k (ref.py's sign, its walk only): the misses and
+    the landing."""
+    P, prf, root = (bytes.fromhex(k[x]) for x in ("P", "prf", "root"))
+    base = int.from_bytes(ref.keccak256(prf + P + ref.FRAME + m)[:ref.N], "big")
+    n = 0
+    while True:
+        R = ((base + n) % (1 << 8 * ref.N)).to_bytes(ref.N, "big")
+        n += 1
+        if ref.position(ref.digest(R, P, root, m)[0], 2)[1] < (1 << ref.STANDARD):
+            return n
 
 
 def tamper_places(p):
@@ -136,11 +150,11 @@ def main():
     big = 1 << 30
     cli = Cli(args.cli, args.run)
     lay = layout(cli)
-    cm = cli.cmd("cm")[1:]      # the countermeasures compiled in: tags, middle, bottom, FORS, recheck
+    cm = cli.cmd("cm")[1:]      # the countermeasures compiled in: tags, middle, bottom, FORS, recheck, walk
     check(lay == dict(store=88064, tree=1024, ring=38912, tags=55296, sig=5646),
           "the store: 88,064 bytes (the kept subtree at 1,024, the counter ring at 38,912, the tags at 55,296); signatures of 5,646 bytes")
     if args.grind_unit:
-        check(cm == ["1"] * 5, "the build has every countermeasure (the step counts below assume it)")
+        check(cm == ["1"] * 6, "the build has every countermeasure (the step counts below assume it)")
 
     if args.lifetime:
         k = keys[0]
@@ -192,19 +206,20 @@ def main():
             check(ok, "key %d sig %d: equals the reference (walk %d, counters %s; budget %d, reset %d; perms %s, phases %s)"
                   % (ki, si, sv["walk"], sv["counters"], budget, restart, out[3] if ok else "-", " ".join(out[7:16]) if ok else "-"))
             if args.grind_unit and ok:
-                # The walk makes walk + 1 digests, one permutation each (the phase also counts the randomizer
-                # and the tag read): more than one run of the build, so the walk was resumed, inside one step
+                # The walk makes walk + 1 digests, one permutation each, and makes them again after the
+                # approval (the phase also counts the randomizer's base, the tag read, and SK.prf and the base
+                # derived again): more than one run of the build, so each walk was resumed, inside one step
                 # when the budget is large.
                 attempts = sv["walk"] + 1
                 units = -(-attempts // args.grind_unit)
-                good, steps = units >= 2 and int(out[7]) == attempts + 2, ", in one step"
+                good, steps = units >= 2 and int(out[7]) == 2 * attempts + 4, ", in one step"
                 if budget == 1:
                     # One sub-step a step: the steps count the sub-steps (the walk's are its digests, whatever
                     # the cap of a run).
                     first = int(out[14]) > 3 * LEAVES * 551 // 2      # the phase "trees again": two trees, not one
                     expect = sub_steps(sv["walk"], sv["counters"], first)
                     good, steps = good and int(out[5]) == expect, ", each digest a step of its own (%s steps, expected %d)" % (out[5], expect)
-                check(good, "key %d sig %d: its walk of %d digests crossed %d runs of %d digests%s"
+                check(good, "key %d sig %d: its walk of %d digests, made twice, crossed %d runs of %d digests each time%s"
                       % (ki, si, attempts, units, args.grind_unit, steps))
             if ok:
                 check(out[-1] == str(si + 1), "key %d sig %d: the counter is %d" % (ki, si, si + 1))
@@ -379,16 +394,18 @@ def main():
 
     # How many steps of the app's own size a signature takes. A step ends when it has done 60,000 units (a run
     # passes that by at most 14) or when the next whole sub-step would not fit, so three steps hold at most
-    # 180,042 units: nearly every signature (152,473 permutations expected at a top leaf's first signature,
-    # 134,807 later). This one costs 189,678 and takes four.
+    # 180,042 units: nearly every signature (152,731 permutations expected at a top leaf's first signature,
+    # 135,065 later). This one cost 189,678 before the walk was run again; with SK.prf and the randomizer's
+    # base derived again (2) and the walk's digests made again it still takes four.
     k0 = v["keys"][0]
     out = cli.cmd("keygen %s %d 0" % (k0["seed"], big))
     out = cli.cmd("sign %s %d 0" % (FOUR_STEPS_MESSAGE.hex(), SLICE))
     ok = out[0] == "sig" and ref.verify(bytes.fromhex(k0["pk"]), FOUR_STEPS_MESSAGE, bytes.fromhex(out[1]))
     steps = int(out[5]) - 1 if ok else 0        # lsf_cli counts the begin as a step of its own
-    check(ok and (cm != ["1"] * 5 or (steps == 4 and int(out[3]) == 189678)),
-          "a signature of %s permutations (its counter searches are long), in steps of the app's own size: %d steps, verified by "
-          "ref.py%s" % (out[3] if ok else "-", steps, "" if cm == ["1"] * 5 else " (a build without every countermeasure: other counts)"))
+    four = 189678 + 2 + walk_digests(k0, FOUR_STEPS_MESSAGE)
+    check(ok and (cm != ["1"] * 6 or (steps == 4 and int(out[3]) == four)),
+          "a signature of %s permutations (its counter searches are long; expected here: %s), in steps of the app's own size: %d steps, "
+          "verified by ref.py%s" % (out[3] if ok else "-", f"{four:,}", steps, "" if cm == ["1"] * 6 else " (a build without every countermeasure: other counts)"))
 
     # A walk longer than one run of the app's own size: the vector `long_walk` (another key; 4,450 digests).
     # In steps of the app's own size, then one sub-step a step: every digest of the walk is then a step.
@@ -400,10 +417,12 @@ def main():
     for budget in (SLICE, 1):
         out = cli.cmd("sign %s %d 0" % (lw["m"], budget))
         ok = out[0] == "sig" and out[1] == lw["sig"]
-        # the walk's phase: the randomizer, one permutation an attempt, the tag read
-        good = ok and lw["attempts"] > WALK_UNIT and units >= 2 and int(out[7]) == lw["attempts"] + 1 + (cm[0] == "1")
+        # the walk's phase: the randomizer's base, one permutation an attempt, the tag read; after the approval
+        # SK.prf and the base again, and the attempts again where the walk is run again
+        good = (ok and lw["attempts"] > WALK_UNIT and units >= 2
+                and int(out[7]) == lw["attempts"] + 1 + (cm[0] == "1") + 2 + (lw["attempts"] if cm[5] == "1" else 0))
         how = ("in steps of the app's own size (%s steps)" if budget == SLICE else "one sub-step a step (%s steps and the begin)") % (int(out[5]) - 1 if ok else "-")
-        if budget == 1 and ok and cm == ["1"] * 5:
+        if budget == 1 and ok and cm == ["1"] * 6:
             # One sub-step a step (the second signature of this message: its top leaf has signed, so the middle
             # tree is built once).
             expect = sub_steps(lw["attempts"] - 1, lw["counters"], False)
