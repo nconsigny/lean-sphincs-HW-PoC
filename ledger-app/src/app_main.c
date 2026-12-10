@@ -22,6 +22,7 @@
 #include "crypto/lsf_dev.h"
 
 #include "apdu/dispatcher.h"
+#include "apdu/reassembly.h"
 #include "globals.h"
 #include "op/op.h"
 #include "sw.h"
@@ -78,6 +79,8 @@ void app_main(void) {
                     break;
                 default:
                     // Not an APDU this build receives: answered (the SDK has armed its latch for it), never parsed.
+                    // It is not the next chunk of a reception either (rule 2 of 4.4).
+                    rx_reset();
                     if (io_send_sw(SWO_COMMAND_NOT_ACCEPTED) < 0) {
                         app_exit();
                     }
@@ -85,6 +88,9 @@ void app_main(void) {
             }
             explicit_bzero(&cmd, sizeof(cmd));
             if (!apdu_parser(&cmd, G_io_apdu_buffer, (size_t) len)) {
+                // Not the expected next chunk either: a reception in progress is wiped (rule 2 of 4.4), as the
+                // dispatcher does for a command that parses.
+                rx_reset();
                 if (io_send_sw(SWO_WRONG_DATA_LENGTH) < 0) {
                     app_exit();
                 }

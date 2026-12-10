@@ -240,6 +240,56 @@ static void test_seed_get_slip21_failures(void **state) {
     assert_true(fake_wiped(g_fake_derive.out_ptr, SEED_SLIP21_NODE, 1));
 }
 
+// A key k of 32 zero bytes with "success" is refused (8.3): a call that returned CX_OK without writing leaves the
+// zeroed buffer, and the seed made of it would be the hash of 114 public bytes.
+static void test_seed_get_slip21_zero_key(void **state) {
+    uint8_t out[LSF_SEED_BYTES];
+    (void) state;
+    for (uint32_t how = 0; how < 3u; how++) {
+        fake_reset();
+        g_fake_derive.result = CX_OK;
+        if (how == 0u) {
+            g_fake_derive.write_nothing = true;  // success, the buffer untouched
+        } else {
+            memset(g_fake_derive.out64, 0, sizeof(g_fake_derive.out64));  // success, 64 zero bytes written
+            if (how == 2u) {
+                memset(g_fake_derive.out64 + 32, 0x5A, 32);  // k = out64[0..32) is what counts, not the other half
+            }
+        }
+        memset(out, 0xAA, sizeof(out));
+        assert_false(seed_get(out));
+        assert_true(all_zero(out, sizeof(out)));
+        assert_int_equal(g_fake_derive.calls, 1);
+        assert_int_equal(g_fake_keccak.calls, 0);  // nothing was hashed
+        assert_true(fake_wiped(g_fake_derive.out_ptr, SEED_SLIP21_NODE, 1));
+        memset(out, 0xAA, sizeof(out));
+        assert_false(seed_new(out));
+        assert_true(all_zero(out, sizeof(out)));
+        assert_int_equal(g_fake_keccak.calls, 0);
+    }
+    // One byte of k that is not zero, anywhere, is a key: the seed is its seed_kdf.
+    for (uint32_t i = 0; i < SEED_SLIP21_KEY; i++) {
+        uint8_t k[SEED_SLIP21_KEY] = {0}, want[LSF_SEED_BYTES];
+        k[i] = 0x80;
+        assert_true(seed_kdf(k, 0, want));
+        fake_reset();
+        memset(g_fake_derive.out64, 0, sizeof(g_fake_derive.out64));
+        g_fake_derive.out64[i] = 0x80;
+        assert_true(seed_get(out));
+        assert_memory_equal(out, want, sizeof(want));
+    }
+    // The key state with such an answer and a stored key: "the seed cannot be obtained", the check never asked.
+    fake_reset();
+    memset(&E, 0, sizeof(E));
+    g_fake_derive.write_nothing = true;
+    G_dev.key_status = LSF_KEY_READY;
+    G_dev.load_error = LSF_LOAD_OK;
+    E.check_result = LSF_OK;
+    key_state_refresh();
+    assert_int_equal(G_key_state, KEY_NO_SEED);
+    assert_int_equal(E.check_calls, 0);
+}
+
 static void test_seed_new_slip21(void **state) {
     uint8_t out[LSF_SEED_BYTES];
     (void) state;
@@ -396,6 +446,66 @@ static void test_key_state_refresh(void **state) {
         key_state_refresh();
         assert_int_equal(G_key_state, asks ? KEY_NO_SEED : c->from_store);
         assert_int_equal(E.check_calls, 0);
+        // 4. The check gives an answer that is neither "this seed" nor "another seed" (the engine's "no header",
+        // which cannot be its answer here, or a disturbed word): nothing is established about the stored key. It is
+        // not taken for this seed's (no public key, no count), nor for no key: state 5, looked at again later.
+        {
+            static const int others[] = {
+                LSF_ERR_NO_KEY, LSF_ERR_FAULT, LSF_ERR_STORE, LSF_ERR_SEQUENCE, LSF_MORE, LSF_WAIT, 3, 0x7FFF};
+            for (uint32_t j = 0; j < sizeof(others) / sizeof(others[0]); j++) {
+                assert_true(others[j] != LSF_OK && others[j] != LSF_ERR_SEED);
+                setup(NULL);
+                G_dev.key_status = c->key_status;
+                G_dev.load_error = c->load_error;
+                E.stored_ok = true;
+                memcpy(E.stored, KAT[0].sk_seed, 32);
+                fake_node_of(&KAT[0], NODE_LO_DEFAULT);
+                E.check_result = others[j];
+                key_state_refresh();
+                assert_int_equal(G_key_state, asks ? KEY_NO_SEED : c->from_store);
+                assert_int_equal(E.check_calls, asks ? 1 : 0);
+                if (asks) {
+                    assert_true(fake_wiped(E.checked_ptr, LSF_SEED_BYTES, 0));
+                }
+            }
+        }
+    }
+}
+
+// key_state_get (8.4): the build that derives its seed looks at the stored key again at every call (the seed can
+// change at an unlock); the builds that keep the seed look again only from state 5.
+static void test_key_state_get(void **state) {
+    (void) state;
+    G_dev.key_status = LSF_KEY_READY;
+    G_dev.load_error = LSF_LOAD_OK;
+    E.stored_ok = true;
+    memcpy(E.stored, KAT[0].sk_seed, 32);
+    fake_node_of(&KAT[0], NODE_LO_DEFAULT);
+    E.check_result = LSF_OK;
+    key_state_refresh();
+    assert_int_equal(G_key_state, KEY_READY);
+    assert_int_equal(E.check_calls, 1);
+    assert_int_equal(key_state_get(), KEY_READY);
+    assert_int_equal(E.check_calls, LSF_SEED_STORED ? 1 : 2);
+    // another recovery phrase now (the OS derives another key): the stored key is not this seed's any more
+    fake_node_of(&KAT[1], NODE_LO_DEFAULT);
+    E.check_result = LSF_ERR_SEED;
+    assert_int_equal(key_state_get(), LSF_SEED_STORED ? KEY_READY : KEY_OTHER_SEED);
+    assert_int_equal(E.check_calls, LSF_SEED_STORED ? 1 : 3);
+#if !LSF_SEED_STORED
+    assert_memory_equal(E.checked, KAT[1].sk_seed, 32);  // the seed checked is the one derived now
+    // ... and back
+    fake_node_of(&KAT[0], NODE_LO_DEFAULT);
+    E.check_result = LSF_OK;
+    assert_int_equal(key_state_get(), KEY_READY);
+#endif
+    // state 5 is looked at again in every build
+    G_key_state = KEY_NO_SEED;
+    E.check_result = LSF_OK;
+    {
+        uint32_t before = E.check_calls;
+        assert_int_equal(key_state_get(), KEY_READY);
+        assert_int_equal(E.check_calls, before + 1u);
     }
 }
 
@@ -407,6 +517,7 @@ int main(void) {
 #if !LSF_SEED_STORED
         cmocka_unit_test_setup(test_seed_get_slip21, setup),
         cmocka_unit_test_setup(test_seed_get_slip21_failures, setup),
+        cmocka_unit_test_setup(test_seed_get_slip21_zero_key, setup),
         cmocka_unit_test_setup(test_seed_new_slip21, setup),
 #else
         cmocka_unit_test_setup(test_seed_get_stored, setup),
@@ -418,6 +529,7 @@ int main(void) {
 #endif
 #endif
         cmocka_unit_test_setup(test_key_state_refresh, setup),
+        cmocka_unit_test_setup(test_key_state_get, setup),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

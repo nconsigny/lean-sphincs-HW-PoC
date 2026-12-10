@@ -74,7 +74,7 @@ cx_err_t os_derive_bip32_with_seed_no_throw(unsigned int derivation_mode, cx_cur
     g_fake_derive.chain_code = chain_code;
     g_fake_derive.seed = seed;
     g_fake_derive.seed_len = seed_len;
-    if (g_fake_derive.result == CX_OK || g_fake_derive.write_on_error) {
+    if ((g_fake_derive.result == CX_OK || g_fake_derive.write_on_error) && !g_fake_derive.write_nothing) {
         memcpy(raw_privkey, g_fake_derive.out64, 64);
     }
     return g_fake_derive.result;

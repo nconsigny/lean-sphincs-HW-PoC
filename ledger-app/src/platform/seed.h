@@ -48,7 +48,8 @@
  * The 32-byte SK.seed for an operation on the stored key (8.3).
  *   slip21: os_derive_bip32_with_seed_no_throw(HDW_SLIP21, CX_CURVE_SECP256K1, path, 1 + strlen(label), out64,
  *           NULL, NULL, 0), result checked; path = unsigned int path[16], zeroed, holding 0x00 || label;
- *           out64[0..32) = the SLIP-21 key k = node[32..64); out = seed_kdf(k, index 0); out64 wiped.
+ *           out64[0..32) = the SLIP-21 key k = node[32..64), refused if its 32 bytes are all zero (a call that
+ *           returned success without writing); out = seed_kdf(k, index 0); out64 wiped.
  *   flash, TEST builds: lsf_dev_stored_seed(&G_dev, out).
  *
  * @param[out] out  SK.seed; zeroed when false is returned.

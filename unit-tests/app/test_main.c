@@ -86,6 +86,51 @@ static void test_main_loop_idle(void **state) {
     assert_int_equal(E.wipe_calls, 1);  // the exit wiped
 }
 
+// Rule 2 of 4.4 in the loop itself: whatever is received while a SIGN_TX reception is in progress and is not its
+// next chunk wipes the reception, also what the dispatcher never sees: an APDU that does not parse (0x6A87) and a
+// packet of a type this build does not receive (0x6901). The chunk that follows is then refused, 0x6A86.
+static void test_main_loop_rule_2(void **state) {
+    (void) state;
+    static const uint8_t short_apdu[3] = {CLA, INS_SIGN_TX, 1};
+    static const uint8_t bad_lc[7] = {CLA, INS_SIGN_TX, 1, 0, 5, 0xAA, 0xBB};  // Lc 5 with 2 bytes of data
+    const size_t         half = C0->len / 2;
+    uint32_t             n = 0;
+    E.init_key_status = LSF_KEY_READY;
+    for (int kind = 0; kind < 4; kind++) {
+        add_apdu(OS_IO_PACKET_TYPE_RAW_APDU, CLA, INS_SIGN_TX, 0, 0x80, C0->bytes, half);
+        switch (kind) {
+            case 0:
+                fake_rx_apdu(OS_IO_PACKET_TYPE_RAW_APDU, short_apdu, sizeof(short_apdu));
+                break;
+            case 1:
+                fake_rx_apdu(OS_IO_PACKET_TYPE_RAW_APDU, bad_lc, sizeof(bad_lc));
+                break;
+            case 2:
+                add_apdu(OS_IO_PACKET_TYPE_USB_U2F_HID_APDU, CLA, INS_SIGN_TX, 1, 0, C0->bytes + half, C0->len - half);
+                break;
+            default:
+                fake_rx_tick(3);  // events are not commands: the reception goes on (the control)
+                fake_rx_add((fake_rx_step_t) {.kind = RX_STEP_EVENT, .arg = 7});
+                break;
+        }
+        add_apdu(OS_IO_PACKET_TYPE_RAW_APDU, CLA, INS_SIGN_TX, 1, 0, C0->bytes + half, C0->len - half);
+        if (kind == 3) {
+            fake_rx_choice(false);  // the review started: rejected
+        }
+    }
+    assert_int_equal(h_run_app(), FAKE_JMP_SCRIPT_END);
+    for (int kind = 0; kind < 3; kind++) {
+        assert_int_equal(g_fake_io.all[n++].sw, SWO_SUCCESS);  // chunk 0
+        assert_int_equal(g_fake_io.all[n++].sw, kind == 2 ? SWO_COMMAND_NOT_ACCEPTED : SWO_WRONG_DATA_LENGTH);
+        assert_int_equal(g_fake_io.all[n++].sw, SWO_INCORRECT_P1_P2);  // chunk 1: no reception any more
+    }
+    assert_int_equal(g_fake_io.all[n++].sw, SWO_SUCCESS);                   // chunk 0
+    assert_int_equal(g_fake_io.all[n++].sw, SWO_CONDITIONS_NOT_SATISFIED);  // chunk 1 completed it: reviewed, rejected
+    assert_int_equal(h_answers(), n);
+    assert_int_equal(E.begin_calls, 1);  // only the control reached the engine
+    assert_false(rx_active(INS_SIGN_TX));
+}
+
 static void no_event(void) {}
 
 static void lock_now(void) {
@@ -534,6 +579,7 @@ int main(void) {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup(test_rx_kind, h_setup),
         cmocka_unit_test_setup(test_main_loop_idle, h_setup),
+        cmocka_unit_test_setup(test_main_loop_rule_2, h_setup),
         cmocka_unit_test_setup(test_main_loop_busy, h_setup),
         cmocka_unit_test_setup(test_main_loop_unexpected_packet, h_setup),
         cmocka_unit_test_setup(test_app_exit_wipes, h_setup),

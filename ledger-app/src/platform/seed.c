@@ -91,9 +91,17 @@ bool seed_get(uint8_t out[LSF_SEED_BYTES]) {
     return lsf_dev_stored_seed(&G_dev, out);
 #else
     uint8_t out64[SEED_SLIP21_NODE];
+    uint8_t any = 0;
     bool    ok;
     explicit_bzero(out64, sizeof(out64));
-    ok = slip21_derive(out64) == CX_OK && seed_kdf(out64, 0, out);
+    ok = slip21_derive(out64) == CX_OK;
+    // A key k of 32 zero bytes is refused: it is what the buffer holds when the call returned success without
+    // writing it (a call that was skipped, an OS that answers so), and the seed made of it would be the hash of
+    // 114 bytes that anyone knows.
+    for (uint32_t i = 0; i < SEED_SLIP21_KEY; i++) {
+        any |= out64[i];
+    }
+    ok = ok && any != 0 && seed_kdf(out64, 0, out);
     explicit_bzero(out64, sizeof(out64));
     if (!ok) {
         explicit_bzero(out, LSF_SEED_BYTES);
@@ -174,8 +182,17 @@ void key_state_refresh(void) {
     if (has_header) {
         if (!seed_get(seed)) {
             s = KEY_NO_SEED;
-        } else if (lsf_dev_seed_check(&G_dev, seed) == LSF_ERR_SEED) {
-            s = KEY_OTHER_SEED;
+        } else {
+            // The state from the store stands only when the check says that this seed derives the stored P. Its
+            // one other answer for a stored key is "another seed". Anything else (an answer it cannot give here,
+            // a disturbed one) establishes nothing about whose key this is: the state is "the seed cannot be
+            // obtained", which shows no key, signs nothing, and is looked at again at the next command.
+            int r = lsf_dev_seed_check(&G_dev, seed);
+            if (r == LSF_ERR_SEED) {
+                s = KEY_OTHER_SEED;
+            } else if (r != LSF_OK) {
+                s = KEY_NO_SEED;
+            }
         }
         explicit_bzero(seed, sizeof(seed));
     }
@@ -184,10 +201,17 @@ void key_state_refresh(void) {
 
 // The key state for a command. "The seed cannot be obtained" is looked at again first: a command reaches the app only
 // while the device is unlocked, and a derivation that was refused (the device locked at that moment, an error of the
-// OS) may succeed now.
+// OS) may succeed now. The build that derives its seed from the recovery phrase looks again at every command: the
+// seed the OS derives from can change while the app runs (a passphrase attached to a PIN, entered at an unlock), and
+// the stored key must not be shown, counted or offered as this seed's on the word of a comparison made before. The
+// builds that keep the seed in the header have nothing that can change under them.
 key_state_e key_state_get(void) {
+#if LSF_SEED_STORED
     if (G_key_state == KEY_NO_SEED) {
         key_state_refresh();
     }
+#else
+    key_state_refresh();
+#endif
     return G_key_state;
 }

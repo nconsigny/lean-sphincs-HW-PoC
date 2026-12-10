@@ -265,6 +265,66 @@ static void test_rules_5_and_6_the_released_signature(void **state) {
     fake_press(false);
     h_pump(1);
     assert_false(signature_readable());
+
+#if LSF_TEST_MODE
+    // the test commands that start an operation (4.5: KEYGEN and SIGN with P1 = 0, RESET) wipe it too, before their
+    // own checks: each of these is refused, for its P2, its length or its data, and the signature is gone
+    {
+        static const struct {
+            uint8_t     ins, p1, p2;
+            size_t      lc;
+            const char *data;
+            uint16_t    sw;
+        } refused[] = {
+            {0x02, 0, 0, 5, "12345", SWO_WRONG_LENGTH},  // KEYGEN: a seed of 5 bytes
+            {0x02, 0, 0, 0, "", SW_NOT_AVAILABLE},       // KEYGEN without a seed
+            {0x02, 0, 1, 32, "0123456789abcdef0123456789abcdef", SWO_INCORRECT_P1_P2},
+            {0x04, 0, 0, 3, "abc", SWO_WRONG_LENGTH},  // SIGN: a message of 3 bytes
+            {0x04, 0, 1, 36, "0123456789abcdef0123456789abcdef0123", SWO_INCORRECT_P1_P2},
+            {0x0A, 0, 0, 5, "RESEX", SWO_WRONG_LENGTH},  // RESET: not the word
+            {0x0A, 0, 0, 4, "RESE", SWO_WRONG_LENGTH},
+            {0x0A, 1, 0, 5, "RESET", SWO_INCORRECT_P1_P2},
+            {0x0A, 0, 1, 5, "RESET", SWO_INCORRECT_P1_P2},
+        };
+        // ... and these do not start an operation: the signature stays (rule 6 for the test set)
+        static const struct {
+            uint8_t ins, p1, p2;
+            size_t  lc;
+        } harmless[] = {
+            {0x01, 0, 0, 0},  // INFO
+            {0x02, 1, 0, 0},  // KEYGEN, a step: no key generation runs
+            {0x02, 2, 0, 0},  // KEYGEN with a P1 that is neither
+            {0x03, 0, 0, 0},  // GET_PUBKEY
+            {0x04, 2, 0, 0},  // SIGN with a P1 that is neither
+            {0x05, 0, 0, 0},  // GET_SIG
+            {0x06, 0, 0, 0},  // GET_STATS
+            {0x08, 0, 0, 0},  // NOP
+            {0x0C, 0, 0, 0},  // GET_SCHED_STATS
+            {0x0E, 0, 0, 0},  // DERIVE_PROBE
+        };
+        for (size_t i = 0; i < ARRAY_LEN(refused); i++) {
+            h_setup(NULL);
+            released_signature();
+            assert_true(signature_readable());
+            h_apdu(CLA_TEST, refused[i].ins, refused[i].p1, refused[i].p2, (const uint8_t *) refused[i].data,
+                   refused[i].lc);
+            assert_int_equal(h_sw(), refused[i].sw);
+            assert_null(lsf_dev_signature(&G_dev));
+            assert_false(signature_readable());
+            assert_int_equal(h_sw(), SW_SEQUENCE);
+            assert_int_equal(op_state(), OP_IDLE);
+            // the key is still there: a refused RESET erased nothing
+            assert_int_equal(G_dev.key_status, LSF_KEY_READY);
+        }
+        h_setup(NULL);
+        released_signature();
+        for (size_t i = 0; i < ARRAY_LEN(harmless); i++) {
+            h_apdu(CLA_TEST, harmless[i].ins, harmless[i].p1, harmless[i].p2, NULL, harmless[i].lc);
+            assert_int_equal(op_state(), OP_RELEASING);
+            assert_true(signature_readable());
+        }
+    }
+#endif
 }
 
 // Rule 7: what the operation needs is copied out of the APDU buffer before the handler returns.
@@ -364,8 +424,9 @@ static void test_m_and_the_review_of_each_case(void **state) {
             assert_int_equal(c->m[33], 0x53);
             assert_int_equal(c->m[34], 0x54);
             assert_int_equal(c->m[35], 0x01);
-            assert_int_equal(g_fake_keccak.calls,
-                             1 + (LSF_SEED_STORED ? 0 : 2));  // T, and seed_kdf at the begin and in the harness's setup
+            // T; and, in the build that derives its seed, seed_kdf in the harness's setup, for the key state of the
+            // command (8.4: looked at again at every command) and at the begin
+            assert_int_equal(g_fake_keccak.calls, 1 + (LSF_SEED_STORED ? 0 : 3));
             // the review (9.5)
             assert_int_equal(g_fake_nbgl.now.kind, UC_REVIEW);
             assert_int_equal(g_fake_nbgl.now.op_type, TYPE_TRANSACTION);
@@ -373,7 +434,8 @@ static void test_m_and_the_review_of_each_case(void **state) {
             assert_null(g_fake_nbgl.now.sub_title);
             assert_null(g_fake_nbgl.now.finish_title);
             assert_ptr_equal(g_fake_nbgl.now.icon, &C_leansphincs_14px);
-            assert_int_equal(g_fake_nbgl.now.pairs->nbPairs, c->memo_len != 0 ? 6 : 5);
+            assert_int_equal(g_fake_nbgl.now.pairs->nbPairs, 5 + c->memo_pages);
+            assert_true((c->memo_pages == 0) == (c->memo_len == 0));
             snprintf(want, sizeof(want), "Amount=%s", c->amount);
             assert_string_equal(fake_pair(0), want);
             snprintf(want, sizeof(want), "To=%s", c->address);
@@ -384,11 +446,56 @@ static void test_m_and_the_review_of_each_case(void **state) {
             assert_string_equal(fake_pair(3), want);
             snprintf(want, sizeof(want), "Nonce=%s", c->nonce_text);
             assert_string_equal(fake_pair(4), want);
-            if (c->memo_len != 0) {
-                snprintf(want, sizeof(want), "Memo=%s", c->memo_text);
-                assert_string_equal(fake_pair(5), want);
+            // the memo (9.5): one pair for each page, as the case gives them ("Memo", or "Memo (i/n)"); the pages
+            // without their line breaks, put together, are the memo byte for byte
+            {
+                size_t joined = 0;
+                for (size_t k = 0; k < c->memo_pages; k++) {
+                    const char *page = g_fake_nbgl.now.pairs->pairs[5 + k].value;
+                    size_t      lines = 1;
+                    snprintf(want, sizeof(want), "%s=%s", c->memo_item[k], c->memo_page[k]);
+                    assert_string_equal(fake_pair((uint32_t) (5 + k)), want);
+                    for (; *page != '\0'; page++) {
+                        if (*page == '\n') {
+                            lines++;
+                        } else {
+                            assert_true(joined < c->memo_len);
+                            assert_int_equal(*page, c->memo_text[joined]);
+                            joined++;
+                        }
+                    }
+                    assert_true(lines <= 3);  // a page of the screen: nothing left for the SDK's pager to cut
+                }
+                assert_int_equal(joined, c->memo_len);
             }
         }
+    }
+}
+
+// The display strings of a review are wiped with the operation: the memo's pages and their titles too.
+static void test_the_memo_pages_are_wiped(void **state) {
+    (void) state;
+    const tx_case_t *c = NULL;
+    for (size_t i = 0; i < ARRAY_LEN(TX_CASES); i++) {
+        if (TX_CASES[i].memo_pages >= 2) {
+            c = &TX_CASES[i];
+        }
+    }
+    assert_non_null(c);
+    h_ready_key(0);
+    h_sign_tx(c->bytes, c->len, 255);
+    assert_int_equal(op_state(), H_REVIEW_STATE);
+    {
+        const nbgl_contentTagValue_t *pairs = g_fake_nbgl.now.pairs->pairs;
+        const char *item = pairs[5].item, *page = pairs[5].value, *last = pairs[4 + c->memo_pages].value;
+        assert_string_equal(item, c->memo_item[0]);
+        fake_press(false);
+        h_pump(1);
+        assert_int_equal(h_sw(), SWO_CONDITIONS_NOT_SATISFIED);
+        assert_int_equal(item[0], '\0');
+        assert_int_equal(page[0], '\0');
+        assert_int_equal(last[0], '\0');
+        assert_string_equal(fake_pair(5), "");
     }
 }
 
@@ -586,6 +693,100 @@ static void test_get_key_info(void **state) {
     assert_int_equal(fake_last_answer()->data[9], flags | 0x04);
 }
 
+// 8.4, 8.5: the seed the OS derives from can change while the app runs (a passphrase attached to a PIN, entered at
+// an unlock), and nothing tells the app. In the build that derives its seed, every command that depends on the key
+// looks at the stored key again: the key of the other seed is not given out, counted or offered as this seed's.
+static void test_the_seed_changes_while_the_app_runs(void **state) {
+    (void) state;
+    uint8_t              pk[LSF_PK_BYTES];
+    const fake_answer_t *a;
+    uint32_t             checks, screens;
+
+    h_ready_key(7);
+    fake_engine_pk(H_SEED, pk);
+    h_apdu(CLA, INS_GET_PUBLIC_KEY, 0, 0, NULL, 0);
+    a = fake_last_answer();
+    assert_int_equal(a->sw, SWO_SUCCESS);
+    assert_int_equal(a->len, sizeof(pk));
+    assert_memory_equal(a->data, pk, sizeof(pk));
+    checks = g_fake_engine.seed_check_calls;
+    screens = g_fake_nbgl.n;
+#if !LSF_SEED_STORED
+    // another recovery phrase from here on: the OS derives another key
+    g_fake_derive.out64[5] ^= 0x40;
+    h_apdu(CLA, INS_GET_PUBLIC_KEY, 0, 0, NULL, 0);
+    a = fake_last_answer();
+    assert_int_equal(a->sw, SW_NO_KEY);
+    assert_int_equal(a->len, 0);
+    assert_int_equal(G_key_state, KEY_OTHER_SEED);
+    assert_true(g_fake_engine.seed_check_calls > checks);
+    // GET_KEY_INFO: as an empty store, nothing of the stored key
+    h_apdu(CLA, INS_GET_KEY_INFO, 0, 0, NULL, 0);
+    a = fake_last_answer();
+    assert_int_equal(a->sw, SWO_SUCCESS);
+    assert_int_equal(a->data[0], 0);
+    assert_int_equal(be32(a->data + 1), 0);
+    assert_int_equal((a->data[11] << 8) | a->data[12], 0);
+    // no review of the key, no signature with it, each answered at once and with no screen
+    h_apdu(CLA, INS_GET_PUBLIC_KEY, 1, 0, NULL, 0);
+    assert_int_equal(h_sw(), SW_NO_KEY);
+    assert_int_equal(op_state(), OP_IDLE);
+    h_sign_tx(TX_CASES[0].bytes, TX_CASES[0].len, 255);
+    assert_int_equal(h_sw(), SW_NO_KEY);
+    assert_int_equal(op_state(), OP_IDLE);
+    assert_int_equal(g_fake_engine.begin_calls, 0);
+    assert_int_equal(g_fake_nbgl.n, screens);
+    // GENERATE_KEY: the consent that says whose key the stored one is, not "resume" or "a key exists"
+    h_apdu(CLA, INS_GENERATE_KEY, 0, 0, NULL, 0);
+    assert_int_equal(op_state(), OP_KEYGEN_CONSENT);
+    assert_int_equal(G_op.kg_kind, KG_REPLACE_STORED);
+    assert_string_equal(g_fake_nbgl.now.message, "Replace stored key");
+    fake_press(false);
+    h_pump(1);
+    assert_int_equal(h_sw(), SWO_CONDITIONS_NOT_SATISFIED);
+    assert_int_equal(g_fake_nvm.writes, 0);
+    // the first recovery phrase again: its key again, with its count
+    g_fake_derive.out64[5] ^= 0x40;
+    h_apdu(CLA, INS_GET_KEY_INFO, 0, 0, NULL, 0);
+    a = fake_last_answer();
+    assert_int_equal(a->data[0], KEY_READY);
+    assert_int_equal(be32(a->data + 1), 7);
+    h_apdu(CLA, INS_GET_PUBLIC_KEY, 0, 0, NULL, 0);
+    a = fake_last_answer();
+    assert_int_equal(a->sw, SWO_SUCCESS);
+    assert_memory_equal(a->data, pk, sizeof(pk));
+    // a derivation that is refused now: state 5 at that command, and the key again once it works
+    g_fake_derive.result = 0x550Bu;
+    h_apdu(CLA, INS_GET_PUBLIC_KEY, 0, 0, NULL, 0);
+    assert_int_equal(h_sw(), SW_SEED);
+    assert_int_equal(fake_last_answer()->len, 0);
+    g_fake_derive.result = CX_OK;
+    h_apdu(CLA, INS_GET_PUBLIC_KEY, 0, 0, NULL, 0);
+    assert_int_equal(h_sw(), SWO_SUCCESS);
+    // the commands that do not depend on the key derive nothing
+    {
+        uint32_t derived = g_fake_derive.calls;
+        h_apdu(CLA, INS_GET_VERSION, 0, 0, NULL, 0);
+        h_apdu(CLA, INS_GET_APP_NAME, 0, 0, NULL, 0);
+        h_apdu(CLA, INS_GET_SIGNATURE, 0, 0, NULL, 0);
+        assert_int_equal(g_fake_derive.calls, derived);
+    }
+#else
+    // The builds that keep the seed in the header have nothing that can change under them: the OS is never asked,
+    // and the state is not looked at again.
+    g_fake_derive.out64[5] ^= 0x40;
+    h_apdu(CLA, INS_GET_PUBLIC_KEY, 0, 0, NULL, 0);
+    assert_int_equal(h_sw(), SWO_SUCCESS);
+    h_apdu(CLA, INS_GET_KEY_INFO, 0, 0, NULL, 0);
+    a = fake_last_answer();
+    assert_int_equal(a->data[0], KEY_READY);
+    assert_int_equal(be32(a->data + 1), 7);
+    assert_int_equal(g_fake_derive.calls, 0);
+    assert_int_equal(g_fake_engine.seed_check_calls, checks);
+    assert_int_equal(g_fake_nbgl.n, screens);
+#endif
+}
+
 // The table of 8.2: GENERATE_KEY by key state and P1.
 static void test_generate_key_table(void **state) {
     (void) state;
@@ -747,9 +948,11 @@ int run_dispatcher_tests(void) {
         cmocka_unit_test_setup(test_refused_transactions, h_setup),
         cmocka_unit_test_setup(test_sign_tx_hash_failure, h_setup),
         cmocka_unit_test_setup(test_m_and_the_review_of_each_case, h_setup),
+        cmocka_unit_test_setup(test_the_memo_pages_are_wiped, h_setup),
         cmocka_unit_test_setup(test_sign_without_a_usable_key, h_setup),
         cmocka_unit_test_setup(test_sign_hash_refusals, h_setup),
         cmocka_unit_test_setup(test_get_key_info, h_setup),
+        cmocka_unit_test_setup(test_the_seed_changes_while_the_app_runs, h_setup),
         cmocka_unit_test_setup(test_generate_key_table, h_setup),
         cmocka_unit_test_setup(test_sw_of, h_setup),
     };

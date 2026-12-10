@@ -17,6 +17,7 @@ typedef struct {
     cx_err_t result;     // what the call returns
     uint8_t  out64[64];  // what it writes into its output buffer (also when it fails: a fake that misbehaves)
     bool     write_on_error;
+    bool     write_nothing;  // the call returns its result and leaves the buffer as the caller gave it
     // recorded by the fake
     uint32_t       calls;
     unsigned int   mode;

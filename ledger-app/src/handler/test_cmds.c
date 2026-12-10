@@ -33,7 +33,8 @@
 // the token and the same message (the engine has no entry that skips approval); KEYGEN with P1 = 1 after a restart
 // resumes with the stored seed; INFO's flags gain 0x04 (no valid counter record) and its countermeasures 0x20.
 // KEYGEN with P1 = 0, SIGN with P1 = 0 and RESET start an operation: each wipes a released signature and the
-// application's context first (rule 5 of 4.4).
+// application's context before it does anything else, also when it is then refused for its P2, its length or its
+// data (rule 5 of 4.4).
 
 #if LSF_TEST_MODE
 
@@ -196,6 +197,9 @@ static int handle_keygen(const command_t *cmd) {
     int      result;
     uint16_t sw;
     uint8_t  seed[LSF_SEED_BYTES];
+    if (cmd->p1 == 0) {
+        op_wipe();  // a command that starts an operation (rule 5 of 4.4): first, whatever is then refused
+    }
     if (cmd->p2 != 0) {
         return io_send_sw(SWO_INCORRECT_P1_P2);
     }
@@ -205,7 +209,6 @@ static int handle_keygen(const command_t *cmd) {
             return io_send_sw(cmd->lc == 0 ? SW_NOT_AVAILABLE : SWO_WRONG_LENGTH);
         }
         memcpy(seed, cmd->data, LSF_SEED_BYTES);
-        op_wipe();  // a command that starts an operation (rule 5 of 4.4)
         result = lsf_dev_keygen_begin(&G_dev, seed);
         explicit_bzero(seed, sizeof(seed));
         before = 0;  // the begin restarts the count
@@ -240,6 +243,9 @@ static int handle_keygen(const command_t *cmd) {
 static int handle_sign(const command_t *cmd) {
     uint32_t before = g_lsf_perms, budget;
     int      result;
+    if (cmd->p1 == 0) {
+        op_wipe();  // a command that starts an operation (rule 5 of 4.4): first, whatever is then refused
+    }
     if (cmd->p2 != 0 || cmd->p1 > 1) {
         return io_send_sw(SWO_INCORRECT_P1_P2);
     }
@@ -250,7 +256,6 @@ static int handle_sign(const command_t *cmd) {
             return io_send_sw(SWO_WRONG_LENGTH);
         }
         memcpy(m, cmd->data, LSF_MSG_BYTES);
-        op_wipe();  // a command that starts an operation (rule 5 of 4.4)
         // The stored seed (a TEST build keeps the host's seed in the header); without a key the begin refuses
         // before it looks at the seed.
         (void) lsf_dev_stored_seed(&G_dev, seed);
@@ -363,13 +368,13 @@ int lsf_test_dispatch(const command_t *cmd) {
             }
             return handle_stats();
         case TINS_RESET:
+            op_wipe();  // a command that starts an operation (rule 5 of 4.4): first, whatever is then refused
             if (cmd->p1 != 0 || cmd->p2 != 0) {
                 return io_send_sw(SWO_INCORRECT_P1_P2);
             }
             if (cmd->lc != 5 || memcmp(cmd->data, "RESET", 5) != 0) {
                 return io_send_sw(SWO_WRONG_LENGTH);
             }
-            op_wipe();  // a command that starts an operation (rule 5 of 4.4)
             lsf_dev_reset(&G_dev);
             key_state_refresh();
             return io_send_sw(SWO_SUCCESS);

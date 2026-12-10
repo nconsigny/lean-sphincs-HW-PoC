@@ -17,7 +17,8 @@ extern key_state_e G_key_state;
 /** Sets G_key_state (8.4): what lsf_dev_init loaded, and whether this seed derives the stored P (seed_get). */
 void key_state_refresh(void);
 
-/** G_key_state for a command; state 5 (the seed cannot be obtained) is refreshed first. */
+/** G_key_state for a command. The build that derives its seed refreshes it first, every time (the seed can change
+    at an unlock); the builds that keep the seed refresh only state 5 (the seed cannot be obtained). */
 key_state_e key_state_get(void);
 
 /** The app's exit (6.7 row 12): wipes the engine and the application context, then os_sched_exit(-1). */

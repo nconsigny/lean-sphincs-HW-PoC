@@ -17,7 +17,7 @@ Two command sets:
 |---|---|---|
 | `0xE0` | the app's commands (section 1) | every build |
 | `0xE1` | the test command set (section 5): host seeds, signatures without a screen, statistics | TEST builds only (`LSF_TEST_MODE=1`, app name "leanSPHINCS final TEST" or "... FAULT"); any other build answers `0x6E00` |
-| `0xB0` | Ledger's own commands, answered by the SDK in every app: `B0 01 00 00` (name and version), `B0 A7 00 00` (exit) | every build |
+| `0xB0` | Ledger's own commands, answered by the SDK in every app: `B0 01 00 00` (name and version), `B0 A7 00 00` (exit). The app's code never sees them | every build |
 
 ## 1. Commands of every build (CLA `0xE0`)
 
@@ -44,6 +44,9 @@ not agree with its Lc: `0x6A87`.
 - Without a usable key for the current recovery phrase (nothing stored, a key generation not finished, a damaged
   key, a key whose counter is lost, or a stored key that belongs to another recovery phrase or passphrase):
   `0xB007`, at once and with no screen. When the seed cannot be obtained from the device: `0xB00C`.
+- "The current recovery phrase" is looked at again at every GET_PUBLIC_KEY, GET_KEY_INFO, GENERATE_KEY, SIGN_TX
+  and SIGN_HASH: the device derives its seed and checks that the stored key is that seed's, so a key stored under
+  one passphrase is not given out after the device was unlocked under another.
 
 ### 1.2 SIGN_TX (`E0 06`)
 
@@ -59,8 +62,11 @@ chunks.
 - At the last chunk the device parses the payload (`0x6A80` if it does not parse, at once), derives
   m = Keccak-256(payload) ‖ `4C 53 54 01` itself (the host never supplies m), checks that it can sign (section 3:
   `0xB007`, `0xB00C`, `0xB001`, `0xB002`, at once and with no screen), then shows the review: "Review transaction
-  to send LSX", then Amount, To, Max fees, Chain ID, Nonce, and Memo when there is one, then "Sign transaction" and
-  "Reject transaction".
+  to send LSX", then Amount, To, Max fees, Chain ID, Nonce, and the memo when there is one, then "Sign transaction"
+  and "Reject transaction". The memo is shown in pages of three lines of at most 11 characters that the device
+  cuts itself, "Memo" or "Memo (1/n)" to "Memo (n/n)"; a line break is never a space (`doc/TRANSACTION.md`
+  section 4). A memo that could not be shown without ambiguity does not parse (a space first, last or twice in a
+  row, among others: `doc/TRANSACTION.md` section 1).
 - The answer comes after the user's choice: `0x9000` with m ‖ `16 0E` once the signature is made and released;
   `0x6985` if the user rejects; an error's status word otherwise. The host checks the returned m against its own
   derivation, then reads the signature with GET_SIGNATURE.
@@ -70,6 +76,13 @@ chunks.
   user chooses (approve: the error's status word; reject: `0x6985`). Between two released signatures at most two
   signing requests compute before approval; a third in a row computes only after its approval (the answer and
   the signature are the same, the progress screen lasts longer).
+- **What runs before every review, whatever the build and the count above**: the check that the device can sign
+  is the signature's own first step. It derives the seed, checks that the stored key is that seed's (one
+  permutation), and begins the signature: two permutations with the secret key, the second on the host's m (the
+  base of the signature's randomizer). When nothing more may be computed before the approval, what the begin left
+  in RAM is wiped before the review is shown and the signature is begun again after the approval. So "nothing is
+  computed before approval" means: nothing beyond these two permutations, once for each review that is shown
+  (`doc/DESIGN.md` 7.7).
 
 ### 1.3 SIGN_HASH (`E0 07`): a raw message, blind signing
 
@@ -80,7 +93,9 @@ chunks.
   screen is up: the next command is handled normally.
 - With the setting on: the device shows Ledger's "Blind signing ahead" warning, then "Review message" with Hash
   = "0x" and the 64 hexadecimal characters of m[0..32) and Domain = "0x" and the 8 characters of m[32..36), then
-  the sign and reject pages. The answer is as SIGN_TX's.
+  the sign and reject pages. The answer is as SIGN_TX's. (Seen under the emulator, and the SDK's doing: the
+  warning itself is followed by a page that reads "Reject transaction", although the review is a message's; the
+  review's own last page reads "Reject message".)
 
 ### 1.4 GET_SIGNATURE (`E0 08`)
 
@@ -130,13 +145,16 @@ generation per mille (2).
 
 1. **Chunks**: section 1.2.
 2. A command other than the expected next chunk while a reception is in progress wipes the reception, then is
-   handled normally.
+   handled normally. So does an APDU that does not parse (`0x6A87`), and a packet that is not an APDU of a type
+   the app receives (`0x6901`). Ledger's own `0xB0` commands are answered by the SDK before the app's code: the
+   app does not see them, and they do not wipe a reception.
 3. Nothing is computed with the secret key before the last chunk is in and the whole payload has parsed.
 4. **One operation at a time, and no cancel from the host.** While an answer is owed (a review, a consent or a
    progress screen is up) every APDU is answered `0x6901` by the SDK; the app does not see it and the pending
    operation is not disturbed. A review ends by the user's choice on the device and by nothing else.
    **A host must not send a command while one is pending**: under the emulator, a command sent while the very
-   last slice before the answer was running got no reply at all (`doc/DESIGN.md` 7.5).
+   last slice before the answer was running got no reply at all (15 of 24 tries in one run). The pending answer
+   came all the same, and the command was not run: it was dropped before the app saw it (`doc/DESIGN.md` 7.5).
 5. **A released signature is wiped** by the next SIGN_TX first chunk (P1 = 0), SIGN_HASH, GENERATE_KEY,
    GET_PUBLIC_KEY with P1 = 1, by a test command that starts an operation (section 5), and when the app exits;
    each wipes it before it does anything else, also when the command is then refused (for its P2 or its length,
@@ -160,7 +178,7 @@ was found in it (`doc/DESIGN.md` 7.6).
 | `0x6985` | conditions not satisfied | the user rejected on the device (a review, the public key, a consent). Nothing else under CLA `0xE0` uses it |
 | `0x6A86` | incorrect P1 or P2 | wrong P1 or P2, a chunk index out of order, a 256th chunk |
 | `0x6A87` | wrong data length | wrong Lc, an empty chunk with more to come, a payload over 510 bytes, an APDU that does not parse |
-| `0x6A80` | incorrect data | the transaction does not parse (also an empty payload) |
+| `0x6A80` | incorrect data | the transaction does not parse (also an empty payload, and a memo that breaks the rule of its spaces) |
 | `0x6D00` | invalid INS | |
 | `0x6E00` | invalid CLA | also CLA `0xE1` in a build that is not TEST |
 | `0x6901` | command not accepted | sent by the SDK while an answer is owed; by the app for a packet that is not an APDU of a type it receives |
@@ -176,7 +194,7 @@ was found in it (`doc/DESIGN.md` 7.6).
 | `0xB009` | key exists | GENERATE_KEY while a usable key exists and replacement is not allowed |
 | `0xB00A` | blind signing disabled | SIGN_HASH while the setting is off |
 | `0xB00B` | reserved domain | SIGN_HASH with an m of the device-derived class |
-| `0xB00C` | seed | the seed cannot be obtained from the device |
+| `0xB00C` | seed | the seed cannot be obtained from the device: the derivation was refused, failed, or answered a key of 32 zero bytes |
 
 Under CLA `0xE1` (section 5) the words of app 0.7.0 are kept: `0x6700` for a wrong length, `0x6985` for "no key".
 
@@ -269,9 +287,10 @@ TEST build are refused by every other build.
 - Status words: `0x6700` wrong length; `0x6A86` wrong P1 or P2; `0x6985` no key; `0xB001` to `0xB005` as in
   section 3; `0xB006` KEYGEN without a host seed; `0xB008` a budget over its cap (KEYGEN and SIGN steps: 230,000;
   SET_SLICE: outside 50 to 2,500); `0x6D00` an INS that is not in the table.
-- KEYGEN with P1 = 0, SIGN with P1 = 0 and RESET start an operation: each wipes a released signature (rule 5 of
-  section 2). A signature made through `E1 04` is read through `E1 05`, never through `E0 08`; `E1 05` also reads
-  a signature released through the screen.
+- KEYGEN with P1 = 0, SIGN with P1 = 0 and RESET start an operation: each wipes a released signature before its
+  own checks, also when it is then refused for its P2, its length or its data (rule 5 of section 2). A signature
+  made through `E1 04` is read through `E1 05`, never through `E0 08`; `E1 05` also reads a signature released
+  through the screen.
 - GET_SCHED_STATS counts a slice when a step of the engine did at least one permutation; the two permutations of
   a signature's begin are counted with the permutations (before approval when the request is checked, after it
   when the signature is begun again), not as a slice.
