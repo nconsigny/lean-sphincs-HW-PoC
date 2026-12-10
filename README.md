@@ -4,6 +4,13 @@
 > `ledger-app/src/crypto` already has the interface of `doc/DESIGN.md` 6.2 (signing in slices, the approval);
 > the shell of 0.8.0 has replaced `ledger-app/src/main.c` and the app builds again (`scripts/build.sh`, with
 > `LSF_OUT_DIR` for a scratch directory). `dist/` and the rest of this README describe app 0.7.0.
+>
+> **Until 0.8.0 is released, build only with `LSF_OUT_DIR=<dir> scripts/build.sh`.** A plain
+> `scripts/build.sh`, as in the command list of "Build, check, load" below, now writes builds of 0.8.0, which
+> nobody has approved, over the 0.7.0 files of `dist/`. The suites of `tests/emu/` still speak the commands of
+> 0.7.0 and do not drive 0.8.0 yet. One thing below is no longer true of 0.8.0: its default build derives the
+> key from the device's recovery phrase (0.7.0: "no derivation from the recovery phrase"); the key comes back
+> with the phrase, its signature count does not (`doc/DESIGN.md` 8.5, `doc/APDU.md` 1.5 and 1.6).
 
 A hardware-wallet signer for **leanSPHINCS**, a post-quantum, hash-based signature for Ethereum:
 SPHINCS+ (the FIPS 205 layout) with every hash Keccak-256, WOTS+C and FORS one-time keys and 18-byte

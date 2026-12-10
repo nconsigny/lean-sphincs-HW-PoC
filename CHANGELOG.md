@@ -39,6 +39,13 @@ sources build the app of 0.8.0 (its shell replaced `ledger-app/src/main.c`), not
   write, an approval word cleared inside the last sub-step; 18 more mutants (48 in all)
 - `unit-tests/engine/test_engine_approval.c`: the check bits, `LSF_WAIT`, the approval, the walk run
   again, abort and wipe, the counted release, the reading of a signature
+- The transaction "LSTX version 1" (`doc/TRANSACTION.md`): its parser and formatters
+  (`ledger-app/src/transaction/`), the split reception of SIGN_TX's chunks (`ledger-app/src/apdu/reassembly.*`),
+  their unit tests (`unit-tests/tx/`, with the document's cases written by `tx_cases.py`) and two fuzz targets
+  (`fuzzing/`)
+- `doc/APDU.md`: the commands of CLA `0xE0`, the test command set of CLA `0xE1`, every status word
+- `unit-tests/app/`: the dispatcher, the operation state machine and its pump, the main loop, the seed, with
+  fakes of the SDK and of the engine; `seed_kat.py`, the known answers of the seed from a recovery phrase
 
 ### Changed
 
@@ -118,9 +125,27 @@ sources build the app of 0.8.0 (its shell replaced `ledger-app/src/main.c`), not
 - The application shell of 0.8.0 (`ledger-app/src` outside `crypto/`, `transaction/` and `apdu/reassembly.*`)
   replaces `ledger-app/src/main.c`: the app builds again (`scripts/build.sh`: the default, TEST, `fault` and
   `lifetime3` builds); the commands are in `doc/APDU.md`, its unit tests in `unit-tests/app/`
+- The app's icon is `ledger-app/icons/leansphincs_14px.gif` (it was `pqbench_14px.gif`)
+- After the checks of the transaction library and of the shell:
+  - the memo of a transaction is shown in pages that the device cuts itself (three lines of at most 11
+    characters, "Memo" or "Memo (i/n)", a line break never a space), no longer by the SDK's pager, which could
+    show a line twice; a memo with a space first, last or after a space, or with 12 bytes in a row that leave no
+    place for a line break, is refused (`0x6A80`): two different memos no longer have the same pages
+    (`doc/TRANSACTION.md` sections 1 and 4)
+  - the seed derivation refuses a key of 32 zero bytes answered with "success"; the key state takes a stored key
+    for the current seed's only on the seed check's own "yes", and is established again at every command that
+    depends on it (the seed can change at an unlock)
+  - an APDU that does not parse, and a packet of a type the app does not receive, wipe a SIGN_TX reception in
+    progress (rule 2); the test commands KEYGEN, SIGN and RESET wipe a released signature before their own
+    checks (rule 5)
+  - `ledger-app/Makefile` sets the curve and the SLIP-21 label with `override`: a make command line cannot give
+    a TEST build the real label; `scripts/build.sh` reads the label back from every ELF, and its symbol checks
+    fail when the symbols cannot be read
 
 ### Removed
 
+- `ledger-app/src/main.c` (app 0.7.0's single source file of the shell: replaced by the shell of 0.8.0)
+- `ledger-app/icons/pqbench_14px.gif`
 - `ledger-app/ledger_app.toml` (replaced by the one at the root)
 - `ledger-app/src/crypto/keccak_thumb2.S`, the first version of the Keccak-f permutation, which the app
   linked only for its table of round constants: the table is now `keccak_rc.S`, byte for byte; with it
