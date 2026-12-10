@@ -759,8 +759,57 @@ static void test_signature_is_read_only_when_released(void **state) {
     assert_null(lsf_dev_signature(&D));
 }
 
+// ---- The progress of a signature (lsf_dev_sign_progress) ----
+
+static void test_sign_progress(void **state) {
+    uint32_t perms, last, now;
+    int      r;
+    (void) state;
+    // No signature: 0. From the begin to LSF_WAIT, step by step: never lower, below 1,000; at LSF_WAIT the value of
+    // the state it has reached, whatever the steps (here 137, and 3,000 in to_wait()).
+    assert_int_equal(lsf_dev_sign_progress(&D), 0);
+    assert_int_equal(lsf_dev_sign_begin(&D, SEED, M), LSF_MORE);
+    last = lsf_dev_sign_progress(&D);
+    do {
+        r = step(137, &perms);
+        now = lsf_dev_sign_progress(&D);
+        assert_true(now >= last && now < 1000u);
+        last = now;
+    } while (r == LSF_MORE);
+    assert_int_equal(r, LSF_WAIT);
+    to_wait();
+    assert_int_equal(lsf_dev_sign_progress(&D), last);
+    // Approved: the walk run again, up to the top one-time key (this key's subtree is not a real one).
+    approve();
+    while (D.u.s.phase == LSF_PH_R_OPEN) {
+        assert_int_equal(step(1, &perms), LSF_MORE);
+        now = lsf_dev_sign_progress(&D);
+        assert_true(now >= last && now < 1000u);
+        last = now;
+    }
+    assert_int_equal(D.u.s.phase, LSF_PH_TOP);
+    // A released signature that cannot be read (its bit of the counter's read-back missing): not 1,000.
+    D.op = LSF_OP_SIG_READY;
+    assert_int_equal(lsf_dev_sign_progress(&D), 0);
+    // Disturbed words: a value in range, below 1,000.
+    D.op = LSF_OP_SIGN;
+    for (uint32_t i = 0; i < 32u; i++) {
+        lsf_dev_t keep = D;
+        D.u.s.phase = i % 3u == 0 ? 0xFFFFFFFFu : i;
+        D.u.s.c = 1u << i;
+        D.u.s.layer = 0xFFFFFFFFu >> i;
+        D.u.s.th.next = 0xFFFFFFFFu;
+        D.u.s.fors_on = 1;
+        D.u.s.attempts = D.u.s.attempts2 = D.u.s.counter = D.u.s.counter2 = 0xFFFFFFFFu;
+        D.u.s.walk2_on = 1;
+        assert_true(lsf_dev_sign_progress(&D) < 1000u);
+        D = keep;
+    }
+}
+
 int main(void) {
     const struct CMUnitTest tests[] = {
+        cmocka_unit_test_setup(test_sign_progress, setup),
         cmocka_unit_test(test_check_bits_two_encodings),
         cmocka_unit_test(test_the_constants),
         cmocka_unit_test_setup(test_begin_and_landing_hold_r_back, setup),

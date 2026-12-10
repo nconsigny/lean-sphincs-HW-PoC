@@ -30,7 +30,21 @@
 //   signr M SEED MAX [WHEN]      the same with another budget for every step, drawn from 0 .. MAX by a
 //                                generator seeded with SEED; the answer ends with " trace b:u:k ...", one item
 //                                a step: its budget, its units, and 1 if it was made after the approval
-//   sbegin M [SEED]              lsf_dev_sign_begin only, with SEED or the seed as above -> "sbegin R"
+//   sbegin M [SEED]              lsf_dev_sign_begin only, with SEED or the seed as above -> "sbegin R"; M `self`:
+//                                the message and the seed of the signature in progress, passed as pointers into
+//                                the signer's own state (lsf_dev_sign_begin must copy them before it wipes)
+//   sprog                        -> "sprog P down D before B wait W begin G": lsf_dev_sign_progress now (P), and of
+//                                the signature measured since its begin (each step's answer read after the step):
+//                                D the steps after which it was lower than before, B the largest before LSF_OK
+//                                (or none: 0), W its value at the first LSF_WAIT (or 9999), G its value after the begin
+//   kgprog                       -> "kgprog P down D before B": lsf_dev_keygen_progress, as sprog, of the key
+//                                generation measured since its begin
+//   stackpat [HEX ...]           byte strings (at most 64 of at most 64 bytes) to look for in the 16 KB of stack
+//                                below this harness's calls of the signer, right after each step (none: no search)
+//                                -> "ok"; `stackhits` -> "stackhits H calls C" (H the calls of a step after which
+//                                one of them was there, C the calls searched; both set back to 0). `stackplant HEX`
+//                                leaves the bytes in a frame of its own, 1 KB below this harness's calls, and
+//                                returns: the control of the search
 //   signb M BUDGET               the begin, then steps while they answer "more": without an approval they
 //                                end with LSF_WAIT (2) -> "signb R steps S perms P writes W largest L" (L: the
 //                                most units of one step)
@@ -38,7 +52,8 @@
 //                                begin unless others are given (TOKEN in C notation) -> "approve R"
 //   abort                        lsf_dev_abort -> "ok"
 //   wipe                         lsf_dev_wipe -> "ok"
-//   sstep BUDGET [COUNT [PHASE]] up to COUNT steps (default 1) of the signature in progress, while they
+//   sstep BUDGET [COUNT [PHASE]] up to COUNT steps (default 1) of the signature in progress (the signer is called
+//                                also when none is: it answers LSF_ERR_SEQUENCE), while they
 //                                return "more" and, if PHASE is given, until the signature is in that phase
 //                                (LSF_PH_*) -> "sstep R steps S perms P writes W phase PH c C layer L next N
 //                                on F approved A checks K ckok Q walk2 X readable S" (S, P, W since the begin;
@@ -62,7 +77,8 @@
 //   seed HEX                     the host seed -> "ok"
 //   seedcheck SEED               lsf_dev_seed_check -> "seedcheck R perms P"
 //   storedseed                   lsf_dev_stored_seed -> "storedseed B HEX" (B: what it returned)
-//   kgresume [SEED]              lsf_dev_keygen_resume with SEED or the seed as above -> "kgresume R"
+//   kgresume [SEED]              lsf_dev_keygen_resume with SEED or the seed as above -> "kgresume R"; SEED `self`:
+//                                the seed of the operation in progress, as a pointer into the signer's state
 //   storesum                     -> "storesum HEX writes W": a 64-bit FNV-1a sum of the store (not the signer's
 //                                sponge: that would move the permutation count, the clock this harness reads)
 //                                and the calls of lsf_store_write since the start
@@ -73,12 +89,14 @@
 //                                check bits, of their complement), `ckboth` (bit N of both: they still agree),
 //                                `count` (bit N of the counter in RAM, not of its complement), `sp` (bit N of
 //                                the tree-hash state's stack pointer); of a key generation's progress: `kgleaf`,
-//                                `kgsub`, `kgitem`, `kgflags`
+//                                `kgsub`, `kgitem`, `kgflags`, `kgcheck`; `op` and `status` (bit N of op, of
+//                                key_status)
 //   setw NAME VALUE              sets a word of the signature's working state: `counter`, `counter2` (a layer's
 //                                counter search and its second run) -> "ok"
 //   snap                         keeps a copy of the store; `restore` puts it back (follow it with `init`)
-//   build                        -> "build dev BYTES stats S grind G seedstored K" (sizeof(lsf_dev_t), LSF_STATS,
-//                                LSF_GRIND_UNIT, LSF_SEED_STORED)
+//   build                        -> "build dev BYTES stats S grind G seedstored K mode M san A" (sizeof(lsf_dev_t),
+//                                LSF_STATS, LSF_GRIND_UNIT, LSF_SEED_STORED, the header's mode byte: T, D or S;
+//                                A 1 in a build with AddressSanitizer)
 //   verify PK M SIG              -> "verify 1|0"
 //   init                         -> "init status S load L count C op O kg K"
 //   poke OFF XOR                 store[OFF] ^= XOR
@@ -86,7 +104,8 @@
 //   fill OFF LEN BYTE            store[OFF .. OFF + LEN) = BYTE (an erased or overwritten region)
 //   put HEX OFF                  store[OFF ..) = the bytes HEX, at most one page (a store image written
 //                                by another build, page by page: tests/signer/oldstore.py)
-//   kgbegin SEED                 lsf_dev_keygen_begin only (no step): as if the power was cut right after
+//   kgbegin SEED                 lsf_dev_keygen_begin only (no step): as if the power was cut right after;
+//                                SEED `self`: the seed of the operation in progress, as a pointer into the state
 //   kgstep BUDGET [SUB]          one lsf_dev_keygen_step of the key generation in progress (after a kgbegin, or
 //                                an init that found one and a kgresume); with SUB, steps until the last unit is
 //                                at the start of its sub-step SUB (1 to 10, doc/DESIGN.md 8.2) or a step does
@@ -138,7 +157,65 @@ static struct {
     uint32_t pre;       // the most units of a step made before the approval
     uint32_t post;      // the most units of a step made after it
     uint32_t approved;  // this harness has approved it (lsf_dev_sign_approve answered LSF_OK)
+    uint32_t prog;      // lsf_dev_sign_progress after the last step (or the begin)
+    uint32_t down;      // the steps after which it was lower than before
+    uint32_t before;    // its largest value after a step that did not answer LSF_OK
+    uint32_t wait;      // its value at the first LSF_WAIT (9999: none yet)
+    uint32_t begin;     // its value after the begin
 } ST;
+
+// The command stackpat: what is looked for on the stack right after each step.
+#define STACK_WINDOW 16384u
+static uint8_t  stack_pat[64][64];
+static size_t   stack_pat_len[64];
+static unsigned stack_pats;
+static uint32_t stack_hits, stack_calls;
+
+// (The two functions below read and write bytes of their own frames that the compiler does not see used.)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#pragma GCC diagnostic ignored "-Wuninitialized"
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+// Searches the stack below the caller's frame, where the signer's frames were during the call just made, for the
+// strings of stackpat. Not inlined: its frame starts where the signer's call started. (Reading bytes that this
+// function did not write: what the signer's call left there.)
+static __attribute__((noinline)) void stack_search(void) {
+    static uint8_t   copy[STACK_WINDOW];
+    volatile uint8_t window[STACK_WINDOW];
+    bool             hit = false;
+    for (size_t i = 0; i < STACK_WINDOW; i++) {
+        copy[i] = window[i];
+    }
+    for (unsigned k = 0; k < stack_pats && !hit; k++) {
+        size_t len = stack_pat_len[k];
+        for (size_t i = 0; i + len <= STACK_WINDOW && !hit; i++) {
+            hit = copy[i] == stack_pat[k][0] && memcmp(copy + i, stack_pat[k], len) == 0;
+        }
+    }
+    stack_calls++;
+    stack_hits += hit;
+}
+
+// Under AddressSanitizer the frames of a function may be put on a "fake stack" elsewhere (to see a use after
+// return): the search, and its control, need the real one.
+#if defined(__SANITIZE_ADDRESS__)
+#define LSF_CLI_ASAN 1
+const char *__asan_default_options(void);
+const char *__asan_default_options(void) {
+    return "detect_stack_use_after_return=0";
+}
+#else
+#define LSF_CLI_ASAN 0
+#endif
+
+// The control of stack_search: the bytes left in a frame of this function's own, 1 KB below the caller's frame.
+static __attribute__((noinline)) void stack_plant(const uint8_t *pat, size_t len) {
+    volatile uint8_t deep[2048];
+    for (size_t i = 0; i < len; i++) {
+        deep[1024 + i] = pat[i];
+    }
+}
+#pragma GCC diagnostic pop
 static uint8_t M_BEGIN[LSF_MSG_BYTES];  // the message of the last begin: what `approve` approves
 static uint8_t HOST_SEED[LSF_SEED_BYTES];  // the seed of the last keygen, kgbegin or seed command
 
@@ -211,7 +288,7 @@ static void hex(const uint8_t *p, size_t len) {
     }
 }
 
-static int sign_begin_measured(const uint8_t m[LSF_MSG_BYTES], const uint8_t *given) {
+static int sign_begin_measured(const uint8_t m[LSF_MSG_BYTES], const uint8_t *given, bool self) {
     uint8_t seed[LSF_SEED_BYTES];
     int     r;
     if (given != NULL) {
@@ -219,14 +296,17 @@ static int sign_begin_measured(const uint8_t m[LSF_MSG_BYTES], const uint8_t *gi
     } else {
         op_seed(seed);
     }
-    r = lsf_dev_sign_begin(&G, seed, m);
+    // `self`: the message and the seed as pointers into the signer's own state (sbegin self)
+    r = self ? lsf_dev_sign_begin(&G, G.key.seed, G.u.s.m) : lsf_dev_sign_begin(&G, seed, m);
     if (r != LSF_MORE) {
         return r;  // refused: an operation in progress is not touched, nor what this harness measures of it
     }
     memset(&ST, 0, sizeof(ST));
-    memcpy(M_BEGIN, m, LSF_MSG_BYTES);
+    memcpy(M_BEGIN, self ? G.u.s.m : m, LSF_MSG_BYTES);
     ST.steps = 1;
     ST.perms = g_lsf_perms;  // the begin sets the count to 0, then derives the key and the base
+    ST.prog = ST.begin = lsf_dev_sign_progress(&G);
+    ST.wait = 9999;
     return r;
 }
 
@@ -251,6 +331,19 @@ static int sign_step_measured(uint32_t budget, uint32_t *units, int *post) {
     int      after = ST.approved != 0;
     int      r = lsf_dev_sign_step(&G, budget);
     uint32_t u = (g_lsf_perms - p0) + LSF_WRITE_COST * (store_writes - w0);
+    uint32_t prog;
+    if (stack_pats != 0) {
+        stack_search();
+    }
+    prog = lsf_dev_sign_progress(&G);
+    ST.down += prog < ST.prog;
+    ST.prog = prog;
+    if (r != LSF_OK) {
+        ST.before = prog > ST.before ? prog : ST.before;
+    }
+    if (r == LSF_WAIT && ST.wait == 9999) {
+        ST.wait = prog;
+    }
     ST.steps++;
     ST.perms += g_lsf_perms - p0;
     ST.writes += store_writes - w0;
@@ -331,12 +424,16 @@ static struct {
     uint32_t units;    // units (a permutation 1, a write LSF_WRITE_COST)
     uint32_t largest;  // the most units of one step (not the begin)
     uint32_t last;     // the units of the last step
+    uint32_t prog;     // lsf_dev_keygen_progress after the last step (or the begin)
+    uint32_t down;     // the steps after which it was lower than before
+    uint32_t before;   // its largest value after a step that did not answer LSF_OK
 } KG;
 
 static int keygen_begin_measured(const uint8_t seed[LSF_SEED_BYTES]) {
     uint32_t w0 = store_writes;
     int      r = lsf_dev_keygen_begin(&G, seed);
     memset(&KG, 0, sizeof(KG));
+    KG.prog = KG.before = lsf_dev_keygen_progress(&G);
     KG.steps = 1;
     KG.perms = g_lsf_perms;  // the begin sets the count to 0
     KG.writes = store_writes - w0;
@@ -348,6 +445,16 @@ static int keygen_step_measured(uint32_t budget, uint32_t *units) {
     uint32_t p0 = g_lsf_perms, w0 = store_writes;
     int      r = lsf_dev_keygen_step(&G, budget);
     uint32_t u = (g_lsf_perms - p0) + LSF_WRITE_COST * (store_writes - w0);
+    uint32_t prog;
+    if (stack_pats != 0) {
+        stack_search();
+    }
+    prog = lsf_dev_keygen_progress(&G);
+    KG.down += prog < KG.prog;
+    KG.prog = prog;
+    if (r != LSF_OK) {
+        KG.before = prog > KG.before ? prog : KG.before;
+    }
     KG.steps++;
     KG.perms += g_lsf_perms - p0;
     KG.writes += store_writes - w0;
@@ -508,7 +615,7 @@ int main(void) {
                 lsf_dev_init(&G);
             }
             uint32_t when = parse_when(n >= 5, e), steps = 0;
-            r = sign_begin_measured(m, NULL);
+            r = sign_begin_measured(m, NULL, false);
             while ((r = approve_if_due(r, steps, when)) == LSF_MORE) {
                 r = sign_step_measured(budget, NULL, NULL);
                 steps++;
@@ -528,7 +635,7 @@ int main(void) {
                 continue;
             }
             x = x != 0 ? x : 1u;
-            r = sign_begin_measured(m, NULL);
+            r = sign_begin_measured(m, NULL, false);
             while ((r = approve_if_due(r, nt, when)) == LSF_MORE) {
                 uint32_t units = 0;
                 int      post = 0;
@@ -553,11 +660,50 @@ int main(void) {
             printf("\n");
         } else if (strcmp(cmd, "sbegin") == 0) {
             uint8_t m[LSF_MSG_BYTES], seed[LSF_SEED_BYTES];
-            if (unhex(a, m, LSF_MSG_BYTES) || (n >= 3 && unhex(b, seed, LSF_SEED_BYTES))) {
+            bool    self = strcmp(a, "self") == 0;
+            if ((!self && unhex(a, m, LSF_MSG_BYTES)) || (n >= 3 && unhex(b, seed, LSF_SEED_BYTES))) {
                 printf("err bad message\n");
                 continue;
             }
-            printf("sbegin %d\n", sign_begin_measured(m, n >= 3 ? seed : NULL));
+            printf("sbegin %d\n", sign_begin_measured(m, n >= 3 ? seed : NULL, self));
+        } else if (strcmp(cmd, "sprog") == 0) {
+            printf("sprog %u down %u before %u wait %u begin %u\n", lsf_dev_sign_progress(&G), ST.down, ST.before, ST.wait,
+                   ST.begin);
+        } else if (strcmp(cmd, "kgprog") == 0) {
+            printf("kgprog %u down %u before %u\n", lsf_dev_keygen_progress(&G), KG.down, KG.before);
+        } else if (strcmp(cmd, "stackpat") == 0) {
+            // The strings are the words after the command (sscanf above keeps at most a few of them: read again).
+            const char *q = line + strlen("stackpat");
+            stack_pats = 0;
+            for (;;) {
+                char   w[130];
+                int    used = 0;
+                size_t len;
+                if (sscanf(q, "%129s%n", w, &used) != 1 || stack_pats >= 64u) {
+                    break;
+                }
+                q += used;
+                len = strlen(w) / 2;
+                if (len == 0 || len > 64 || unhex(w, stack_pat[stack_pats], len)) {
+                    break;
+                }
+                stack_pat_len[stack_pats++] = len;
+            }
+            stack_hits = stack_calls = 0;
+            printf("ok\n");
+        } else if (strcmp(cmd, "stackhits") == 0) {
+            printf("stackhits %u calls %u\n", stack_hits, stack_calls);
+            stack_hits = stack_calls = 0;
+        } else if (strcmp(cmd, "stackplant") == 0) {
+            uint8_t pat[64];
+            size_t  len = strlen(a) / 2;
+            if (n < 2 || len == 0 || len > sizeof(pat) || unhex(a, pat, len)) {
+                printf("err stackplant\n");
+                continue;
+            }
+            stack_plant(pat, len);
+            stack_search();
+            printf("ok\n");
         } else if (strcmp(cmd, "signb") == 0) {
             uint8_t m[LSF_MSG_BYTES];
             int     r;
@@ -566,7 +712,7 @@ int main(void) {
                 continue;
             }
             budget = (unsigned) strtoul(b, NULL, 10);
-            r = sign_begin_measured(m, NULL);
+            r = sign_begin_measured(m, NULL, false);
             while (r == LSF_MORE) {
                 r = sign_step_measured(budget, NULL, NULL);
             }
@@ -591,7 +737,7 @@ int main(void) {
             printf(g_lsf_perms == p0 && store_writes == w0 ? "ok\n" : "err wipe computed or wrote\n");
         } else if (strcmp(cmd, "sstep") == 0) {
             unsigned long count = n >= 3 ? strtoul(b, NULL, 10) : 1, until = n >= 4 ? strtoul(c, NULL, 10) : LSF_PH_END;
-            int           r = G.op == LSF_OP_SIGN ? LSF_MORE : LSF_ERR_SEQUENCE;
+            int           r = LSF_MORE;  // the signer is called even when no signature is in progress: it answers that
             budget = (unsigned) strtoul(a, NULL, 10);
             while (r == LSF_MORE && count-- > 0 && G.u.s.phase != until) {
                 r = sign_step_measured(budget, NULL, NULL);
@@ -671,14 +817,15 @@ int main(void) {
             uint8_t  seed[LSF_SEED_BYTES];
             uint32_t w0 = store_writes;
             int      r;
-            if (n >= 2 && unhex(a, seed, LSF_SEED_BYTES)) {
+            bool     self = n >= 2 && strcmp(a, "self") == 0;
+            if (n >= 2 && !self && unhex(a, seed, LSF_SEED_BYTES)) {
                 printf("err bad seed\n");
                 continue;
             }
             if (n < 2) {
                 op_seed(seed);
             }
-            r = lsf_dev_keygen_resume(&G, seed);
+            r = lsf_dev_keygen_resume(&G, self ? G.key.seed : seed);
             printf(store_writes == w0 ? "kgresume %d\n" : "err kgresume wrote %d\n", r);
         } else if (strcmp(cmd, "storesum") == 0) {
             uint64_t h = 0xCBF29CE484222325ull;
@@ -719,6 +866,12 @@ int main(void) {
                 G.kg_item ^= 1u << (bit % 32u);
             } else if (strcmp(a, "kgflags") == 0) {
                 G.kg_flags ^= 1u << (bit % 32u);
+            } else if (strcmp(a, "kgcheck") == 0) {
+                G.kg_check ^= 1u << (bit % 32u);
+            } else if (strcmp(a, "op") == 0) {
+                G.op ^= (uint8_t) (1u << (bit % 8u));
+            } else if (strcmp(a, "status") == 0) {
+                G.key_status ^= (uint8_t) (1u << (bit % 8u));
             } else {
                 printf("err flip\n");
                 continue;
@@ -742,8 +895,8 @@ int main(void) {
             memcpy(store, store_snap, sizeof(store));
             printf("ok\n");
         } else if (strcmp(cmd, "build") == 0) {
-            printf("build dev %u stats %d grind %u seedstored %d\n", (unsigned) sizeof(lsf_dev_t), LSF_STATS, LSF_GRIND_UNIT,
-                   LSF_SEED_STORED);
+            printf("build dev %u stats %d grind %u seedstored %d mode %c san %d\n", (unsigned) sizeof(lsf_dev_t), LSF_STATS,
+                   LSF_GRIND_UNIT, LSF_SEED_STORED, LSF_TEST_MODE ? 'T' : (LSF_SEED_STORED ? 'D' : 'S'), LSF_CLI_ASAN);
         } else if (strcmp(cmd, "verify") == 0) {
             static uint8_t sig[LSF_SIG_BYTES];
             uint8_t        pk[LSF_PK_BYTES], m[LSF_MSG_BYTES];
@@ -794,12 +947,15 @@ int main(void) {
             printf("ok\n");
         } else if (strcmp(cmd, "kgbegin") == 0) {
             uint8_t seed[32];
-            if (unhex(a, seed, 32)) {
+            bool    self = strcmp(a, "self") == 0;
+            if (self) {
+                memcpy(seed, G.key.seed, sizeof(seed));  // what the harness keeps as the host seed
+            } else if (unhex(a, seed, 32)) {
                 printf("err bad seed\n");
                 continue;
             }
             memcpy(HOST_SEED, seed, LSF_SEED_BYTES);
-            printf("kgbegin %d\n", keygen_begin_measured(seed));
+            printf("kgbegin %d\n", keygen_begin_measured(self ? G.key.seed : seed));
         } else if (strcmp(cmd, "kgstep") == 0) {
             uint32_t until = n >= 3 ? (uint32_t) strtoul(b, NULL, 10) : 0;
             int      r;

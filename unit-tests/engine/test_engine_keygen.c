@@ -273,8 +273,68 @@ static void test_disturbed_progress(void **state) {
     assert_int_equal(units, 0);
 }
 
+// ---- The progress of a key generation (lsf_dev_keygen_progress), sub-step 5's decision, the headers' numbers ----
+
+static void test_keygen_progress(void **state) {
+    uint32_t units, last, now;
+    int      r;
+    (void) state;
+    // After the 36 pages: the begin and 36 pages of the 571,160 units, 974; then never lower, step by step through the
+    // last unit; 1,000 once the key is ready, never before.
+    last = lsf_dev_keygen_progress(&D);
+    assert_int_equal(last, (19u + 36u * 15465u) * 1000u / 571160u);
+    do {
+        r = kg_step(1, &units);
+        now = lsf_dev_keygen_progress(&D);
+        assert_true(now >= last);
+        assert_true(r == LSF_OK ? now == 1000u : now < 1000u);
+        last = now;
+    } while (r == LSF_MORE);
+    assert_int_equal(r, LSF_OK);
+    // No key generation, no key: 0. Disturbed numbers: in range, below 1,000.
+    D.key_status = LSF_KEY_NONE;
+    assert_int_equal(lsf_dev_keygen_progress(&D), 0);
+    D.key_status = LSF_KEY_KEYGEN;
+    D.op = LSF_OP_KEYGEN;
+    for (uint32_t i = 0; i < 32u; i++) {
+        D.kg_pages = i % 2u ? 0xFFFFFFFFu : i;
+        D.kg_leaf = D.kg_item = 0xFFFFFFFFu >> i;
+        D.kg_sub = i % 3u ? 1u << i : 0xFFFFFFFFu;
+        assert_true(lsf_dev_keygen_progress(&D) < 1000u);
+    }
+}
+
+static void test_decision_of_sub_step_5(void **state) {
+    uint32_t units, c0;
+    (void) state;
+    // Up to the start of sub-step 5 of the last unit; then sub-step 6, 7 or 8 reached without the decision that the
+    // key has not signed: refused before any write.
+    for (uint32_t sub = LSF_KG_RING; sub <= LSF_KG_TAGS; sub++) {
+        setup_36(NULL);
+        while (D.kg_sub != LSF_KG_SIGNED) {
+            assert_int_equal(kg_step(1, &units), LSF_MORE);
+        }
+        D.kg_sub = sub;
+        c0 = store_calls;
+        assert_int_equal(kg_step(16000, &units), LSF_ERR_FAULT);
+        assert_int_equal(store_calls, c0);
+        assert_int_equal(D.kg_check, 0);  // wiped with the operation
+    }
+    // A scan that read all its items, of a key that has not signed: the decision word, and the sub-steps go on.
+    setup_36(NULL);
+    while (D.kg_sub != LSF_KG_RING) {
+        assert_int_equal(kg_step(1, &units), LSF_MORE);
+    }
+    assert_int_equal(D.kg_check, LSF_KG_CLEAR);
+    // The header's sequence numbers, compared modulo 2^32.
+    assert_true(seq_newer(5u, 4u) && !seq_newer(4u, 5u) && !seq_newer(7u, 7u));
+    assert_true(seq_newer(0u, 0xFFFFFFFFu) && !seq_newer(0xFFFFFFFFu, 0u) && seq_newer(1u, 0xFFFFFFFEu));
+}
+
 int main(void) {
     const struct CMUnitTest tests[] = {
+        cmocka_unit_test_setup(test_keygen_progress, setup_36),
+        cmocka_unit_test_setup(test_decision_of_sub_step_5, setup_36),
         cmocka_unit_test_setup(test_page_by_leaves, setup),
         cmocka_unit_test_setup(test_last_unit_budgets, setup_36),
         cmocka_unit_test_setup(test_counter_lost, setup_36),

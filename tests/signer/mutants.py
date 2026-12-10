@@ -5,7 +5,7 @@ and run through the test that must then fail.
 
     env/venv/bin/python -I tests/signer/mutants.py --out tests/signer/build/mutants [--jobs 8] [--only NAME ...]
 
-A mutant is a list of replacements in the sources; each old text must occur exactly once (if the sources change
+A mutant is a list of replacements in the sources; each old text must occur exactly once, or as often as the edit says (if the sources change
 and one no longer applies, this script stops and says which). For each mutant the named test must exit non-zero
 with at least one FAIL line and no Python traceback; the copy without a change must pass all four tests.
 
@@ -56,7 +56,7 @@ FORS_CONSISTENT = ("    if (d->u.s.th.height != LSF_A || d->u.s.th.next >= (1u <
                    "        || d->u.s.fs.pos != (given == 0 ? 0u : (given - 1u) % LSF_RATE + 1u)) {\n"
                    "        return LSF_ERR_FAULT;\n    }\n")
 WIPE_FAIL = "static void fail(lsf_dev_t *d) {\n    op_wipe(d);\n"
-WIPE_BEGIN = "    op_wipe(d);\n    memcpy(d->key.seed, seed, LSF_SEED_BYTES);  // the seed, for the operation\n"
+WIPE_BEGIN = "    op_wipe(d);\n    memcpy(d->key.seed, k.seed, LSF_SEED_BYTES);  // the seed, for the operation\n"
 WIPE_ABORT = "void lsf_dev_abort(lsf_dev_t *d) {\n    op_wipe(d);\n"
 KEEP_FS = "    { lsf_secrets_t MUT_keep = d->u.s.fs; op_wipe(d); d->u.s.fs = MUT_keep; }\n"
 LANDING = "                    lsf_wipe(d->u.s.R, LSF_N);\n                    d->u.s.phase = LSF_PH_FORS;\n"
@@ -111,10 +111,11 @@ TREE2_TAKEN = "            if (d->u.s.th.next != j + 1u) {\n                retu
 NO_PROGRESS = "        if (r == LSF_MORE && slice_done(&sl) == done) {\n"
 R_OPEN_GIVEN = "                bool given = (d->u.s.checks & LSF_CK_APPROVED) != 0 || (d->u.s.checks_n & LSF_CK_APPROVED) == 0;\n"
 
-BEGIN_SEED = ("    if (!equal(k.P, d->key.P, LSF_N)) {\n        lsf_wipe(&k, sizeof(k));\n        return LSF_ERR_SEED;\n    }\n    op_wipe(d);\n")
+BEGIN_SEED = ("    if (!equal(k.P, d->key.P, LSF_N)) {\n        lsf_wipe(&k, sizeof(k));\n        return LSF_ERR_SEED;\n    }\n"
+              "    memcpy(mm, m, LSF_MSG_BYTES);\n")
 WIPE_SEED = "    lsf_wipe(d->key.seed, sizeof(d->key.seed));\n    lsf_wipe(d->key.prf, sizeof(d->key.prf));\n    d->kg_leaf = 0;\n"
 OK_SEED = "        lsf_wipe(d->key.seed, sizeof(d->key.seed));  // the seed of the operation\n"
-BEGIN_PRF = "    lsf_rand_init(&k, m, d->u.s.R);\n    lsf_wipe(&k, sizeof(k));\n    d->u.s.phase = LSF_PH_GRIND;\n"
+BEGIN_PRF = "    lsf_rand_init(&k, mm, d->u.s.R);\n    lsf_wipe(&k, sizeof(k));\n"
 INIT_P = "    memcpy(d->key.P, h[pick] + HDR_P, LSF_N);\n"
 OLD_ZERO = "        if (ok[i] != 1 && hdr_old(h[i])) {\n"
 RESUME_SEED = "    if (!seed_derives_p(d, seed)) {\n        r = LSF_ERR_SEED;\n    } else {\n"
@@ -133,9 +134,20 @@ SUB5_REFUSAL = ("                if ((d->kg_flags & LSF_KGF_SIGNED) != 0 && (d->
 KG_FITS = "        if (done >= sl.budget || !fits) {\n"
 KG_NODES_RUN = "            } while (d->kg_item < LSF_NODES && units_since(p0, w0) < limit);\n"
 KG_TAGS_RUN = "            } while (d->kg_item < LSF_TAG_PAGES && units_since(p0, w0) < limit);\n"
-KG_PROGRESS_WIPE = "    d->kg_leaf = 0;\n    d->kg_sub = 0;\n    d->kg_item = 0;\n    d->kg_flags = 0;\n    d->op = LSF_OP_NONE;\n"
+KG_PROGRESS_WIPE = "    d->kg_leaf = 0;\n    d->kg_sub = 0;\n    d->kg_item = 0;\n    d->kg_flags = 0;\n    d->kg_check = 0;\n    d->op = LSF_OP_NONE;\n"
 KG_PAGE_END = ("            page_seal_write(d, p);\n            d->kg_pages = p + 1u;\n            d->kg_leaf = 0;\n            hdr_write(d);\n")
-KG_WIPE = "    if (r != LSF_MORE && r != LSF_ERR_SEQUENCE) {\n        op_wipe(d);  // LSF_OK or an error: the seed and the page buffer are wiped\n    }\n"
+KG_WIPE = "        // progress as op and key_status say: whatever an operation left is wiped), but a released signature.\n        op_wipe(d);\n"
+KG_WIPE_KEEP_SEED = ("        // progress as op and key_status say: whatever an operation left is wiped), but a released signature.\n"
+                     "        { uint8_t MUT_seed[LSF_SEED_BYTES]; memcpy(MUT_seed, d->key.seed, LSF_SEED_BYTES); op_wipe(d);\n"
+                     "          memcpy(d->key.seed, MUT_seed, LSF_SEED_BYTES); }\n")
+SIGN_SEQ_WIPE = ("    if (r == LSF_ERR_SEQUENCE && lsf_dev_signature(d) == NULL) {\n"
+                 "        // No signature in progress as op says (a step of the wrong kind, or op disturbed): whatever an operation\n"
+                 "        // left in RAM, its seed among it, is wiped. A released signature that can be read stays.\n        op_wipe(d);\n    }\n")
+KG_SEQ_WIPE = "    if (r != LSF_MORE && (r != LSF_ERR_SEQUENCE || lsf_dev_signature(d) == NULL)) {\n"
+SIGN_SCRUB = "        op_wipe(d);\n    }\n    lsf_stack_scrub();\n    return r;\n}\n\n// One slice: sub-steps by the slice rule (lsf_dev.h).\n"
+KG_DECISION = "            if (d->kg_check != LSF_KG_CLEAR) {\n                return LSF_ERR_FAULT;  // as in sub-step 6\n            }\n"
+KG_DECISION6 = "            if (d->kg_check != LSF_KG_CLEAR) {\n                return LSF_ERR_FAULT;  // not sub-step 5's decision: the key may have signed\n            }\n"
+KG_ROLLBACK = ("                    if (pg < LSF_LEAF_PAGES) {\n                        d->kg_pages = pg;\n")
 
 # name: (what the mutant does or lacks, the test that must fail, [(file, old, new), ...])
 MUTANTS = {
@@ -197,7 +209,7 @@ MUTANTS = {
         ("lsf_dev.c", CACHED_LEAF, ""), ("lsf_dev.c", VERIFY, VERIFY_IGNORED)]),
     "keygen-always-clears": ("key generation's last unit always clears the ring and the tags (the defect of apps 0.5.0 and 0.6.0)", "check", [
         ("lsf_dev.c", "                d->kg_sub = (d->kg_flags & LSF_KGF_SIGNED) != 0 ? LSF_KG_READY : LSF_KG_RING;",
-         "                d->kg_sub = LSF_KG_RING;")]),
+         "                d->kg_check = LSF_KG_CLEAR;\n                d->kg_sub = LSF_KG_RING;")]),
     "record-above-lifetime-ignored": ("a counter record above the lifetime is taken for no record", "check", [
         ("lsf_dev.c", "    if (*count > LSF_LIFETIME) {\n        *count = LSF_LIFETIME;\n    }\n    return true;", "    return *count <= LSF_LIFETIME;")]),
     "no-lifetime": ("neither refusal at the lifetime (when a signature begins, before its release)", "lifetime", [
@@ -232,7 +244,7 @@ MUTANTS = {
     "error-leaves-carried-state": ("a signature that fails leaves the carried SHAKE256 state of its FORS tree in RAM", "slices", [
         ("lsf_dev.c", WIPE_FAIL, "static void fail(lsf_dev_t *d) {\n" + KEEP_FS)]),
     "begin-leaves-carried-state": ("a new begin leaves the carried SHAKE256 state of the signature it replaces in RAM", "slices", [
-        ("lsf_dev.c", WIPE_BEGIN, KEEP_FS + "    memcpy(d->key.seed, seed, LSF_SEED_BYTES);\n")]),
+        ("lsf_dev.c", WIPE_BEGIN, KEEP_FS + "    memcpy(d->key.seed, k.seed, LSF_SEED_BYTES);\n")]),
     # The approval and what is held back (lsf_dev.h).
     "abort-leaves-carried-state": ("lsf_dev_abort leaves the carried SHAKE256 state of a FORS tree in RAM", "slices", [
         ("lsf_dev.c", WIPE_ABORT, "void lsf_dev_abort(lsf_dev_t *d) {\n" + KEEP_FS)]),
@@ -287,7 +299,7 @@ MUTANTS = {
         ("lsf_dev.c", R_OPEN_GIVEN, "                bool given = false;\n")]),
     # The seed with each operation, the header of version 4 (lsf_dev.h, THE SEED).
     "begin-without-seed-check": ("lsf_dev_sign_begin does not compare the P of the seed it is given with the stored P", "slices", [
-        ("lsf_dev.c", BEGIN_SEED, "    op_wipe(d);\n")]),
+        ("lsf_dev.c", BEGIN_SEED, "    memcpy(mm, m, LSF_MSG_BYTES);\n")]),
     "wipe-leaves-seed": ("the wipe of an operation (abort, an error, a refused approval, a new begin, the end of a key generation) leaves "
                          "the seed and SK.prf", "slices", [("lsf_dev.c", WIPE_SEED, "    d->kg_leaf = 0;\n")]),
     "ok-leaves-seed": ("LSF_OK leaves the seed of the signature in RAM", "slices", [("lsf_dev.c", OK_SEED, "")]),
@@ -301,8 +313,8 @@ MUTANTS = {
         ("lsf_dev.c", RESUME_SEED, "    {\n")]),
     "seed-stored-in-every-build": ("the header keeps the seed also in a build that must keep none (LSF_SEED_STORED=0)", "slices-noseed", [
         ("lsf_dev.c", HDR_SEED_STORED, HDR_SEED_STORED.replace("#if LSF_SEED_STORED", "#if 1"))]),
-    "keygen-end-leaves-seed": ("the end of a key generation (LSF_OK, an error) leaves the seed in RAM", "slices", [
-        ("lsf_dev.c", KG_WIPE, "")]),
+    "keygen-end-leaves-seed": ("the end of a key generation (LSF_OK, an error) leaves the seed in RAM (and wipes all else)", "slices", [
+        ("lsf_dev.c", KG_WIPE, KG_WIPE_KEEP_SEED)]),
     # Key generation by leaves and sub-steps, the counter record of 0, a key whose counter record is lost (doc/DESIGN.md 8.2).
     "no-record-read-as-0": ("a READY key with no counter record loads with its counter at 0 (as app 0.7.0 did)", "check", [
         ("lsf_dev.c", INIT_RING, INIT_RING.replace("if (!ring_count(d, &count)) {", "if (0) {"))]),
@@ -329,7 +341,38 @@ MUTANTS = {
                               "them skips the page)", "slices", [
         ("lsf_dev.c", KG_PAGE_END, "            d->kg_pages = p + 1u;\n            d->kg_leaf = 0;\n            hdr_write(d);\n"
                                    "            page_seal_write(d, p);\n")]),
+    # Found by the checks of WP1's end (doc/DESIGN.md 12.1): the gate bit by bit, the read-backs and the wipes of key
+    # generation, the stack, the sizes the slice rule takes for key generation, the errors of sequence, the decision of
+    # sub-step 5, a page of leaves that fails its check, the header's sequence number, a begin given pointers into *d.
+    "kg-28th-leaf-size": ("the slice rule takes a page's 28th leaf of key generation as a leaf (551), not with its page and header (588)", "slices", [
+        ("lsf_dev.c", "        return d->kg_leaf + 1u == LSF_NODES_PER_PG ? LSF_ATOM_KEYGEN : LSF_PERMS_LEAF;", "        return LSF_PERMS_LEAF;")]),
+    "kg-seal-size": ("the slice rule takes sub-step 3 of the last unit as 1 unit, not 39", "slices", [
+        ("lsf_dev.c", "            return KG_SEAL_UNITS;", "            return 1u;")]),
+    "kg-pages-not-read-back": ("sub-step 4 of the last unit does not check the 74 pages it reads back", "slices", [
+        ("lsf_dev.c", "                if (!page_ok(d, pg)) {", "                if (!page_ok(d, pg) && 0) {")]),
+    "kg-tags-not-read-back": ("sub-step 9 of the last unit does not check the 1,024 tag records it reads back", "slices", [
+        ("lsf_dev.c", "                if (tag_read(d, d->kg_item, root, &counter) != LSF_TAG_EMPTY) {",
+         "                if (tag_read(d, d->kg_item, root, &counter) != LSF_TAG_EMPTY && 0) {")]),
+    "keygen-begin-keeps-operation": ("lsf_dev_keygen_begin does not wipe the operation in progress (a signature's buffer, approval, check "
+                                     "bits, the carried state of its FORS tree)", "slices", [
+        ("lsf_dev.c", "    forget(d);\n    d->seq = seq;\n", "    d->seq = seq;\n")]),
+    "no-stack-scrub-sign-step": ("lsf_dev_sign_step does not scrub the stack", "slices", [
+        ("lsf_dev.c", SIGN_SCRUB, SIGN_SCRUB.replace("    lsf_stack_scrub();\n", ""))]),
+    "sequence-error-leaves-operation": ("LSF_ERR_SEQUENCE from a step leaves what the operation had in RAM, its seed among it", "slices", [
+        ("lsf_dev.c", SIGN_SEQ_WIPE, ""), ("lsf_dev.c", KG_SEQ_WIPE, "    if (r != LSF_MORE && r != LSF_ERR_SEQUENCE) {\n")]),
+    "kg-clear-without-decision": ("sub-steps 6, 7 and 8 write over the ring and the tags without sub-step 5's decision word", "slices", [
+        ("lsf_dev.c", KG_DECISION6, ""), ("lsf_dev.c", KG_DECISION, "", 2)]),
+    "kg-bad-page-not-redone": ("a page of leaves that fails its check at sub-step 4 does not put the header back to it (no resume ends)", "slices", [
+        ("lsf_dev.c", KG_ROLLBACK, "                    if (0) {\n                        d->kg_pages = pg;\n")]),
+    "header-sequence-wraps": ("the newer header is the one with the larger sequence number, not compared modulo 2^32", "slices", [
+        ("lsf_dev.c", "    return diff != 0 && diff < 0x80000000u;", "    return a > b && diff != 0;")]),
+    "begin-wipes-before-copy": ("lsf_dev_sign_begin wipes the operation before it copies the message it was given", "slices", [
+        ("lsf_dev.c", "    memcpy(mm, m, LSF_MSG_BYTES);\n    op_wipe(d);\n", "    op_wipe(d);\n    memcpy(mm, m, LSF_MSG_BYTES);\n")]),
 }
+for _bit, _name in (("LSF_CK_BOTTOM", "bottom"), ("LSF_CK_MIDDLE", "middle"), ("LSF_CK_COUNTER0", "counter0"), ("(LSF_CK_COUNTER0 << 1)", "counter1"),
+                    ("(LSF_CK_COUNTER0 << 2)", "counter2"), ("LSF_CK_TOP_LEAF", "top-leaf")):
+    MUTANTS["gate-without-" + _name] = ("the release gate does not ask for the bit %s" % _bit, "slices", [
+        ("lsf_dev.c", GATE, GATE.replace("!checks_have(d, need)", "!checks_have(d, need & ~%s)" % _bit))])
 TESTS = {   # test: (defines of the build, the command after the interpreter)
     "faults": (["-DLSF_FAULT_HOOK=1"], ["faults.py"], []),
     "check": ([], ["check.py"], ["--quick"]),
@@ -349,10 +392,12 @@ def make(out, name, edits):
         if os.path.isfile(os.path.join(SRC, f)):
             shutil.copy(os.path.join(SRC, f), d)
     shutil.copy(os.path.join(HERE, "lsf_cli.c"), d)
-    for fn, old, new in edits:
+    for edit in edits:
+        fn, old, new = edit[:3]
+        times = edit[3] if len(edit) > 3 else 1         # how many times the text must occur (once, unless the edit says)
         text = open(os.path.join(d, fn)).read()
-        if text.count(old) != 1:
-            return None, "its text is %d times in %s, not once (the sources changed: update tests/signer/mutants.py): %r" % (text.count(old), fn, old[:70])
+        if text.count(old) != times:
+            return None, "its text is %d times in %s, not %d (the sources changed: update tests/signer/mutants.py): %r" % (text.count(old), fn, times, old[:70])
         open(os.path.join(d, fn), "w").write(text.replace(old, new))
     return d, None
 
@@ -361,7 +406,7 @@ def run(d, test, cc):
     """Builds the copy for the test and runs it: (exit status, PASS lines, FAIL lines, has a traceback), or the build's error."""
     defines, script, options = TESTS[test]
     cli = os.path.join(d, "lsf_cli_" + test)
-    b = subprocess.run([cc, "-std=c99", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-O2", "-DLSF_STATS=1"] + defines + ["-I", d] +
+    b = subprocess.run([cc, "-std=c99", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-O2", "-DLSF_STATS=1", "-DLSF_TEST_HARNESS=1"] + defines + ["-I", d] +
                        [os.path.join(d, f) for f in ("lsf_cli.c", "lsf.c", "lsf_dev.c", "keccak.c")] + ["-o", cli],
                        capture_output=True, text=True)
     if b.returncode != 0:

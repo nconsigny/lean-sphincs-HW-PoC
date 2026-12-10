@@ -309,10 +309,12 @@ def main():
     check(all(h[:5] == b"LSF1" + bytes([HDR_VERSION]) and h[16:20] == SCHEME_ID.to_bytes(4, "little") and hdr_check(h) == h[HDR_DATA:] for h in hdrs),
           "both header slots: magic LSF1, format version 4, the scheme word 898685d6, and the check word as this test computes it")
     mode = chr(hdrs[0][5])
-    check(all(h[5] == hdrs[0][5] and not any(h[70:102]) and h[20:52] == (bytes.fromhex(k["seed"]) if mode == "D" else bytes(32)) for h in hdrs)
-          and mode == ("D" if cli.cmd("build")[8] == "1" else "S"),
-          "  their mode byte '%s' (a seed kept in the store: 'D'; never stored: 'S'); the field that held SK.prf until format version 3 is "
-          "zero in both, and the seed field %s" % (mode, "holds the key's seed" if mode == "D" else "is zero"))
+    build = cli.cmd("build")
+    kept = mode in ("D", "T")
+    check(all(h[5] == hdrs[0][5] and not any(h[70:102]) and h[20:52] == (bytes.fromhex(k["seed"]) if kept else bytes(32)) for h in hdrs)
+          and mode == build[10] and kept == (build[8] == "1"),
+          "  their mode byte '%s', the build's (a TEST build: 'T'; a seed kept in the store: 'D'; never stored: 'S'); the field that held "
+          "SK.prf until format version 3 is zero in both, and the seed field %s" % (mode, "holds the key's seed" if kept else "is zero"))
     for name, change in ([("format version %d" % x, version(x)) for x in (1, 2, 3, 0, 255)]
                          + [("the scheme word %08x" % x, scheme(x)) for x in (0x3219D4A6, SCHEME_ID ^ 1, 0)]):
         put_headers(change)

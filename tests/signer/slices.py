@@ -9,7 +9,11 @@ power cut at any of its writes, and a key whose counter record is lost (doc/DESI
     budgets        the budgets 0, 1, 12, 285, 500, 556, 570, 1,700, the app's own 60,000, three very large ones and
                    a budget drawn anew for every step: each gives the vector's signature byte for byte and the same
                    permutations, in total and in each of the nine phases, at a top leaf's first signature and at a
-                   later one; key generation at the same budgets gives the vector's key and one total
+                   later one; outside --quick every signature of the vectors at those budgets; key generation at
+                   the same budgets (and 588, 1,105: the sizes the rule takes) gives the vector's key and one total
+    progress       lsf_dev_sign_progress and lsf_dev_keygen_progress read after every step: never lower, below
+                   1,000 until LSF_OK, 1,000 then; the same value at LSF_WAIT at every budget; after each page of a
+                   key generation the value computed here
     slice bound    a step made before the approval does at most max(budget + 14, 556) units, a step made after it
                    at most max(budget + 14, 865) (a unit: a permutation, or a fifteenth of a write to the store);
                    the steps, and what each does, are those of a model of the rule written here from the
@@ -34,7 +38,8 @@ power cut at any of its writes, and a key whose counter record is lost (doc/DESI
                    same message then signs to the vector (a top leaf's first signature is still its first); a key
                    generation aborted resumes with its seed (lsf_dev_keygen_resume); lsf_dev_wipe zeroes all
     gate           the approval word, the approval bit, the check bits or their complement disturbed one at a
-                   time at LSF_WAIT and before each sub-step that follows: no signature is released, nothing is
+                   time at LSF_WAIT and before each sub-step that follows, and each bit of the release gate taken
+                   out of both encodings where only the gate asks for it: no signature is released, nothing is
                    written, and the test at the head of that sub-step refuses before any permutation (a lost
                    approval word while the approval bit says it was given: refused, not LSF_WAIT); the approval
                    word or a check bit disturbed after LSF_OK: no signature can be read; the counter in RAM
@@ -49,10 +54,14 @@ power cut at any of its writes, and a key whose counter record is lost (doc/DESI
                    and a refused begin leaves the signature in progress untouched; the seed is in the state for
                    the operation only (wiped by LSF_OK, an abort, an error, a refused approval, the end of a key
                    generation), SK.prf never (after the begin, in the FORS trees, at LSF_WAIT, in the walk run
-                   again); lsf_dev_init loads no secret; the headers' mode byte and seed field ('D' and the seed,
-                   or with -DLSF_SEED_STORED=0 'S' and zeros), the field that held SK.prf zero; SK.prf nowhere in
-                   the store, nor the seed in a build that keeps none (searched byte for byte);
-                   lsf_dev_stored_seed
+                   again); lsf_dev_init loads no secret; the headers' mode byte and seed field (the build's: 'T' or
+                   'D' and the seed, 'S' and zeros), the field that held SK.prf zero; no 8 bytes of SK.prf in the
+                   store, nor of the seed but in the headers' seed fields (none in a build that keeps none);
+                   lsf_dev_stored_seed; LSF_ERR_SEQUENCE from a step whose op or key_status is disturbed wipes the
+                   operation and its seed; a begin given pointers into the signer's state
+    stack          right after each step, no 8 bytes of the walk's randomizers or of FORS secrets in the 16 KB of
+                   stack below the signer's calls (not under AddressSanitizer: its frames are larger than the
+                   3,072 bytes the scrub covers)
     carried state  the SHAKE256 state of a FORS tree's secrets call stays in the signer between two steps of a
                    tree and nowhere else: zero before a tree, at the end of each tree, after the signature, after
                    an error and after a new begin; one bit of it flipped, in the first or in the second
@@ -68,13 +77,17 @@ power cut at any of its writes, and a key whose counter record is lost (doc/DESI
                    (--quick: 14 of them, every kind), the write lost, landed or torn: after the store is read again
                    it resumes (a seed one bit off, or another key's seed, refused: it never goes on under another
                    seed) and gives the same store; the begin's write lost; a disturbed leaf, node, page, sub-step or
-                   record number: refused before any permutation, nothing written
+                   record number: refused before any permutation, nothing written; a write of a page of leaves, of
+                   nodes or of tag records lost or one bit wrong: LSF_ERR_STORE, no READY header, resumed to the
+                   key; a stored page of leaves damaged: the header put back to it, resumed to the key; a header
+                   numbered 0xFFFFFFFE; vector keys 1 and 2 at 570; lsf_dev_keygen_begin over a signature wipes it
     counter lost   a READY key whose ring is erased: LSF_LOAD_RING when no tag of it is valid (also when its tags
                    are erased too), LSF_LOAD_RING_SIGNED when one is; signing refused (LSF_ERR_STORE), no public
                    key, the seed still checked; LSF_LOAD_RING made again gets its record of 0; a key that has
                    signed: its key generation ends with LSF_ERR_STORE in the first step of sub-step 5, the ring, the
                    tags and both header slots as they were at its start; a key that has signed made again keeps
-                   its ring and tags byte for byte and its counter, also after a power cut at its writes
+                   its ring and tags byte for byte and its counter, also after a power cut at its writes and after
+                   one bit of its progress words flipped (sub-step 5's decision word)
 
     env/venv/bin/python -I tests/signer/slices.py --cli PATH [--run "qemu-arm -cpu cortex-m33"] [--quick] [--sweep N] [--jobs J]
 """
@@ -500,11 +513,15 @@ def keygen_rows(cli, args, rnd, v, tags):
             bad.append("%d steps, the largest %d, the last %d; the model: %d, %d, %d" % (g.steps - 1, g.largest, g.last, len(model), max(model), model[-1]))
         return bad
 
-    # budgets: the vector's key, the same permutations and writes, the steps of the model, the bound.
-    budgets = [16000] if args.quick else [0, 1, 12, 285, 556, 570, 588, 1150, 1700, 15465, 16000, 60000, BIG]
+    # budgets: the vector's key, the same permutations and writes, the steps of the model, the bound. 570: the last unit's
+    # third sub-step (39 units) does not fit after its second; 1,105: two leaves fit, a page's 28th leaf (588) after one
+    # does not. The progress (lsf_dev_keygen_progress) read after each step: never lower, below 1,000 until LSF_OK.
+    budgets = [570, 1105, 16000] if args.quick else [0, 1, 12, 285, 500, 556, 570, 588, 1105, 1150, 1700, 15465, 16000, 60000, BIG]
     for b in budgets:
         g = keygen(b)
+        pr = cli.cmd("kgprog")
         bad = verdict(g, b, kg_model(seq, lambda n: b))
+        bad += [] if pr[1] == "1000" and pr[3] == "0" and int(pr[5]) <= 999 else ["progress: %s" % " ".join(pr)]
         check(not bad, "key generation at budget %s on an erased store: the vector's key, %s permutations and %s writes, %s steps as the model "
               "of the rule gives them, at most %s units a step (the bound %s)%s"
               % (f"{b:,}", f"{g.perms:,}" if g.ok else "-", g.writes if g.ok else "-", f"{g.steps - 1:,}" if g.ok else "-",
@@ -513,6 +530,14 @@ def keygen_rows(cli, args, rnd, v, tags):
             check(g.steps - 1 == KG_PAGES + 1 and g.largest == 15465 and g.last <= 15457,
                   "  at 16,000: each of the 36 steps that starts at a page's first leaf completes that page (15,465 units), the one that starts "
                   "the last unit ends it (%s units, at most 15,457)" % f"{g.last:,}")
+    # The other vector keys, at one budget.
+    for kx in ([] if args.quick else v["keys"][1:]):
+        cli.cmd("reset")
+        g = Kg(cli.cmd("keygen %s %d 0" % (kx["seed"], 570)))
+        check(g.ok and g.pk == kx["pk"] and (not tags or (g.perms, g.writes) == (KG_PERMS, KG_WRITES)) and g.largest <= kg_bound(570)
+              and (seq is None or [g.steps - 1, g.largest, g.last] == [len(kg_model(seq, lambda n: 570)), max(kg_model(seq, lambda n: 570)), kg_model(seq, lambda n: 570)[-1]]),
+              "key generation of vector key %d at budget 570: its key, %s permutations and %s writes, the steps of the model" % (
+                  v["keys"].index(kx), f"{g.perms:,}" if g.ok else "-", g.writes if g.ok else "-"))
     for mx in ([2000] if args.quick else [600, 2000, 20000]):
         rs = rnd.randrange(1, 1 << 31)
         cli.cmd("reset")
@@ -578,6 +603,68 @@ def keygen_rows(cli, args, rnd, v, tags):
     check(r0 == ["kgbegin", "1"] and cli.cmd("wfault 0 0") == ["wfault", "0"] and st[2] == "0" and r1 == ["kgbegin", "1"]
           and cli.cmd("init")[2:11:8] == ["1", "0"],
           "the begin's header write lost: the store has no key generation (status 0); it is begun again (status 1, 0 pages)")
+
+    # lsf_dev_keygen_progress at each page's end (steps of 16,000): the units done of the 571,160 of a key generation, as
+    # this test computes them (the begin 19, a page 15,465), and 1,000 when the key is ready.
+    cli.cmd("reset")
+    cli.cmd("kgbegin " + seed)
+    got, want_p = [int(cli.cmd("kgprog")[1])], [19 * 1000 // 571160]
+    for p in range(KG_PAGES):
+        cli.cmd("kgstep 16000")
+        got.append(int(cli.cmd("kgprog")[1]))
+        want_p.append((19 + (p + 1) * 15465) * 1000 // 571160)
+    out = cli.cmd("kgstep 16000")
+    check(got == want_p and out[:2] == ["kgstep", "0"] and cli.cmd("kgprog")[1] == "1000",
+          "lsf_dev_keygen_progress after the begin and after each of the 36 pages: %s ... %s, as this test computes it; 1,000 once the key "
+          "is ready" % (got[:3], got[-2:]))
+
+    # The read-backs of the last unit (8.2 sub-steps 4 and 9): a write of a page of leaves, of a page of nodes or of a page
+    # of tag records lost, or landed with one bit wrong: LSF_ERR_STORE, no READY header; resumed, the key. A page of
+    # leaves that fails its check puts the header back to that page (it is never written again otherwise).
+    rows = []
+    for name, base, n, pages in (("a page of leaves (page 35)", KG_PAGES - 1, 1, KG_PAGES - 1), ("a page of nodes (page 36)", KG_PAGES, 1, KG_PAGES),
+                                 ("a page of tag records (the first)", KG_PAGES, 72, KG_PAGES)):
+        if "tag" in name and not tags:
+            continue
+        for mode in (0, 1):
+            load(cli, images[base])
+            cli.cmd("init")
+            cli.cmd("kgresume " + seed)
+            cli.cmd("wfault %d %d" % (n, mode))
+            out = cli.cmd("kgstep %d" % BIG)
+            left = cli.cmd("wfault 0 0")
+            st = cli.cmd("init")
+            res = [cli.cmd("kgresume " + seed), cli.cmd("kgstep %d" % BIG)[:2]]
+            good = (out[:2] == ["kgstep", "-3"] and left == ["wfault", "0"] and st[2:11:8] == ["1", str(pages)]
+                    and res == [["kgresume", "1"], ["kgstep", "0"]] and cli.cmd("pubkey") == ["pk", k["pk"]] and same_key_store(dump(cli), final))
+            rows.append((name, mode, good, " ".join(out[:2] + st)))
+    check(all(r[2] for r in rows), "key generation, %s: each write lost or landed with a bit wrong: LSF_ERR_STORE, no READY header (the "
+          "header after it: the page of leaves %d, else 36 pages done); resumed, the vector's key and the store of a key generation without "
+          "the fault" % ("; ".join(sorted(set(r[0] for r in rows))), KG_PAGES - 1) + ("" if all(r[2] for r in rows) else " [%s]" % [r for r in rows if not r[2]]))
+    load(cli, images[KG_PAGES])
+    cli.cmd("poke %d 16" % (layout(cli)["tree"] + 5 * PAGE + 7))  # one bit of stored page 5
+    st0 = cli.cmd("init")
+    r1 = [cli.cmd("kgresume " + seed), cli.cmd("kgstep %d" % BIG)[:2]]
+    st1 = cli.cmd("init")
+    r2 = [cli.cmd("kgresume " + seed), cli.cmd("kgstep %d" % BIG)[:2]]
+    check(st0[2:11:8] == ["1", "36"] and r1 == [["kgresume", "1"], ["kgstep", "-3"]] and st1[2:11:8] == ["1", "5"]
+          and r2 == [["kgresume", "1"], ["kgstep", "0"]] and cli.cmd("pubkey") == ["pk", k["pk"]] and same_key_store(dump(cli), final),
+          "a key generation with its 36 pages done and one bit of stored page 5 wrong: the resume ends with LSF_ERR_STORE and puts the header "
+          "back to 5 pages done; resumed again, it computes pages 5 to 35 again and ends with the vector's key")
+    # The newest header's sequence number about to wrap (0xFFFFFFFE, 35 pages done): the key generation ends, its READY
+    # header gets the number 0, and the store read again takes it as the newest (numbers compared modulo 2^32).
+    h = bytearray(newest_header(images[KG_PAGES - 1]))
+    h[8:12] = (0xFFFFFFFE).to_bytes(4, "little")
+    h[HDR_DATA:HDR_BYTES] = hdr_check(bytes(h))
+    load(cli, bytes(h) + bytes(2 * PAGE - len(h)) + images[KG_PAGES - 1][2 * PAGE:])
+    st0 = cli.cmd("init")
+    res = [cli.cmd("kgresume " + seed), cli.cmd("kgstep %d" % BIG)[:2]]
+    st1 = cli.cmd("init")
+    hn = dump(cli)[:HDR_BYTES]                                      # slot 0: the READY header, number 0
+    check(st0[2:11:8] == ["1", "35"] and res == [["kgresume", "1"], ["kgstep", "0"]] and st1[2:7:2] == ["2", "0", "0"]
+          and hdr_check(hn) == hn[HDR_DATA:] and hn[8:12] == bytes(4) and hn[6] == 2 and cli.cmd("pubkey") == ["pk", k["pk"]],
+          "a key generation whose header has the sequence number 0xFFFFFFFE (35 pages done): it ends, its READY header has the number 0, "
+          "and the store read again has the key ready (the newer of 0xFFFFFFFF and 0, modulo 2^32)")
 
     # A key generation can never go on under another seed: resumed after a restart with another key's seed, refused.
     cli.cmd("reset")
@@ -686,6 +773,32 @@ def keygen_rows(cli, args, rnd, v, tags):
     check(out[:2] == ["kgstep", "0"] and now[ring_at:] == signed[ring_at:] and st[2:7:2] == ["2", "0", "1"] and cli.cmd("pubkey") == ["pk", k["pk"]],
           "a key that has signed (counter 1, its tag) made again (its last unit, %s permutations): its ring and its tags byte for byte as they "
           "were, counter 1" % out[3])
+    # Its progress words disturbed (one bit, between two steps): sub-step 5's decision that the key has not signed is a
+    # word of mixed bits that only a scan of every item makes; without it sub-steps 6 to 8 refuse, and nothing of the
+    # ring and the tags is written over.
+    rows = []
+    for name, sub, what, bit in (("sub-step 5 made 6 (the ring cleared)", 5, "kgsub", 0), ("sub-step 5 made 7 (the record of 0)", 5, "kgsub", 1),
+                                 ("the item of sub-step 5 made 1,024 (the ring and most tags not read)", 5, "kgitem", 10),
+                                 ("sub-step 4 made 8 (the tags written)", 4, "kgsub", 2), ("the decision word set before sub-step 5", 5, "kgcheck", 0)):
+        load(cli, image)
+        cli.cmd("init")
+        cli.cmd("kgresume " + seed)
+        cli.cmd("kgstep 1 %d" % sub)
+        before = dump(cli)
+        cli.cmd("flip %s %d" % (what, bit))
+        out = cli.cmd("kgstep %d" % BIG)
+        after = dump(cli)
+        st = cli.cmd("init")
+        res = [cli.cmd("kgresume " + seed), cli.cmd("kgstep %d" % BIG)[:2]]
+        st2 = cli.cmd("init")
+        refused = out[:2] == ["kgstep", str(FAULT)] and after == before and st[2] == "1" and res == [["kgresume", "1"], ["kgstep", "0"]]
+        done = out[:2] == ["kgstep", "0"] and after[ring_at:] == before[ring_at:]
+        good = (refused or done) and st2[2:7:2] == ["2", "0", "1"] and dump(cli)[ring_at:] == signed[ring_at:]
+        rows.append((name, good, out[1]))
+    check(all(g for _, g, _ in rows), "a key that has signed made again, one bit of its progress flipped before a sub-step of the last unit (%s): "
+          "refused (FAULT) before any write (%s), or done with the ring and tags kept; its ring and tags never written over; resumed: "
+          "counter 1, ring and tags byte for byte" % ("; ".join(n for n, _, _ in rows), ", ".join(r for _, _, r in rows))
+          + ("" if all(g for _, g, _ in rows) else " [%s]" % [n for n, g, _ in rows if not g]))
     if not args.quick:
         load(cli, signed)
         cli.cmd("init")
@@ -787,17 +900,28 @@ def main():
 
     # budgets, slice bound, approval timing: the fixed budgets, at a first signature and at a later one, approved
     # before the first step and at LSF_WAIT.
+    progress = []                       # (budget, first, when, the answer of sprog)
     for first in (True, False):
         for when in (None, "wait"):
             for b in [0] + BUDGETS + LARGE if not (args.quick and when) else [1, 285, 556, 1700, 60000]:
                 if first:
                     fresh()
                 wrong, s = one_budget(cli, sv, seq[first], want[first], b, stats, when)
+                progress.append((b, first, when, cli.cmd("sprog")))
                 check(not wrong, "budget %s, %s, %s: the vector's signature, %s permutations and every phase as in one step; %s steps, none of more "
                       "than %s units before the approval (the bound: %d) nor of more than %s after it (%d)%s%s"
                       % (f"{b:,}", "a first signature" if first else "a later signature", NAMES[when], f"{s.perms:,}" if s.ok else "-",
                          f"{s.steps - 1:,}" if s.ok else "-", s.pre if s.ok else "-", bound(b, False), s.post if s.ok else "-", bound(b, True),
                          ", as the model of the rule has them" if full else "", "" if not wrong else " [" + "; ".join(wrong) + "]"))
+    # lsf_dev_sign_progress (doc/DESIGN.md 6.2): after the begin, then read after every step of those signatures.
+    bad = [(b, f, w, " ".join(p)) for b, f, w, p in progress
+           if p[1] != "1000" or p[3] != "0" or int(p[5]) > 999 or (w == "wait") != (p[7] != "9999") or not int(p[9]) <= int(p[5])]
+    at_wait = {f: sorted(set(int(p[7]) for b, f2, w, p in progress if w == "wait" and f2 == f)) for f in (True, False)}
+    check(not bad and all(len(at_wait[f]) == 1 and int(progress[0][3][9]) < at_wait[f][0] < 1000 for f in (True, False)),
+          "lsf_dev_sign_progress over each step of those %d signatures: never lower than after the step before, below 1,000 until LSF_OK, 1,000 "
+          "at LSF_OK; at LSF_WAIT the same value at every budget (%s at a first signature, %s at a later one): a function of the state"
+          % (len(progress), at_wait[True], at_wait[False]) + ("" if not bad else " [%s]" % bad[:3]))
+
     # Approved after a number of steps drawn here, at a few budgets: the same bytes, and the steps of the model.
     rows = []
     for b in (12, 285, 570) if not args.quick else (285,):
@@ -816,14 +940,51 @@ def main():
                 fresh()
             when = rnd.choice(["0", "wait", str(rnd.randrange(1, 400))])
             s = Sig(cli.cmd("signr %s %d %d %s" % (sv["m"], rnd.randrange(1, 1 << 31), mx, when)))
+            pr = cli.cmd("sprog")
             good = s.ok and s.sig == sv["sig"] and s.perms == want[first].perms and (not stats or s.phases == want[first].phases) and s.trace is not None
+            good = good and pr[1] == "1000" and pr[3] == "0" and int(pr[5]) <= 999
             over = [(b, u, p) for b, u, p in s.trace if u > bound(b, p)] if good else []
             check(good and not over and len(s.trace) == s.steps - 1 and sum(u for _, u, _ in s.trace) + 2 == s.units,
                   "a budget drawn for every step from 0 to %s, %s, approved %s: the vector's signature, the same permutations in every phase; "
-                  "%s steps (%s before the approval), each within the bound of its own budget%s"
+                  "%s steps (%s before the approval), each within the bound of its own budget; the progress never lower after a step%s"
                   % (f"{mx:,}", "a first signature" if first else "a later signature",
                      {"0": "before the first step", "wait": "at LSF_WAIT"}.get(when, "after %s steps" % when),
                      f"{s.steps - 1:,}" if s.ok else "-", f"{sum(1 for _, _, p in s.trace if not p):,}" if good else "-", "" if not over else " [not: %s]" % over[:3]))
+
+    # budgets, for every signature of the vectors: each key made again, each of its messages in the order of the vectors
+    # at each fixed budget and at a budget drawn for every step, approved at LSF_WAIT (a top leaf's first signature
+    # or a later one, as it is in the vectors). Not with --quick.
+    if not args.quick:
+        rows, n = [], 0
+        for ki, key in enumerate(v["keys"]):
+            cli.cmd("reset")
+            g = Kg(cli.cmd("keygen %s %d 0" % (key["seed"], BIG)))
+            rows += [] if g.ok and g.pk == key["pk"] else [(ki, -1, 0, "key: %s" % g.err)]
+            for si, vec in enumerate(key["sigs"]):
+                cli.cmd("snap")
+                w1 = Sig(cli.cmd("sign %s %d 0" % (vec["m"], BIG)))
+                first_use = w1.ok and tags and w1.writes == 2
+                seq_v = substeps(vec["walk"], vec["counters"], first_use) if full else None
+                for b in [0] + BUDGETS + [60000]:
+                    cli.cmd("restore")
+                    cli.cmd("init")
+                    wrong, s1 = one_budget(cli, vec, seq_v, w1, b, stats, "wait")
+                    n += 1
+                    rows += [(ki, si, b, "; ".join(wrong))] if wrong or not w1.ok else []
+                cli.cmd("restore")
+                cli.cmd("init")
+                s1 = Sig(cli.cmd("signr %s %d %d wait" % (vec["m"], rnd.randrange(1, 1 << 31), 1200)))
+                n += 1
+                if not (s1.ok and s1.sig == vec["sig"] and s1.perms == w1.perms and all(u <= bound(b, p) for b, u, p in s1.trace)):
+                    rows.append((ki, si, "drawn", "err %s" % s1.err if not s1.ok else "another signature, or a step beyond its bound"))
+        check(not rows, "every signature of the vectors (3 keys made again, 4 messages each, in their order) at the budgets 0, %s and 60,000 and at a "
+              "budget drawn for every step (0 .. 1,200), approved at LSF_WAIT: %d signatures, each the vector's bytes, the permutations and "
+              "phases of the same signature in one step, every step within its bound%s%s" % (", ".join(f"{b:,}" for b in BUDGETS), n,
+                                                                                    ", the steps of the model" if full else "",
+                                                                                    "" if not rows else " [%s]" % rows[:3]))
+        cli.cmd("reset")
+        cli.cmd("keygen %s %d 0" % (k["seed"], BIG))
+        cli.cmd("snap")             # key 0 again, nothing signed
 
     # sweep: every budget, in processes of their own.
     if sweep:
@@ -968,6 +1129,20 @@ def main():
           "lsf_dev_wipe in the middle of a signature: the operation is wiped, and P, SK.prf and the root are nowhere in the state (nor the seed, "
           "searched for when it is not all zeros, as key 0's is); no key until the store is read again")
     check(cli.cmd("init")[2] == "2" and Sig(cli.cmd("sign %s 600 0" % sv["m"])).sig == sv["sig"], "  read again: the key, and the vector's signature")
+    # lsf_dev_keygen_begin over a signature in progress: the signature's state goes, the carried state of its FORS tree
+    # (which lies beyond the page buffer that key generation uses) and the approval with it.
+    fresh()
+    to_phase(PH_FORS, 300, "first")
+    step(300, 3)
+    mid = state()
+    out = cli.cmd("kgbegin " + k["seed"])
+    st = state()
+    buf = cli.cmd("sigbuf")[1]
+    check(mid["phase"] == PH_FORS and mid["on"] == 1 and mid["fszero"] == 0 and mid["approved"] == 1 and out == ["kgbegin", "1"]
+          and st["fszero"] == 1 and st["on"] == 0 and st["approved"] == 0 and st["checks"] == 0 and st["readable"] == 0 and not any(bytes.fromhex(buf)),
+          "lsf_dev_keygen_begin over a signature approved and stopped inside a FORS tree: the buffer, the carried state of the tree's secrets "
+          "call, the approval word and the check bits are wiped")
+    cli.cmd("abort")
 
     # gate: the approval and the check bits disturbed, one at a time.
     def disturbed(name, phase, approve, flips, expect, at_once, more=0, now=False):
@@ -1020,6 +1195,14 @@ def main():
         disturbed("in the walk run again, one bit of the approval word flipped", PH_R_OPEN, "at wait", ["approved 0"], FAULT, True, more=3)
         disturbed("before the top one-time key, the bit of the FORS check taken out of both encodings (only the release gate is left to ask "
                   "for it)", PH_TOP, "first", ["ckboth %d" % CK_FORS], FAULT, False)
+        # The release gate asks for each of its bits (lsf_dev.c, CHECKS_ALWAYS): each taken out of both encodings, alone, where only
+        # the gate is left to ask for it.
+        for name, bit, phase in (("the bottom tree's check", 1, PH_TOP), ("the middle tree's check (a first signature)", 2, PH_TOP),
+                                 ("the counter check of layer 0", 3, PH_TOP), ("the counter check of layer 1", 4, PH_TOP),
+                                 ("the counter check of the top layer", 5, PH_TOP), ("the cached leaf's check", 6, PH_VERIFY),
+                                 ("the check of the walk run again", CK_WALK, PH_VERIFY)):
+            disturbed("before the %s, %s (bit %d) taken out of both encodings: the release gate" % ("top one-time key" if phase == PH_TOP else
+                      "verification", name, bit), phase, "first", ["ckboth %d" % bit], FAULT, False)
     disturbed("before the top one-time key, one bit of the approval word flipped", PH_TOP, "first", ["approved 17"], FAULT, True)
     disturbed("before the verification, one bit of the approval word flipped", PH_VERIFY, "first", ["approved 30"], FAULT, True)
     disturbed("before the verification, a bit of the check bits' complement flipped (the release gate)", PH_VERIFY, "first", ["checks_n 1"], FAULT, False)
@@ -1147,6 +1330,7 @@ def main():
     seed1, prf1, m1 = k1["seed"], prf_of(k1["seed"]).hex(), k1["sigs"][0]["m"]
     other = "%02x%s" % (int(seed1[:2], 16) ^ 1, seed1[2:])          # one bit of the seed flipped
     kept = build[8] == "1"                                          # LSF_SEED_STORED
+    mode = build[10]                                                # the header's mode byte: 'T', 'D' or 'S'
 
     def ram(x):
         return cli.cmd("ramfind " + x) == ["ramfind", "1"]
@@ -1154,17 +1338,30 @@ def main():
     def in_store(x):
         return cli.cmd("storefind " + x) == ["storefind", "1"]
 
+    seed_fields = ((20, 52), (PAGE + 20, PAGE + 52))                # the seed field of each header slot
+
+    def windows(x, allowed=()):
+        """The offsets in the store where an 8-byte window of x is, outside the `allowed` ranges."""
+        img, x, found = dump(cli), bytes.fromhex(x), []
+        for i in range(len(x) - 7):
+            at = img.find(x[i:i + 8])
+            while at >= 0:
+                if not any(a <= at and at + 8 <= e for a, e in allowed):
+                    found.append(at)
+                at = img.find(x[i:i + 8], at + 1)
+        return found
+
     cli.cmd("reset")
     cli.cmd("init")
     no_header = cli.cmd("seedcheck " + seed1)
     out = cli.cmd("keygen %s %d 0" % (seed1, BIG))
     hdr = [bytes.fromhex(cli.cmd("peek %d 272" % off)[1]) for off in (0, 512)]
     check(no_header[:2] == ["seedcheck", "-1"] and out[1] == k1["pk"] and opzero() and not ram(seed1) and not ram(prf1)
-          and all(h[5] == ord("D" if kept else "S") and h[20:52] == (bytes.fromhex(seed1) if kept else bytes(32)) and not any(h[70:102]) for h in hdr)
-          and not in_store(prf1) and in_store(seed1) == kept,
+          and all(h[5] == ord(mode) and h[20:52] == (bytes.fromhex(seed1) if kept else bytes(32)) and not any(h[70:102]) for h in hdr)
+          and not windows(prf1) and not windows(seed1, seed_fields if kept else ()) and in_store(seed1) == kept,
           "vector key 1 made (lsf_dev_seed_check before: no header, LSF_ERR_NO_KEY): neither its seed nor SK.prf is in the state afterwards; both "
-          "headers of mode '%s', their seed field %s, the field that held SK.prf until format version 3 zero; SK.prf nowhere in the store, "
-          "the seed %s" % ("D" if kept else "S", "the seed" if kept else "zero", "only in the headers" if kept else "nowhere either (searched byte for byte)"))
+          "headers of mode '%s' (the build's), their seed field %s, the field that held SK.prf until format version 3 zero; no 8 bytes of SK.prf "
+          "anywhere in the store, of the seed %s" % (mode, "the seed" if kept else "zero", "only in the headers' seed fields" if kept else "nowhere either"))
     st = cli.cmd("init")
     c_right, c_other = cli.cmd("seedcheck " + seed1), cli.cmd("seedcheck " + other)
     stored = cli.cmd("storedseed")
@@ -1211,10 +1408,85 @@ def main():
     r2 = [cli.cmd("kgstep 20000"), cli.cmd("kgresume " + other), cli.cmd("kgresume " + seed1), cli.cmd("kgstep %d" % BIG)]
     check(r0 == ["kgbegin", "1"] and r1[:2] == ["kgstep", "1"] and was and gone and r2[0][:2] == ["kgstep", str(SEQUENCE)] and r2[1] == ["kgresume", "-7"]
           and r2[2] == ["kgresume", "1"] and r2[3][:2] == ["kgstep", "0"] and cli.cmd("pubkey") == ["pk", k1["pk"]] and opzero() and not ram(seed1)
-          and not ram(prf1) and not in_store(prf1) and in_store(seed1) == kept,
+          and not ram(prf1) and not windows(prf1) and not windows(seed1, seed_fields if kept else ()) and in_store(seed1) == kept,
           "a key generation of key 1, aborted after a page: the seed wiped; resumed (lsf_dev_keygen_resume) with the seed one bit off: "
-          "LSF_ERR_SEED, with the key's: it ends with key 1, and the seed is wiped with LSF_OK; SK.prf %snowhere in the store"
-          % ("" if kept else "and the seed "))
+          "LSF_ERR_SEED, with the key's: it ends with key 1, and the seed is wiped with LSF_OK; no 8 bytes of SK.prf %sin the store"
+          % ("" if kept else "or of the seed "))
+    # LSF_ERR_SEQUENCE from a step whose operation is disturbed (op, key_status): the operation is wiped, its seed with it.
+    rows = []
+    for name, flip in (("op made LSF_OP_NONE", "op 1"), ("op made LSF_OP_SIG_READY", "op 0")):
+        cli.cmd("sbegin %s" % m1)
+        step(300, 4)
+        was = ram(seed1) and state()["on"] == 1
+        cli.cmd("flip " + flip)
+        r, _ = step(300, 1)
+        rows.append((name, was and r == SEQUENCE and opzero() and not ram(seed1) and state()["fszero"] == 1 and state()["readable"] == 0))
+    cli.cmd("kgbegin " + seed1)
+    cli.cmd("kgstep 20000")
+    was = ram(seed1)
+    cli.cmd("flip status 0")                                        # LSF_KEY_KEYGEN made LSF_KEY_NONE
+    out = cli.cmd("kgstep 20000")
+    rows.append(("a key generation's key_status disturbed", was and out[:2] == ["kgstep", str(SEQUENCE)] and not ram(seed1) and cli.cmd("opzero")[1] == "1"))
+    st = cli.cmd("init")
+    res = [cli.cmd("kgresume " + seed1), cli.cmd("kgstep %d" % BIG)[:2]]
+    check(all(w for _, w in rows) and st[2] == "1" and res == [["kgresume", "1"], ["kgstep", "0"]] and cli.cmd("pubkey") == ["pk", k1["pk"]],
+          "LSF_ERR_SEQUENCE from a step of an operation in progress whose state says another (%s): the operation is wiped, its seed "
+          "and the carried state of its FORS tree with it; the key generation then resumes from the store to key 1"
+          % ", ".join(n for n, _ in rows) + ("" if all(w for _, w in rows) else " [%s]" % [n for n, w in rows if not w]))
+    # A begin given pointers into the signer's own state (the message and the seed of the operation in progress): it
+    # copies them before it wipes, and the new operation has them.
+    cli.cmd("sbegin %s" % m1)
+    step(300, 4)
+    out = cli.cmd("sbegin self")
+    ok = cli.cmd("approve 0x%08x %s" % (TOKEN, m1)) == ["approve", "0"]
+    s = Sig(cli.cmd("finish 600"))
+    cli.cmd("kgbegin " + seed1)
+    cli.cmd("kgstep 20000")
+    out2 = cli.cmd("kgbegin self")
+    g = cli.cmd("kgstep %d" % BIG)
+    check(out == ["sbegin", "1"] and ok and s.ok and s.sig == k1["sigs"][0]["sig"] and out2 == ["kgbegin", "1"] and g[:2] == ["kgstep", "0"]
+          and cli.cmd("pubkey") == ["pk", k1["pk"]],
+          "lsf_dev_sign_begin given the message and the seed of the signature in progress as pointers into the signer's state: the new "
+          "signature has them (the approval of that message accepted, the vector's signature); lsf_dev_keygen_begin likewise: key 1")
+    # The stack below the signer's calls (lsf_stack_scrub at the end of every call): right after each step, none of the
+    # walk's randomizers (8 bytes of each: R0, R0 + 1, ...; the last 8 bytes of R) and none of the first secrets of FORS
+    # tree 0 (8 bytes each) is there. In steps of 1 through the walk and the walk run again, of 137 through the FORS
+    # trees. The control: bytes left on that stack by the harness itself are found.
+    v1 = k1["sigs"][0]
+    r0 = int(v1["R0"], 16)
+    walk_pats = [((r0 + i) % (1 << 144)).to_bytes(ref.N, "big")[:8].hex() for i in range(min(v1["walk"] + 1, 63))] + [v1["R"][20:]]
+    index, _ = ref.digest(bytes.fromhex(v1["R"]), bytes.fromhex(k1["P"]), bytes.fromhex(k1["root"]), bytes.fromhex(v1["m"]))
+    ftree, fleaf = ref.position(index, 0)
+    fors_pats = [x[:8].hex() for x in ref.secrets(bytes.fromhex(k1["P"]), bytes.fromhex(seed1), 64, ref.adrs(0, ftree, ref.FORS_PRF, fleaf, 0, 0))]
+    if build[12] == "1":
+        # AddressSanitizer's frames are larger than the device's, and lsf_stack_scrub zeroes the 3,072 bytes that the
+        # device's need (12.1): a randomizer is left about 3.8 KB below the calls there. Not this build's to show.
+        print("      the stack below the signer's calls: not searched in a build with AddressSanitizer (its frames are larger "
+              "than the 3,072 bytes the scrub covers; the other builds search it)")
+    else:
+        cli.cmd("stackpat " + walk_pats[0])
+        cli.cmd("stackplant " + walk_pats[0])
+        control = cli.cmd("stackhits")
+        hits = []
+        cli.cmd("stackpat " + " ".join(walk_pats))
+        cli.cmd("sbegin %s" % m1)
+        step(1, 1 << 20, PH_FORS)
+        hits.append(cli.cmd("stackhits"))
+        cli.cmd("stackpat " + " ".join(fors_pats))
+        step(137, 20)                                                   # FORS tree 0 (2,183 permutations), and into tree 1
+        hits.append(cli.cmd("stackhits"))
+        cli.cmd("stackpat " + " ".join(walk_pats))
+        step(600, 1 << 20)
+        cli.cmd("approve")
+        step(1, 1 << 20, PH_TOP)
+        hits.append(cli.cmd("stackhits"))
+        cli.cmd("stackpat")
+        s = Sig(cli.cmd("finish 600"))
+        check(control == ["stackhits", "1", "calls", "1"] and all(h[1] == "0" and int(h[3]) > 2 for h in hits) and s.ok and s.sig == v1["sig"],
+              "the stack below the signer's calls, searched right after each step (%s steps): no 8 bytes of a randomizer of the walk, in the "
+              "walk and in the walk run again, nor of the first 64 secrets of FORS tree 0 in the FORS trees (the control: bytes the harness "
+              "leaves there are found)" % "+".join(h[3] for h in hits) + ("" if all(h[1] == "0" for h in hits) and control[1:2] == ["1"] else
+                                                                           " [control %s, hits %s]" % (control, hits)))
     cli.cmd("seed " + k["seed"])                                    # the host seed, for a build that keeps none: key 0 again
 
     # held back, for every signature of the vectors: each key's four messages (the first two are first signatures

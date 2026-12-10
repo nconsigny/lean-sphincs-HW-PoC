@@ -3,7 +3,8 @@
 format version 4, 8 surrogates, a store of 88,064 bytes). It must never be read as a key: the store has no key,
 nothing is signed from it, no fault, the page of each header of the older app (it holds a seed, from 0.6.0 on
 also SK.prf, in clear) is zeroed whole by lsf_dev_init and nothing else is written, and a key generation then
-works. The older apps:
+works: over each of the three stores an old app leaves (a key that has signed, a key generation begun, a key just
+made) it gives vector key 1, counter 0 and its first vector signature. The older apps:
 
     0.5.0   git c1f3b4d: lean-sphincs 3219d4a, hypertree 22 + 6 + 6; header format version 1, 13 surrogates
     0.6.0   git 9791ef5: the same scheme with the top height 16; header format version 2, 7 surrogates
@@ -159,11 +160,27 @@ def main():
             if ready[slot:slot + 4] == b"LSF1":
                 relabelled[slot + 4] = reworded[slot + 4] = HDR_VERSION
                 reworded[slot + 16:slot + 20] = SCHEME_ID.to_bytes(4, "little")
-        for what, image in (("with a key that has signed", ready), ("with a key generation begun", begun),
+        for what, image in (("with a key that has signed", ready), ("with a key generation begun", begun), ("with its key just made", unused),
                             ("with its headers relabelled version 4", bytes(relabelled)),
                             ("with its headers relabelled version 4 and given this scheme's word", bytes(reworded))):
             for fill, rest in ((0, "zero"), (0xFF, "0xFF")) if rest_bytes else ((0, ""),):
                 no_key("%s %s%s" % (name, what, ", the rest of this store " + rest if rest else ""), image + bytes([fill]) * rest_bytes)
+        # A key generation over each of the three stores (doc/DESIGN.md 10.3), of vector key 1 of this signer (not the old
+        # key's: its ring and tags are another key's), in steps re-read from the store after each and resumed with the
+        # seed: its public key, counter 0, its first vector signature byte for byte.
+        k1 = new["keys"][1]
+        rows = []
+        for what, image in (("a key that has signed", ready), ("a key generation begun", begun), ("its key just made", unused)):
+            put(image + bytes(rest_bytes))
+            c.cmd("init")
+            out = c.cmd("keygen %s %d 1" % (k1["seed"], 20000))
+            st = c.cmd("init")
+            sig = c.cmd("sign %s %d 0" % (k1["sigs"][0]["m"], BIG))
+            rows.append((what, out[0] == "pk" and out[1] == k1["pk"] and st[2:7:2] == ["2", "0", "0"] and sig[0] == "sig"
+                         and sig[1] == k1["sigs"][0]["sig"] and sig[-1] == "1"))
+        check(all(ok for _, ok in rows), "key generation of vector key 1 over %s with %s (in steps, re-read from the store after each and "
+              "resumed with the seed): its public key, counter 0, its first vector signature byte for byte, counter 1"
+              % (name, ", with ".join(w for w, _ in rows)) + ("" if all(ok for _, ok in rows) else " [not: %s]" % [w for w, ok in rows if not ok]))
         # A key generation over the old store with the old key's own seed: the key the reference gives for that
         # seed under this scheme, another public key than the old one.
         pk_ref, _ = ref.keygen(bytes.fromhex(ko["seed"]), ref.STANDARD)

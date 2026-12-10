@@ -24,7 +24,12 @@
 #   without them; LSF_THUMB2=0 skips it): the same
 #
 # THE DEVICE STAGES (lsf_dev.c over lsf.c, through tests/signer/lsf_cli.c; check.py, slices.py, faults.py,
-# oldstore.py). Every build of lsf_cli has the signer's statistics (-DLSF_STATS=1) but one:
+# oldstore.py). Every build of lsf_cli is a harness of the tests (-DLSF_TEST_HARNESS=1, lsf_dev.h) and has the
+# signer's statistics (-DLSF_STATS=1) but one:
+#   native, the engine as a device build               lsf_dev.c without the harness's marker: with its defaults
+#                                                      it compiles and has no lsf_dev_reset (a TEST build has
+#                                                      it); with a countermeasure off, LSF_LIFETIME=3 or the
+#                                                      fault injector it does not compile (lsf_dev.h's #error)
 #   native, -O2 with every warning an error            all keys, signatures, steps and resets, the store checks
 #                                                      (the counter at the real limit and a counter record
 #                                                      above it among them; the counter record of 0 of a new
@@ -65,6 +70,8 @@
 #                                                      no seed in the store): check.py --quick, slices.py --quick
 #                                                      (the seed and SK.prf searched for in the store) and the
 #                                                      old stores
+#   native, LSF_TEST_MODE=1                            the signer as the app's TEST build has it (header mode
+#                                                      'T', the seed kept): check.py --quick, slices.py --quick
 #   native, stores of apps 0.5.0, 0.6.0 and 0.7.0 (tests/signer/oldstore.py)   the three older signers (h = 34,
 #                                                      22 + 6 + 6; h = 28, 16 + 6 + 6; h = 28, 18 + 5 + 5, this
 #                                                      scheme, also built as the TEST build) are built from git,
@@ -105,7 +112,7 @@
 #                                                      skipped counter write and a cleared approval word, and
 #                                                      holds back the same bytes until the approval
 #                                                      (slices.py --quick).
-#   native, mutants (tests/signer/mutants.py)          72 copies of the signer with one check, one second
+#   native, mutants (tests/signer/mutants.py)          89 copies of the signer with one check, one second
 #                                                      computation, one limit of the slice rule, one wipe, one
 #                                                      test of the approval or one step of key generation's
 #                                                      counter record taken out: each must make its
@@ -125,7 +132,8 @@ OUT="${LSF_BUILD_DIR:-$T/build}"
 PY="${PY:-$ENVDIR/venv/bin/python}"
 CC="${CC:-gcc}"
 mkdir -p "$OUT"
-SRC="$T/lsf_cli.c $S/lsf.c $S/lsf_dev.c $S/keccak.c"
+HARNESS="-DLSF_TEST_HARNESS=1"   # every build of lsf_cli: a harness of the tests, not a device build (lsf_dev.h)
+SRC="$HARNESS $T/lsf_cli.c $S/lsf.c $S/lsf_dev.c $S/keccak.c"
 WARN="-std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror"
 STATS="-DLSF_STATS=1"       # the builds of lsf_cli: the signer's own permutation counts, as a TEST build of the app
 SAN="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
@@ -213,6 +221,24 @@ oldstore() {  # oldstore <oldstore.py arguments>: the checks on stores of apps 0
     fi
 }
 
+echo "== native, the engine as a device build compiles it (no LSF_TEST_HARNESS): lsf_dev.h's #error, lsf_dev_reset"
+$CC $WARN -O2 -I "$S" -c "$S/lsf_dev.c" -o "$OUT/lsf_dev_device.o" \
+    || { echo "FAIL  the engine with its defaults does not compile as a device build"; exit 1; }
+if nm "$OUT/lsf_dev_device.o" | grep -q lsf_dev_reset; then
+    echo "FAIL  a device build that is not a TEST build has lsf_dev_reset"; exit 1
+fi
+$CC $WARN -O2 -DLSF_TEST_MODE=1 -I "$S" -c "$S/lsf_dev.c" -o "$OUT/lsf_dev_test.o"
+nm "$OUT/lsf_dev_test.o" | grep -q ' T lsf_dev_reset' || { echo "FAIL  a TEST build has no lsf_dev_reset"; exit 1; }
+echo "PASS  the engine compiles as a device build with its defaults, without lsf_dev_reset (a TEST build has it)"
+for d in LSF_CM_TOP_TAGS=0 LSF_CM_DOUBLE_MIDDLE=0 LSF_CM_DOUBLE_BOTTOM=0 LSF_CM_DOUBLE_FORS=0 LSF_CM_COUNTER_RECHECK=0 LSF_CM_WALK_RECHECK=0 \
+         LSF_LIFETIME=3u LSF_FAULT_HOOK=1; do
+    if $CC $WARN -O2 -D$d -I "$S" -c "$S/lsf_dev.c" -o "$OUT/lsf_dev_refused.o" 2>"$OUT/lsf_dev_refused.log"; then
+        echo "FAIL  a device build that is not a TEST build compiles with $d"; exit 1
+    fi
+    grep -q 'a production build has every LSF_CM_\* at 1' "$OUT/lsf_dev_refused.log" \
+        || { echo "FAIL  a device build with $d fails, but not by lsf_dev.h's #error"; cat "$OUT/lsf_dev_refused.log"; exit 1; }
+done
+echo "PASS  a device build that is not a TEST build does not compile with a countermeasure off, another lifetime or the fault injector (lsf_dev.h's #error, 8 builds)"
 echo "== native, -O2"
 $CC $WARN $STATS -O2 -I "$S" $SRC -o "$OUT/lsf_cli"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli"
@@ -235,6 +261,10 @@ echo "== native, LSF_SEED_STORED=0: the signer as the SLIP-21 build has it, no s
 $CC $WARN $STATS -O2 -DLSF_SEED_STORED=0 -I "$S" $SRC -o "$OUT/lsf_cli_noseed"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_noseed" --quick
 $PY -I "$T/slices.py" --cli "$OUT/lsf_cli_noseed" --quick
+echo "== native, LSF_TEST_MODE=1: the signer as the app's TEST build has it (header mode 'T', the seed kept, the statistics)"
+$CC $WARN -O2 -DLSF_TEST_MODE=1 -I "$S" $SRC -o "$OUT/lsf_cli_test"
+$PY -I "$T/check.py" --cli "$OUT/lsf_cli_test" --quick
+$PY -I "$T/slices.py" --cli "$OUT/lsf_cli_test" --quick
 echo "== native, stores written by app 0.5.0 (22 + 6 + 6), app 0.6.0 (16 + 6 + 6) and app 0.7.0 (18 + 5 + 5)"
 oldstore --cli "$OUT/lsf_cli"
 echo "== native, stores written by apps 0.5.0 to 0.7.0, under AddressSanitizer and UBSan"
@@ -304,8 +334,8 @@ arm-none-eabi-size /tmp/o/lsf.o /tmp/o/lsf_dev.o | awk 'NR > 1 {printf "  %-12s 
 echo "largest stack frames, bytes (arm-none-eabi-gcc -Os):"
 cat /tmp/o/lsf*.su | awk -F'\t' '{print "  " $2, $1}' | sort -k1,1 -rn | head -8
 CORE="$S/keccak.c $S/keccak_rc.S $S/keccak_v2_thumb2.S $S/lsf.c $S/lsf_dev.c"
-arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_STATS=1 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli
-arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_STATS=1 -DLSF_FAULT_HOOK=1 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli_fault
+arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_STATS=1 -DLSF_TEST_HARNESS=1 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli
+arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_STATS=1 -DLSF_TEST_HARNESS=1 -DLSF_FAULT_HOOK=1 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli_fault
 SH
         "$ROOT/scripts/in-rootfs-overlay.sh" "$BUILDER" "$OVERLAY" -b "$ROOT:/app" -b "$OUT/thumb2:/work" -- sh /work/build.sh
         $PY -I "$T/check.py" --cli "$OUT/thumb2/lsf_cli" --run "$QEMU -cpu cortex-m33" --quick

@@ -51,11 +51,11 @@ void app_main(void) {
     (void) lsf_dev_stored_seed(&G_dev, out);
     (void) lsf_dev_public_key(&G_dev, pk);
     r = G_dev.key_status == LSF_KEY_KEYGEN ? lsf_dev_keygen_resume(&G_dev, seed) : lsf_dev_keygen_begin(&G_dev, seed);
-    while (r == LSF_MORE) {
+    while (r == LSF_MORE && lsf_dev_keygen_progress(&G_dev) <= 1000u) {
         r = lsf_dev_keygen_step(&G_dev, 1150);
     }
     r = lsf_dev_sign_begin(&G_dev, seed, m);
-    while (r == LSF_MORE) {
+    while (r == LSF_MORE && lsf_dev_sign_progress(&G_dev) <= 1000u) {
         r = lsf_dev_sign_step(&G_dev, 570);
     }
     if (r == LSF_WAIT && lsf_dev_sign_approve(&G_dev, LSF_APPROVE_TOKEN, m) == LSF_OK) {

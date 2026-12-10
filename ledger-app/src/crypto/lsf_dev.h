@@ -152,6 +152,20 @@ LSF_STATIC_ASSERT(LSF_NODES_PER_PG *LSF_N + 8u <= LSF_PAGE && LSF_KEPT % LSF_TAG
 #define LSF_CM_WALK_RECHECK 1  // bit 0x20 of LSF_CM_FLAGS
 #endif
 
+// The builds of the tests' harnesses (tests/signer/lsf_cli.c natively and under qemu, unit-tests/engine) define
+// LSF_TEST_HARNESS=1: they may switch a countermeasure off, lower the lifetime, arm the fault injector, and have
+// lsf_dev_reset. Every other build is a device build, and a device build that is not a TEST build
+// (LSF_TEST_MODE=1) does not compile unless every countermeasure is in and the lifetime is the scheme's: a build
+// that forgets the marker gets the strict check, not the loose one.
+#ifndef LSF_TEST_HARNESS
+#define LSF_TEST_HARNESS 0
+#endif
+#if !LSF_TEST_MODE && !LSF_TEST_HARNESS                                                                           \
+    && (LSF_CM_TOP_TAGS != 1 || LSF_CM_DOUBLE_MIDDLE != 1 || LSF_CM_DOUBLE_BOTTOM != 1 || LSF_CM_DOUBLE_FORS != 1 \
+        || LSF_CM_COUNTER_RECHECK != 1 || LSF_CM_WALK_RECHECK != 1 || LSF_LIFETIME != 287700u || LSF_FAULT_HOOK)
+#error "a production build has every LSF_CM_* at 1, LSF_LIFETIME at 287,700 and no fault injector"
+#endif
+
 // A test-only fault injector (LSF_FAULT_HOOK, lsf.h: the native tests, and an emulator-only build of the app
 // that is never in dist/: scripts/build.sh fault). When the signer reaches point g_lsf_fault it injects one
 // transient fault, then disarms.
@@ -305,12 +319,16 @@ LSF_STATIC_ASSERT(LSF_ATOM_PRE == LSF_PERMS_LEAF + LSF_H0 && LSF_ATOM_PRE == LSF
 //       written when it is full
 //    3  the last page sealed; the surrogates and the root,      whole           4 + 20; 1 write
 //       then both again, compared
-//    4  the 74 pages read back and checked                      run             4 a page
+//    4  the 74 pages read back and checked; a page of leaves    run             4 a page
+//       that fails: the header "that page's number of pages
+//       done" (3, a write), LSF_ERR_STORE
 //    5  has the key signed? the 32 ring slots, then (only if    run             0 on an erased store; at most
 //       no record above 0 is found) the 1,024 tag kinds; a                      1,056
 //       check only for a record that claims to be this key's.
 //       If it has signed and the ring holds no valid record
-//       of it: LSF_ERR_STORE, and nothing more is written
+//       of it: LSF_ERR_STORE, and nothing more is written.
+//       If it has not signed: LSF_KG_CLEAR, which 6, 7, 8 ask
+//       for (a scan that did not read all its items: FAULT)
 //    6  only if it has not signed: the 32 ring pages cleared    run             0; 32 writes
 //    7  only then: the counter record of 0 written, read back   whole           2; 1 write
 //    8  only then: the 64 pages of empty tag records            run             16 a page; 64 writes
@@ -318,7 +336,8 @@ LSF_STATIC_ASSERT(LSF_ATOM_PRE == LSF_PERMS_LEAF + LSF_H0 && LSF_ATOM_PRE == LSF
 //   10  the counter read from the ring, where a valid record   whole           3, and 1 for each record of
 //       is now certain; the READY header                                        the key in the ring; 1 write
 // In all 568,025 perms and 209 page writes on an erased store (the begin 4 and 1; each page 15,435 and 2; the last
-// unit 12,361 and 136).
+// unit 12,361 and 136). The last unit repeated once its counter record of 0 is in the ring (after sub-step 7) costs
+// 1 perm more: sub-step 5 then checks that record.
 //
 // LSF_SLICE: the budget of one step of the app's commands, about 10 s at 5,800/s.
 #define LSF_SLICE 60000u
@@ -396,6 +415,10 @@ enum {
 };
 #define LSF_KGF_RECORD 0x1u  // sub-step 5: the ring holds a valid record of the key
 #define LSF_KGF_SIGNED 0x2u  // sub-step 5: the key has signed (a record above 0, or a valid tag of it)
+// Sub-step 5's decision "the key has not signed: its ring and its tags may be set up anew", in a word of mixed bits
+// (lsf_dev_t.kg_check): set only at the end of a scan that read all its items, and asked for at the heads of
+// sub-steps 6, 7 and 8, the three that write over a ring or tags.
+#define LSF_KG_CLEAR 0xA569C35Au
 // The checks a signature must have passed before it is released. They are kept twice, lsf_dev_t.u.s.checks
 // and its complement u.s.checks_n, set together by one helper: a test of the bits first requires
 // checks ^ checks_n == 0xFFFFFFFF (the bits sit in RAM for the whole review).
@@ -439,11 +462,13 @@ typedef struct {
     // Key generation's progress, in RAM only (zero outside a key generation; lsf_dev_abort and every way out of
     // an operation zero it): the leaves done in the page in progress, or in sub-step 1 of the last unit; the
     // sub-step of the last unit (LSF_KG_*); the item of a run (a node, a page, a ring slot or a tag, a record);
-    // what sub-step 5 has found (LSF_KGF_*).
+    // what sub-step 5 has found (LSF_KGF_*); during sub-step 5 the items it has read, then LSF_KG_CLEAR if the key
+    // has not signed.
     uint32_t kg_leaf;
     uint32_t kg_sub;
     uint32_t kg_item;
     uint32_t kg_flags;
+    uint32_t kg_check;
     union {
         uint8_t page[LSF_PAGE];  // key generation's page being filled
         struct {
@@ -521,13 +546,20 @@ int lsf_dev_keygen_resume(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]);
 // nothing written after it, if the store shows that the key has signed but holds no valid counter record of it
 // (8.2, sub-step 5). On LSF_OK and on an error the seed is wiped from RAM.
 int lsf_dev_keygen_step(lsf_dev_t *d, uint32_t budget);
+// 0 to 1000: the units done of the 571,160 of a key generation on an erased store (568,025 perms and 209 writes):
+// the begin, the pages done and the leaves of the page in progress, then the last unit's sub-steps, each weighted
+// by its units and by its items done. 1000 when the key is ready; 0 when no key generation is in the store.
+// Monotonic within one run (an abort loses the page in progress, or the last unit's sub-steps). A function of the
+// engine state only; a disturbed progress number gives a value in range, never above 999 before the key is ready.
+uint32_t lsf_dev_keygen_progress(const lsf_dev_t *d);
 
 // ---- signing ----
 // Refuses without a ready key (LSF_ERR_NO_KEY; LSF_ERR_STORE when load_error is LSF_LOAD_RING or
 // LSF_LOAD_RING_SIGNED), at the lifetime (LSF_ERR_LIFETIME), or if `seed` does not derive the stored P
 // (LSF_ERR_SEED); a refusal changes nothing of an operation in progress. Otherwise: does what
 // lsf_dev_abort does, keeps the seed in RAM for the operation, derives SK.prf and the randomizer base (2 perms
-// in all) and wipes SK.prf, LSF_MORE. Nothing is approved. No flash access.
+// in all) and wipes SK.prf, LSF_MORE. Nothing is approved. No flash access. The seed and m are read before anything
+// is wiped: they may point anywhere, also into *d (the same for lsf_dev_keygen_begin and lsf_dev_keygen_resume).
 int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES], const uint8_t m[LSF_MSG_BYTES]);
 // One slice (the slice rule), or one of:
 //   LSF_WAIT  everything that may run before approval is done and the signature is not approved.
@@ -536,7 +568,9 @@ int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES], const u
 //             the signature can be read. The seed and the working values are wiped from RAM.
 //   < 0       an error: everything of the operation is wiped (as lsf_dev_abort), nothing was
 //             released; flash was not written, except when the counter write fails its read-back after a
-//             tag was written (the tag stays: it holds a value that passed every check).
+//             tag was written (the tag stays: it holds a value that passed every check). LSF_ERR_SEQUENCE (no
+//             signature in progress as op says) wipes whatever an operation left too, unless it is a released
+//             signature that can be read (the same for lsf_dev_keygen_step).
 int lsf_dev_sign_step(lsf_dev_t *d, uint32_t budget);
 // Records the user's approval of m: RAM only, no computation, no flash. LSF_OK if a signature is in
 // progress, token == LSF_APPROVE_TOKEN and m equals, byte for byte, the m the begin was given: the
@@ -545,9 +579,18 @@ int lsf_dev_sign_step(lsf_dev_t *d, uint32_t budget);
 // operation is wiped as by lsf_dev_abort. Valid at any time between the begin and the end of the
 // operation.
 int lsf_dev_sign_approve(lsf_dev_t *d, uint32_t token, const uint8_t m[LSF_MSG_BYTES]);
+// 0 to 1000, monotonic, 1000 only at LSF_OK (op == LSF_OP_SIG_READY and the signature can be read); a function of
+// the engine state only: the walk, the FORS leaves, the counter searches, the leaves of the lower trees, the walk
+// run again, TOP and VERIFY, each at its expected cost (a walk of 256 digests, a search of 1,720 counters). A part
+// that runs longer than expected holds its value until it ends; a part that is not run (the middle tree's second
+// build under a tag) is passed over. 0 when no signature is in progress.
+uint32_t lsf_dev_sign_progress(const lsf_dev_t *d);
 // The 5,646 bytes if op == LSF_OP_SIG_READY, the approval word is intact, and the check bits, which
 // must be consistent with their complement, hold LSF_CK_APPROVED and LSF_CK_COUNTED; else NULL.
 const uint8_t *lsf_dev_signature(const lsf_dev_t *d);
 
-// Erases the key, the subtree, the counter and the tags.
+// Erases the key, the subtree, the counter and the tags. Compiled only in TEST builds and in the tests' harnesses
+// (LSF_TEST_HARNESS).
+#if LSF_TEST_MODE || LSF_TEST_HARNESS
 void lsf_dev_reset(lsf_dev_t *d);
+#endif
