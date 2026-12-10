@@ -66,6 +66,47 @@ static bool equal(const uint8_t *a, const uint8_t *b, uint32_t len) {
     return diff == 0;
 }
 
+// ---- The slice rule (lsf_dev.h) ----
+
+// The page writes of the engine: with g_lsf_perms, the clock of a step. Every write to the store goes through
+// store_write.
+static uint32_t g_lsf_writes;
+
+static void store_write(uint32_t off, const uint8_t *src, uint32_t len) {
+    lsf_store_write(off, src, len);
+    g_lsf_writes++;
+}
+
+// One call of a step function: its budget (at least 1) and the clock when it began.
+typedef struct {
+    uint32_t budget;
+    uint32_t perms;
+    uint32_t writes;
+} slice_t;
+
+static void slice_begin(slice_t *sl, uint32_t budget) {
+    sl->budget = budget != 0 ? budget : 1u;  // a budget of 0 is taken as 1
+    sl->perms = g_lsf_perms;
+    sl->writes = g_lsf_writes;
+}
+
+// What the call has done so far, in units: permutations, and LSF_WRITE_COST for each page write.
+static uint32_t slice_done(const slice_t *sl) {
+    return (g_lsf_perms - sl->perms) + LSF_WRITE_COST * (g_lsf_writes - sl->writes);
+}
+
+// The limit of a run: what is left of the budget, at least 1. A saturating subtraction: a `done` above the
+// budget gives 1, never a wrapped value.
+static uint32_t slice_limit(uint32_t budget, uint32_t done) {
+    return budget > done ? budget - done : 1u;
+}
+
+// True if a whole sub-step of `size` units may start: as the first sub-step of the call (nothing is done
+// yet), or if done + size <= budget (written so that the sum cannot wrap).
+static bool slice_fits(uint32_t budget, uint32_t done, uint32_t size) {
+    return done == 0 || (done <= budget && size <= budget - done);
+}
+
 // The first 8 bytes of Keccak-256(tag (4) || P (18, or zeros) || index (4) || data).
 #define CHECK8_PERMS(len) LSF_HASH_PERMS(4u + LSF_N + 4u + (len))
 static void check8(const char tag[4], const uint8_t *P, uint32_t index, const uint8_t *data, uint32_t len,
@@ -131,6 +172,17 @@ LSF_STATIC_ASSERT(
         && LSF_NODES_PER_PG * LSF_PERMS_LEAF + CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N) + CHECK8_PERMS(HDR_DATA)
                == LSF_UNIT_MAX,
     permutations_of_the_store_checks);
+// The sizes the slice rule names (lsf_dev.h), from the same counts. The last sub-step of a signature, at a top
+// leaf's first use: the verification, the tag read, its write (the record read, built, read back) and the
+// counter's (the record built, read back), and the two page writes. A leaf of key generation that ends its
+// page: the leaf, the page's check, the header's, two page writes. A page of 16 tag records and its write.
+LSF_STATIC_ASSERT(
+    LSF_PERMS_VERIFY + 4u * CHECK8_PERMS(2u * LSF_N + 5u) + 2u * CHECK8_PERMS(26u) + 2u * LSF_WRITE_COST
+            == LSF_ATOM_POST
+        && LSF_PERMS_LEAF + CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N) + CHECK8_PERMS(HDR_DATA) + 2u * LSF_WRITE_COST
+               == LSF_ATOM_KEYGEN
+        && LSF_TAGS_PER_PG * CHECK8_PERMS(2u * LSF_N + 5u) + LSF_WRITE_COST == LSF_KG_OVER + 1u,
+    units_of_the_largest_sub_steps);
 
 static void hdr_write(lsf_dev_t *d) {
     uint8_t h[HDR_BYTES];
@@ -149,7 +201,7 @@ static void hdr_write(lsf_dev_t *d) {
     memcpy(h + HDR_ROOT, d->key.root, LSF_N);
     memcpy(h + HDR_SUR, d->sur, sizeof(d->sur));
     check8("LSFH", NULL, d->seq, h, HDR_DATA, h + HDR_DATA);
-    lsf_store_write(LSF_HDR_OFF + (d->seq & 1u) * LSF_PAGE, h, HDR_BYTES);
+    store_write(LSF_HDR_OFF + (d->seq & 1u) * LSF_PAGE, h, HDR_BYTES);
     lsf_wipe(h, sizeof(h));
 }
 
@@ -185,7 +237,7 @@ static uint32_t page_off(uint32_t p) {
 
 static void page_seal_write(lsf_dev_t *d, uint32_t p) {
     check8("LSFT", d->key.P, p, d->u.page, LSF_NODES_PER_PG * LSF_N, d->u.page + LSF_NODES_PER_PG * LSF_N);
-    lsf_store_write(page_off(p), d->u.page, LSF_NODES_PER_PG * LSF_N + 8u);
+    store_write(page_off(p), d->u.page, LSF_NODES_PER_PG * LSF_N + 8u);
 }
 
 static bool page_ok(const lsf_dev_t *d, uint32_t p) {
@@ -249,7 +301,7 @@ static bool ring_write(lsf_dev_t *d, uint32_t count) {
     put_le32(r + 4, count);
     memcpy(r + 8, d->key.root, LSF_N);
     check8("LSFC", d->key.P, slot, r, 26, r + 26);
-    lsf_store_write(LSF_RING_OFF + slot * LSF_PAGE, r, RING_BYTES);
+    store_write(LSF_RING_OFF + slot * LSF_PAGE, r, RING_BYTES);
     return ring_read(d, slot, &back) && back == count;
 }
 
@@ -257,7 +309,7 @@ static bool ring_write(lsf_dev_t *d, uint32_t count) {
 // app 0.6.0 were at these offsets), nothing of it stays.
 static void ring_clear(void) {
     for (uint32_t s = 0; s < LSF_RING_SLOTS; s++) {
-        lsf_store_write(LSF_RING_OFF + s * LSF_PAGE, NULL, LSF_PAGE);
+        store_write(LSF_RING_OFF + s * LSF_PAGE, NULL, LSF_PAGE);
     }
 }
 
@@ -271,7 +323,7 @@ static void ring_clear(void) {
 
 static void tag_clear(void) {
     for (uint32_t p = 0; p < LSF_TAG_PAGES; p++) {
-        lsf_store_write(LSF_TAG_OFF + p * LSF_PAGE, NULL, LSF_PAGE);
+        store_write(LSF_TAG_OFF + p * LSF_PAGE, NULL, LSF_PAGE);
     }
 }
 
@@ -336,7 +388,7 @@ static bool tag_write(const lsf_dev_t *d, uint32_t leaf, const uint8_t root[LSF_
         return false;
     }
     tag_build(d, leaf, TAG_KIND_TAG, root, counter, s);
-    lsf_store_write(tag_off(leaf), s, LSF_TAG_SLOT);
+    store_write(tag_off(leaf), s, LSF_TAG_SLOT);
     return tag_read(d, leaf, back, &bc) == LSF_TAG_VALID && equal(back, root, LSF_N) && bc == counter;
 }
 
@@ -350,7 +402,7 @@ static bool tags_arm(lsf_dev_t *d) {
         for (uint32_t i = 0; i < LSF_TAGS_PER_PG; i++) {
             tag_build(d, p * LSF_TAGS_PER_PG + i, TAG_KIND_EMPTY, zeros, 0, d->u.page + i * LSF_TAG_SLOT);
         }
-        lsf_store_write(LSF_TAG_OFF + p * LSF_PAGE, d->u.page, LSF_PAGE);
+        store_write(LSF_TAG_OFF + p * LSF_PAGE, d->u.page, LSF_PAGE);
     }
     for (uint32_t leaf = 0; leaf < LSF_KEPT; leaf++) {
         if (tag_read(d, leaf, back, &bc) != LSF_TAG_EMPTY) {
@@ -435,10 +487,10 @@ void lsf_dev_init(lsf_dev_t *d) {
 void lsf_dev_reset(lsf_dev_t *d) {
     // The two header pages whole: a header of another format version (app 0.5.0's was 358 bytes) is
     // erased to its last byte too.
-    lsf_store_write(LSF_HDR_OFF, NULL, LSF_PAGE);
-    lsf_store_write(LSF_HDR_OFF + LSF_PAGE, NULL, LSF_PAGE);
+    store_write(LSF_HDR_OFF, NULL, LSF_PAGE);
+    store_write(LSF_HDR_OFF + LSF_PAGE, NULL, LSF_PAGE);
     for (uint32_t p = 0; p < LSF_TREE_PAGES; p++) {
-        lsf_store_write(page_off(p), NULL, LSF_PAGE);
+        store_write(page_off(p), NULL, LSF_PAGE);
     }
     ring_clear();
     tag_clear();
@@ -462,7 +514,9 @@ int lsf_dev_keygen_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]) {
     d->kg_pages = 0;
     hdr_write(d);
     d->op = LSF_OP_KEYGEN;
+#if LSF_STATS
     d->perms_total = g_lsf_perms;
+#endif
     lsf_stack_scrub();
     return LSF_MORE;
 }
@@ -577,11 +631,15 @@ static int keygen_step(lsf_dev_t *d, uint32_t budget) {
             hdr_write(d);
             d->count = ring_count(d);
             d->op = LSF_OP_NONE;
+#if LSF_STATS
             d->perms_total += g_lsf_perms - start;
+#endif
             return LSF_OK;
         }
     } while (g_lsf_perms - start < budget);
+#if LSF_STATS
     d->perms_total += g_lsf_perms - start;
+#endif
     return LSF_MORE;
 }
 
@@ -599,44 +657,73 @@ int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t m[LSF_MSG_BYTES]) {
     }
     lsf_wipe(&d->u, sizeof(d->u));
     lsf_wipe(d->sig, sizeof(d->sig));
-    memset(d->perms_phase, 0, sizeof(d->perms_phase));
     g_lsf_perms = 0;
     memcpy(d->u.s.m, m, LSF_MSG_BYTES);
     // R0, the base of the randomizer: the walk tries R0, R0 + 1, R0 + 2, ... (big-endian, modulo 2^144).
     lsf_rand_init(&d->key, m, d->u.s.R);
     d->u.s.phase = LSF_PH_GRIND;
     d->op = LSF_OP_SIGN;
-    d->perms_phase[LSF_PH_GRIND] += g_lsf_perms;
+#if LSF_STATS
+    memset(d->perms_phase, 0, sizeof(d->perms_phase));
+    d->perms_phase[LSF_PH_GRIND] = g_lsf_perms;
     d->perms_total = g_lsf_perms;
+#endif
     lsf_stack_scrub();
     return LSF_MORE;
 }
 
-// One FORS tree, tree c under the bottom leaf of the index: its 1,024 leaf secrets, read one after the other
-// from ONE SHAKE256 call that this function makes (so a second computation derives them again from the
-// seed), its leaves and nodes, its root into root_out. First computation (to_sig): the opening (the secret,
-// then 10 siblings) into the signature. Second: nothing is kept but the root. 2,183 permutations. False if a
-// secret was missing (cannot happen: the caller refuses the signature).
-static bool fors_tree(lsf_dev_t *d, uint32_t c, bool to_sig, uint8_t root_out[LSF_N]) {
-    lsf_secrets_t sec;
-    lsf_tpl_t     t;
-    uint8_t       secret[LSF_N], leaf[LSF_N];
-    uint32_t      tree, keypair;
-    uint32_t      s = d->u.s.leaves[c];
-    uint8_t      *open = to_sig ? d->sig + LSF_OFF_FORS + c * LSF_FORS_TREE_BYTES : NULL;
-    bool          ok = true;
+// The FORS tree in progress, tree d->u.s.c under the bottom leaf of the index, in runs of leaves. Its 1,024
+// leaf secrets are read one after the other from ONE SHAKE256 call, which the tree's first run makes (so a
+// second computation derives them again from the seed, and no state is ever copied from one tree or one
+// computation to another). First computation (to_sig): the opening (the secret, then 10 siblings) into the
+// signature. Second: nothing is kept but the root. 2,183 permutations a tree.
+//   start   (no tree in progress) the tree's own secrets call (1 permutation) and the tree-hash state;
+//   run     leaves from the next one on, until `limit` permutations are done in this run or the tree is
+//           complete: a leaf is its secret, its hash and the nodes it completes;
+//   end     (the 1,024th leaf) the root into root_out; the state of the secrets call is wiped.
+// Between two runs the tree-hash state (d->u.s.th) and the state of the secrets call (d->u.s.fs, SECRET) stay
+// in *d: a run never derives them again, so the permutations of a tree do not depend on how it is cut.
+// Returns 1 when the tree is complete, 0 when it is not, LSF_ERR_FAULT if the carried state is not that of a
+// tree in progress (the caller refuses the signature, which wipes it).
+static int fors_run(lsf_dev_t *d, bool to_sig, uint8_t root_out[LSF_N], uint32_t limit) {
+    lsf_tpl_t t;
+    uint8_t   secret[LSF_N], leaf[LSF_N];
+    uint32_t  tree, keypair, given;
+    uint32_t  c = d->u.s.c, start = g_lsf_perms;
+    uint32_t  s;
+    uint8_t  *open;
+    bool      ok = true;
+    if (c >= LSF_K) {
+        return LSF_ERR_FAULT;
+    }
+    s = d->u.s.leaves[c];
+    open = to_sig ? d->sig + LSF_OFF_FORS + c * LSF_FORS_TREE_BYTES : NULL;
     lsf_position(d->u.s.idx, 0, &tree, &keypair);
-    if (c == 0) {
-        fault_absorb_at(to_sig ? LSF_FP_FORS_ABSORB : LSF_FP_FORS_ABSORB2);
+    if (d->u.s.fors_on == 0) {
+        if (c == 0) {
+            fault_absorb_at(to_sig ? LSF_FP_FORS_ABSORB : LSF_FP_FORS_ABSORB2);
+        }
+        lsf_fors_secrets(&d->u.s.fs, &d->key, tree, keypair, c);
+        lsf_treehash_init(&d->u.s.th, LSF_A, s, c);
+        if (c == 0) {
+            fault_secrets_at(to_sig ? LSF_FP_FORS_SECRETS : LSF_FP_FORS_SECRETS2);
+        }
+        d->u.s.fors_on = 1;
     }
-    lsf_fors_secrets(&sec, &d->key, tree, keypair, c);
-    lsf_tpl_init(&t, d->key.P, 0, tree, LSF_AT_FORS_TREE, keypair);
-    lsf_treehash_init(&d->u.s.th, LSF_A, s, c);
-    if (c == 0) {
-        fault_secrets_at(to_sig ? LSF_FP_FORS_SECRETS : LSF_FP_FORS_SECRETS2);
+    // The carried state must be that of this tree at its next leaf: the tree-hash state a FORS tree's, this
+    // tree's (its number, its opened leaf), not complete, and the secrets call at the secret of that leaf (what
+    // is left, and where in its block of output it stands). It costs nothing, and a disturbed state never
+    // reads a wrong secret into a tree.
+    given = d->u.s.th.next * LSF_N;
+    if (d->u.s.th.height != LSF_A || d->u.s.th.next >= (1u << LSF_A) || d->u.s.th.base != c || d->u.s.th.target != s
+        || d->u.s.fs.left != ((1u << LSF_A) - d->u.s.th.next) * LSF_N
+        || d->u.s.fs.pos != (given == 0 ? 0u : (given - 1u) % LSF_RATE + 1u)) {
+        return LSF_ERR_FAULT;
     }
-    for (uint32_t j = 0; j < (1u << LSF_A); j++) {
-        ok = lsf_secrets_next(&sec, secret) && ok;
+    lsf_tpl_init(&t, d->key.P, 0, tree, LSF_AT_FORS_TREE, keypair);  // the node template, at no permutation
+    do {
+        uint32_t j = d->u.s.th.next;
+        ok = lsf_secrets_next(&d->u.s.fs, secret) && ok;
         if (open != NULL && j == s) {
             memcpy(open, secret, LSF_N);
         }
@@ -645,11 +732,19 @@ static bool fors_tree(lsf_dev_t *d, uint32_t c, bool to_sig, uint8_t root_out[LS
             leaf[0] ^= 1u;
         }
         lsf_treehash_push(&d->u.s.th, &t, leaf, open != NULL ? open + LSF_N : NULL);
+    } while (ok && d->u.s.th.next < (1u << LSF_A) && g_lsf_perms - start < limit);
+    lsf_wipe(secret, sizeof(secret));
+    lsf_wipe(leaf, sizeof(leaf));
+    if (!ok) {
+        return LSF_ERR_FAULT;  // a secret was missing (cannot happen after the test above)
+    }
+    if (d->u.s.th.next < (1u << LSF_A)) {
+        return 0;
     }
     memcpy(root_out, d->u.s.th.node[0], LSF_N);
-    lsf_wipe(secret, sizeof(secret));
-    lsf_secrets_wipe(&sec);
-    return ok;
+    lsf_secrets_wipe(&d->u.s.fs);  // lsf_secrets_next has wiped it with the last secret; again
+    d->u.s.fors_on = 0;
+    return 1;
 }
 
 // After the least counter of the current layer is found (and found again): the counter into the
@@ -670,6 +765,8 @@ static void layer_done(lsf_dev_t *d) {
     d->u.s.phase = LSF_PH_COUNTER;
 }
 
+// An error ends the signature: its buffer and all of its working state are wiped, the carried state of a
+// FORS tree's secrets call with them (it is inside the union).
 static void fail(lsf_dev_t *d) {
     lsf_wipe(d->sig, sizeof(d->sig));
     lsf_wipe(&d->u, sizeof(d->u));
@@ -681,20 +778,42 @@ static void fail(lsf_dev_t *d) {
     (LSF_CK_TOP_LEAF | (LSF_CM_DOUBLE_FORS ? LSF_CK_FORS : 0u) | (LSF_CM_DOUBLE_BOTTOM ? LSF_CK_BOTTOM : 0u) \
      | (LSF_CM_COUNTER_RECHECK ? LSF_CK_COUNTER0 * 7u : 0u))
 
-// One unit of signing; returns LSF_MORE, LSF_OK (the signature is ready) or an error. The bounds
-// at the head of each phase cannot fail in a correct run: they keep a disturbed state from walking
-// out of the buffers.
-static int sign_unit(lsf_dev_t *d) {
+// The counters of one run of a layer's search, whatever its limit.
+#define COUNTER_RUN 4096u
+
+// What the slice rule takes for the size of the sub-step of a phase, in units: 0 for a run (it is given a
+// limit), the largest of its kind for a whole sub-step (lsf_dev.h).
+static uint32_t sign_whole_size(uint32_t phase) {
+    switch (phase) {
+        case LSF_PH_TREE:
+        case LSF_PH_TREE2:
+            return LSF_ATOM_PRE;
+        case LSF_PH_TOP:
+            return LSF_PERMS_LEAF;
+        case LSF_PH_VERIFY:
+            return LSF_ATOM_POST;
+        default:
+            return 0;
+    }
+}
+
+// One sub-step of signing (lsf_dev.h): a run, which stops at `limit` permutations (at least 1), or a whole
+// sub-step. Returns LSF_MORE, LSF_OK (the signature is ready) or an error. The bounds at the head of each
+// phase cannot fail in a correct run: they keep a disturbed state from walking out of the buffers.
+static int sign_substep(lsf_dev_t *d, uint32_t limit) {
     uint32_t tree, leaf;
     switch (d->u.s.phase) {
         case LSF_PH_GRIND: {
             lsf_digest_t dg;
+            uint32_t     run = limit < LSF_GRIND_UNIT ? limit : LSF_GRIND_UNIT;
             if (fault_at(LSF_FP_WALK)) {
                 d->u.s.R[0] ^= 1u;  // test only: the walk goes on from another randomizer (no check sees it)
             }
+            // The digest's context is built again at every run, at no permutation; R and the count of misses
+            // are the walk's state.
             lsf_digest_init(&dg, d->key.P, d->key.root, d->u.s.m);
-            // A run of attempts (one permutation each), at most LSF_GRIND_UNIT (4,096) per unit.
-            for (uint32_t n = 0; n < LSF_GRIND_UNIT; n++) {
+            // A run of digests (one permutation each): at most `limit`, and at most LSF_GRIND_UNIT (4,096).
+            for (uint32_t n = 0; n < run; n++) {
                 lsf_digest(&dg, d->u.s.R, &d->u.s.idx, d->u.s.leaves);
                 if (lsf_index_kept(d->u.s.idx)) {
                     memcpy(d->sig, d->u.s.R, LSF_N);
@@ -721,14 +840,17 @@ static int sign_unit(lsf_dev_t *d) {
             }
             return LSF_MORE;
         }
-        case LSF_PH_FORS:
+        case LSF_PH_FORS: {
+            // A run of leaves of the current FORS tree.
+            int done;
             if (d->u.s.c >= LSF_K) {
                 return LSF_ERR_FAULT;
             }
-            if (!fors_tree(d, d->u.s.c, true, d->u.s.roots + d->u.s.c * LSF_N)) {
+            done = fors_run(d, true, d->u.s.roots + d->u.s.c * LSF_N, limit);
+            if (done < 0) {
                 return LSF_ERR_FAULT;
             }
-            if (++d->u.s.c == LSF_K) {
+            if (done == 1 && ++d->u.s.c == LSF_K) {
                 lsf_position(d->u.s.idx, 0, &tree, &leaf);
                 lsf_fors_key(d->key.P, tree, leaf, d->u.s.roots, d->u.s.msg);
                 d->u.s.layer = 0;
@@ -740,17 +862,20 @@ static int sign_unit(lsf_dev_t *d) {
                 }
             }
             return LSF_MORE;
+        }
         case LSF_PH_FORS2: {
-            // The FORS key again, from 16 trees built again from secrets derived again: the bottom key
-            // signs it only if both agree.
+            // The FORS key again, from 16 trees built again from secrets derived again (each tree makes its
+            // own secrets call, as in the first computation): the bottom key signs it only if both agree.
             uint8_t again[LSF_N];
+            int     done;
             if (d->u.s.c >= LSF_K || d->u.s.layer != 0) {
                 return LSF_ERR_FAULT;
             }
-            if (!fors_tree(d, d->u.s.c, false, d->u.s.roots2 + d->u.s.c * LSF_N)) {
+            done = fors_run(d, false, d->u.s.roots2 + d->u.s.c * LSF_N, limit);
+            if (done < 0) {
                 return LSF_ERR_FAULT;
             }
-            if (++d->u.s.c < LSF_K) {
+            if (done == 0 || ++d->u.s.c < LSF_K) {
                 return LSF_MORE;
             }
             lsf_position(d->u.s.idx, 0, &tree, &leaf);
@@ -767,7 +892,9 @@ static int sign_unit(lsf_dev_t *d) {
                 return LSF_ERR_FAULT;
             }
             lsf_position(d->u.s.idx, d->u.s.layer, &tree, &leaf);
-            if (!lsf_wots_counter(d->key.P, d->u.s.layer, tree, leaf, d->u.s.msg, &d->u.s.counter, 4096u, d->u.s.x)) {
+            // A run of counters (one permutation each): at most `limit`, and at most COUNTER_RUN.
+            if (!lsf_wots_counter(d->key.P, d->u.s.layer, tree, leaf, d->u.s.msg, &d->u.s.counter,
+                                  limit < COUNTER_RUN ? limit : COUNTER_RUN, d->u.s.x)) {
                 if (d->u.s.counter >= LSF_MAX_GRIND) {
                     return LSF_ERR_CEILING;
                 }
@@ -790,14 +917,14 @@ static int sign_unit(lsf_dev_t *d) {
             return LSF_MORE;
         case LSF_PH_RECHECK: {
             // The search again from 0: it must first succeed at the same counter, with the same digits.
-            uint32_t left;
+            uint32_t left, run = limit < COUNTER_RUN ? limit : COUNTER_RUN;
             if (d->u.s.layer >= LSF_LAYERS || d->u.s.counter2 > d->u.s.counter) {
                 return LSF_ERR_FAULT;
             }
             lsf_position(d->u.s.idx, d->u.s.layer, &tree, &leaf);
             left = d->u.s.counter - d->u.s.counter2 + 1u;
             if (!lsf_wots_counter(d->key.P, d->u.s.layer, tree, leaf, d->u.s.msg, &d->u.s.counter2,
-                                  left < 4096u ? left : 4096u, d->u.s.x2)) {
+                                  left < run ? left : run, d->u.s.x2)) {
                 return d->u.s.counter2 > d->u.s.counter ? LSF_ERR_FAULT : LSF_MORE;
             }
             if (d->u.s.counter2 != d->u.s.counter || !equal(d->u.s.x2, d->u.s.x, LSF_V)) {
@@ -808,8 +935,8 @@ static int sign_unit(lsf_dev_t *d) {
             return LSF_MORE;
         }
         case LSF_PH_TREE: {
-            // A unit: one leaf of this layer's tree (a one-time key, 551 permutations; the leaf of the index
-            // signs on the way) and the nodes it completes. The tree's path goes into the signature: the
+            // A whole sub-step: one leaf of this layer's tree (a one-time key, 551 permutations; the leaf of the
+            // index signs on the way) and the nodes it completes. The tree's path goes into the signature: the
             // tree-hash state must be this layer's, or the path would be written past the layer's bytes.
             lsf_tpl_t t;
             uint8_t   lv[LSF_N];
@@ -988,22 +1115,40 @@ int lsf_dev_sign_step(lsf_dev_t *d, uint32_t budget) {
     return r;
 }
 
+// One slice: sub-steps by the slice rule (lsf_dev.h).
 static int sign_step(lsf_dev_t *d, uint32_t budget) {
-    uint32_t start = g_lsf_perms;
-    int      r;
+    slice_t sl;
+    int     r;
     if (d->op != LSF_OP_SIGN) {
         return LSF_ERR_SEQUENCE;
     }
-    do {
+    slice_begin(&sl, budget);
+    for (;;) {
+        uint32_t done = slice_done(&sl);
+        uint32_t size = sign_whole_size(d->u.s.phase);
+#if LSF_STATS
         uint32_t before = g_lsf_perms, phase = d->u.s.phase;
-        r = sign_unit(d);
+#endif
+        // The call ends as soon as the budget is reached, or the next whole sub-step does not fit.
+        if (done >= sl.budget || (size != 0 && !slice_fits(sl.budget, done, size))) {
+            r = LSF_MORE;
+            break;
+        }
+        r = sign_substep(d, slice_limit(sl.budget, done));
+#if LSF_STATS
         d->perms_phase[phase < LSF_PH_N ? phase : 0] += g_lsf_perms - before;
+#endif
         if (r != LSF_MORE) {
             break;
         }
-    } while (g_lsf_perms - start < budget);
-    d->perms_total += g_lsf_perms - start;
+    }
+#if LSF_STATS
+    d->perms_total += g_lsf_perms - sl.perms;
+#endif
     if (r == LSF_OK) {
+        // The working state of a FORS tree is long gone (its tree ended); nothing of it stays in any case.
+        lsf_secrets_wipe(&d->u.s.fs);
+        d->u.s.fors_on = 0;
         d->op = LSF_OP_SIG_READY;
     } else if (r < 0) {
         fail(d);

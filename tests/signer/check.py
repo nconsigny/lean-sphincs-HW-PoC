@@ -7,10 +7,11 @@ refused; a damaged store refused; a header of another format version or of anoth
 kept when its READY header is lost and its key generation is resumed; the lifetime refusal (a build with
 -DLSF_LIFETIME=3), also then, and at the real limit (a counter record of 287,699 written by the test: one more
 signature, then none), a counter record above the limit read as the limit; the randomizer walk cut into small
-units (a build with -DLSF_GRIND_UNIT=8: a walk is 256 attempts expected, so with the app's unit of 4,096 none of
-the 12 signatures of the keys reaches a second unit), and the vector `long_walk`, whose walk of 4,450 attempts
-crosses a unit of 4,096 in the app's own configuration; a signature that takes 4 steps of the app's own size
-(60,000 permutations), where nearly all take 3.
+runs (a build with -DLSF_GRIND_UNIT=8: a walk is 256 digests expected, so with the app's cap of 4,096 a run none
+of the 12 signatures of the keys reaches a second run inside one step), and the vector `long_walk`, whose walk of
+4,450 digests crosses a run of 4,096 in the app's own configuration; a signature one sub-step a step (budget 1),
+whose steps are counted from the reference's walk and counters; a signature that takes 4 steps of the app's own
+size (60,000 units), where nearly all take 3. (Steps of every other budget: tests/signer/slices.py.)
 
     env/venv/bin/python -I tests/signer/check.py --cli PATH [--run "qemu-arm -cpu cortex-m33"] [--lifetime 3] [--grind-unit 8] [--quick]
 """
@@ -33,7 +34,7 @@ HDR_DATA, HDR_BYTES = 264, 272      # lsf_dev.c: the header's data and its lengt
 HDR_VERSION = 3
 SCHEME_ID = 0x898685D6              # lsf.h, LSF_SCHEME_ID: the first 32 bits of the lean-sphincs commit
 K, LEAVES = ref.K, 1 << ref.LAYERS[0]    # 16 FORS trees; 32 leaves in a lower tree
-SLICE, WALK_UNIT = 60000, 4096      # lsf_dev.h: LSF_SLICE, the app's own step; LSF_GRIND_UNIT, a unit of the walk
+SLICE, WALK_UNIT = 60000, 4096      # lsf_dev.h: LSF_SLICE, the app's own step; LSF_GRIND_UNIT, the cap of a run of the walk
 # A message whose signature under vector key 0, the first under its top leaf, costs 189,678 permutations (its
 # three counter searches try 23,620 counters in all; 5,158 expected): found by a search over 24,000 messages.
 FOUR_STEPS_MESSAGE = hashlib.sha256(b"four apdus 1719").digest() + bytes(4)
@@ -98,6 +99,16 @@ def lose_ready_header(cli):
     return was, cli.cmd("init")
 
 
+def sub_steps(walk, counters, first):
+    """The steps of a signature at budget 1 in a build with every countermeasure, as lsf_cli counts them. A step is
+    then one sub-step (lsf_dev.h, the slice rule): the begin; a digest of the walk (walk misses and the landing);
+    a leaf of a FORS tree (16 trees of 1,024, twice); a counter of a layer's search or of its second run; a
+    one-time key of the bottom tree (32, twice) or of the middle tree (32; twice at a top leaf's first signature);
+    the top key; the verification."""
+    return (1 + (walk + 1) + 2 * K * (1 << ref.A) + sum(2 * (c + 1) for c in counters)
+            + 3 * LEAVES + (LEAVES if first else 0) + 2)
+
+
 def tamper_places(p):
     """A byte in each region of a signature (the parameters' offsets): R, FORS, then per layer the counter, the
     chain values and the path; the top path in the kept subtree, a surrogate, the signature's last byte."""
@@ -115,7 +126,7 @@ def main():
     ap.add_argument("--run", default="")
     ap.add_argument("--lifetime", type=int, default=0, help="the build's LSF_LIFETIME, if lowered for the test")
     ap.add_argument("--grind-unit", type=int, default=0, help="the build's LSF_GRIND_UNIT, if lowered for the test: "
-                    "every vector's walk must then cross units, and every second signature is made one unit a step")
+                    "every vector's walk must then cross runs, and every second signature is made one sub-step a step")
     ap.add_argument("--quick", action="store_true", help="one key only")
     args = ap.parse_args()
     v = json.load(open(os.path.join(HERE, "vectors.json")))
@@ -175,27 +186,25 @@ def main():
         for si, sv in enumerate(k["sigs"]):
             budget, restart = (big, 0) if si % 2 == 0 else (15000, 1)
             if args.grind_unit and si % 2:
-                budget = 1          # a step ends with its first unit: every unit of the walk is a step of its own
+                budget = 1          # a step is one sub-step: every digest of the walk is a step of its own
             out = cli.cmd("sign %s %d %d" % (sv["m"], budget, restart))
             ok = out[0] == "sig" and out[1] == sv["sig"]
             check(ok, "key %d sig %d: equals the reference (walk %d, counters %s; budget %d, reset %d; perms %s, phases %s)"
                   % (ki, si, sv["walk"], sv["counters"], budget, restart, out[3] if ok else "-", " ".join(out[7:16]) if ok else "-"))
             if args.grind_unit and ok:
-                # The walk makes walk + 1 attempts, one permutation each (the phase also counts the randomizer
-                # and the tag read): more than one unit of the build, so the walk was resumed.
+                # The walk makes walk + 1 digests, one permutation each (the phase also counts the randomizer
+                # and the tag read): more than one run of the build, so the walk was resumed, inside one step
+                # when the budget is large.
                 attempts = sv["walk"] + 1
                 units = -(-attempts // args.grind_unit)
                 good, steps = units >= 2 and int(out[7]) == attempts + 2, ", in one step"
                 if budget == 1:
-                    # One unit a step, so the steps count the units, and their number tells the size of the
-                    # walk's unit: sign_begin, the walk, 16 FORS trees twice, per layer a counter search and
-                    # its second run in units of 4,096, 32 leaves of the bottom tree twice and of the middle
-                    # tree once (twice at a top leaf's first signature), the top key, the verification.
+                    # One sub-step a step: the steps count the sub-steps (the walk's are its digests, whatever
+                    # the cap of a run).
                     first = int(out[14]) > 3 * LEAVES * 551 // 2      # the phase "trees again": two trees, not one
-                    expect = (1 + units + 2 * K + sum(2 * (-(-(c + 1) // 4096)) for c in sv["counters"])
-                              + 3 * LEAVES + (LEAVES if first else 0) + 2)
-                    good, steps = good and int(out[5]) == expect, ", each a step of its own (%s steps, expected %d)" % (out[5], expect)
-                check(good, "key %d sig %d: its walk of %d attempts crossed %d units of %d attempts%s"
+                    expect = sub_steps(sv["walk"], sv["counters"], first)
+                    good, steps = good and int(out[5]) == expect, ", each digest a step of its own (%s steps, expected %d)" % (out[5], expect)
+                check(good, "key %d sig %d: its walk of %d digests crossed %d runs of %d digests%s"
                       % (ki, si, attempts, units, args.grind_unit, steps))
             if ok:
                 check(out[-1] == str(si + 1), "key %d sig %d: the counter is %d" % (ki, si, si + 1))
@@ -368,10 +377,10 @@ def main():
     check(out[2] == "0" and out[6] == "0" and not any(bytes.fromhex(cli.cmd("peek 0 %d" % lay["store"])[1])),
           "RESET erases the key and the counter: every byte of the store is zero")
 
-    # How many steps of the app's own size a signature takes. The app answers SIGN's first APDU after the begin
-    # and one step, so its computing APDUs are the steps. A step ends with the first unit that reaches 60,000
-    # permutations, so three steps hold 180,000 or a little more: nearly every signature (152,473 expected at a
-    # top leaf's first signature, 134,807 later). This one costs 189,678 and takes four.
+    # How many steps of the app's own size a signature takes. A step ends when it has done 60,000 units (a run
+    # passes that by at most 14) or when the next whole sub-step would not fit, so three steps hold at most
+    # 180,042 units: nearly every signature (152,473 permutations expected at a top leaf's first signature,
+    # 134,807 later). This one costs 189,678 and takes four.
     k0 = v["keys"][0]
     out = cli.cmd("keygen %s %d 0" % (k0["seed"], big))
     out = cli.cmd("sign %s %d 0" % (FOUR_STEPS_MESSAGE.hex(), SLICE))
@@ -381,8 +390,8 @@ def main():
           "a signature of %s permutations (its counter searches are long), in steps of the app's own size: %d steps, verified by "
           "ref.py%s" % (out[3] if ok else "-", steps, "" if cm == ["1"] * 5 else " (a build without every countermeasure: other counts)"))
 
-    # A walk longer than one unit of the app's own size: the vector `long_walk` (another key; 4,450 attempts).
-    # In steps of the app's own size, then one unit a step: the walk is then several steps of its own.
+    # A walk longer than one run of the app's own size: the vector `long_walk` (another key; 4,450 digests).
+    # In steps of the app's own size, then one sub-step a step: every digest of the walk is then a step.
     lw = v["long_walk"]
     unit = args.grind_unit or WALK_UNIT
     units = -(-lw["attempts"] // unit)
@@ -393,15 +402,13 @@ def main():
         ok = out[0] == "sig" and out[1] == lw["sig"]
         # the walk's phase: the randomizer, one permutation an attempt, the tag read
         good = ok and lw["attempts"] > WALK_UNIT and units >= 2 and int(out[7]) == lw["attempts"] + 1 + (cm[0] == "1")
-        how = ("in steps of the app's own size (%s steps)" if budget == SLICE else "one unit a step (%s steps and the begin)") % (int(out[5]) - 1 if ok else "-")
+        how = ("in steps of the app's own size (%s steps)" if budget == SLICE else "one sub-step a step (%s steps and the begin)") % (int(out[5]) - 1 if ok else "-")
         if budget == 1 and ok and cm == ["1"] * 5:
-            # One unit a step (the second signature of this message: its top leaf has signed, so the middle tree
-            # is built once): the begin, the units of the walk, 16 FORS trees twice, per layer a counter search
-            # and its second run in units of 4,096, 32 leaves of the bottom tree twice and of the middle tree
-            # once, the top key, the verification.
-            expect = 1 + units + 2 * K + sum(2 * (-(-(c + 1) // 4096)) for c in lw["counters"]) + 3 * LEAVES + 2
-            good, how = good and int(out[5]) == expect, "one unit a step (%s steps, expected %d)" % (out[5], expect)
-        check(good, "long_walk: equals the reference, %s; its walk of %s attempts crossed %d units of %s attempts (the walk's "
+            # One sub-step a step (the second signature of this message: its top leaf has signed, so the middle
+            # tree is built once).
+            expect = sub_steps(lw["attempts"] - 1, lw["counters"], False)
+            good, how = good and int(out[5]) == expect, "one sub-step a step (%s steps, expected %d)" % (out[5], expect)
+        check(good, "long_walk: equals the reference, %s; its walk of %s digests crossed %d runs of %s digests (the walk's "
               "phase: %s permutations)" % (how, f"{lw['attempts']:,}", units, f"{unit:,}", out[7] if ok else "-"))
     cli.close()
     return finish()

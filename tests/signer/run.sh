@@ -19,13 +19,28 @@
 #   Cortex-M33 Thumb-2 with the assembly Keccak, under qemu-arm (needs env/builder and env/arch; skipped loudly
 #   without them; LSF_THUMB2=0 skips it): the same
 #
-# THE DEVICE STAGES (lsf_dev.c over lsf.c, through tests/signer/lsf_cli.c; check.py, faults.py, oldstore.py):
+# THE DEVICE STAGES (lsf_dev.c over lsf.c, through tests/signer/lsf_cli.c; check.py, slices.py, faults.py,
+# oldstore.py). Every build of lsf_cli has the signer's statistics (-DLSF_STATS=1) but one:
 #   native, -O2 with every warning an error            all keys, signatures, steps and resets, the store checks
 #                                                      (the counter at the real limit and a counter record
 #                                                      above it among them), a signature of 4 steps of the
-#                                                      app's own size, and the vector long_walk: a walk of
-#                                                      4,450 attempts, which crosses a unit of 4,096
+#                                                      app's own size, one of a sub-step a step, and the
+#                                                      vector long_walk: a walk of 4,450 digests, which
+#                                                      crosses a run of 4,096
 #   native, AddressSanitizer + UBSan                   the same
+#   native, slices (tests/signer/slices.py)            a signature in steps of EVERY budget from 1 to 5,000, of
+#                                                      very large ones and of a budget drawn for every step:
+#                                                      the vector's bytes, the same permutations in every
+#                                                      phase, no step beyond the bound of the slice rule
+#                                                      (lsf_dev.h), the steps a model of the rule gives;
+#                                                      nothing written before the last sub-step; the carried
+#                                                      state of a FORS tree's secrets call wiped at the end of
+#                                                      its tree, by an error and by a new begin, and refused
+#                                                      when disturbed. LSF_SWEEP=N: budgets 1 to N (0: none).
+#                                                      Without the sweep (--quick) also under ASan+UBSan, with
+#                                                      LSF_GRIND_UNIT=8 and under qemu
+#   native, LSF_STATS=0                                the signer as the app's default build has it, without
+#                                                      the statistics: slices.py --quick
 #   native, stores of app 0.5.0 and of app 0.6.0 (tests/signer/oldstore.py)   the two older signers (h = 34,
 #                                                      22 + 6 + 6; h = 28, 16 + 6 + 6) are built from git, their
 #                                                      stores given to this signer: no key, nothing signed, a key
@@ -35,10 +50,10 @@
 #                                                      (a full clone); without them the script stops there.
 #                                                      LSF_OLDSTORE=0 leaves these checks out, loudly.
 #   native, LSF_LIFETIME=3                             the counter refuses the 4th signature, also after a reset
-#   native, LSF_GRIND_UNIT=8                           the randomizer walk in units of 8 attempts in place of 4,096
-#                                                      (the walk is 256 attempts expected, so of the vectors only
-#                                                      long_walk reaches a second unit of the app's size): every
-#                                                      vector's walk crosses units, and steps; also under ASan+UBSan
+#   native, LSF_GRIND_UNIT=8                           the randomizer walk in runs of 8 digests in place of 4,096
+#                                                      (the walk is 256 digests expected, so of the vectors only
+#                                                      long_walk reaches a second run of the app's size): every
+#                                                      vector's walk crosses runs, and steps; also under ASan+UBSan
 #   native, fault injection (tests/signer/faults.py)   with the test-only injector (-DLSF_FAULT_HOOK=1): every
 #                                                      injected fault refused (wrong leaves, skipped counters,
 #                                                      disturbed squeezes and absorbs of secrets calls, second
@@ -53,10 +68,11 @@
 #                                                      (a first-use fault recorded: that leaf refuses from then
 #                                                      on), no tags (the middle tree twice at every signature).
 #                                                      Each variant also reproduces the vectors.
-#   native, mutants (tests/signer/mutants.py)          21 copies of the signer with one check or one second
-#                                                      computation taken out: each must make its test fail
-#                                                      (and the copy without a change pass). LSF_MUTANTS=0
-#                                                      leaves this out, loudly.
+#   native, mutants (tests/signer/mutants.py)          30 copies of the signer with one check, one second
+#                                                      computation, one limit of the slice rule or one wipe
+#                                                      taken out: each must make its test fail (and the copy
+#                                                      without a change pass). LSF_MUTANTS=0 leaves this out,
+#                                                      loudly.
 #   Cortex-M33 Thumb-2 with the assembly Keccak, under qemu-arm (needs env/builder and env/arch, as
 #   legacy-p99r/tests/native/ls_dev_check.sh; skipped loudly without them). The two builds run inside the
 #   builder image through scripts/in-rootfs-overlay.sh, with the writable layer $LSF_OVERLAY (default
@@ -73,6 +89,8 @@ CC="${CC:-gcc}"
 mkdir -p "$OUT"
 SRC="$T/lsf_cli.c $S/lsf.c $S/lsf_dev.c $S/keccak.c"
 WARN="-std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror"
+STATS="-DLSF_STATS=1"       # the builds of lsf_cli: the signer's own permutation counts, as a TEST build of the app
+SAN="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
 NOT_RUN=""
 SCHEME_ONLY=0
 case "${1:-}" in
@@ -146,35 +164,48 @@ oldstore() {  # oldstore <oldstore.py arguments>: the checks on stores of app 0.
 }
 
 echo "== native, -O2"
-$CC $WARN -O2 -I "$S" $SRC -o "$OUT/lsf_cli"
+$CC $WARN $STATS -O2 -I "$S" $SRC -o "$OUT/lsf_cli"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli"
 echo "== native, AddressSanitizer and UBSan"
-$CC $WARN -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -I "$S" $SRC -o "$OUT/lsf_cli_san"
+$CC $WARN $STATS $SAN -I "$S" $SRC -o "$OUT/lsf_cli_san"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_san" --quick
+SWEEP="${LSF_SWEEP:-5000}"
+echo "== native, slices: every budget from 1 to $SWEEP, the slice rule's bound, the carried state of a FORS tree"
+$PY -I "$T/slices.py" --cli "$OUT/lsf_cli" --sweep "$SWEEP"
+if [ "$SWEEP" -lt 5000 ]; then
+    echo "SKIPPED: the budgets above $SWEEP of the sweep from 1 to 5,000 (LSF_SWEEP=$SWEEP)"
+    NOT_RUN="${NOT_RUN:+$NOT_RUN, }the budgets above $SWEEP of the sweep (LSF_SWEEP=$SWEEP)"
+fi
+echo "== native, slices under AddressSanitizer and UBSan"
+$PY -I "$T/slices.py" --cli "$OUT/lsf_cli_san" --quick
+echo "== native, LSF_STATS=0: the signer as the app's default build has it, without the statistics"
+$CC $WARN -O2 -I "$S" $SRC -o "$OUT/lsf_cli_nostats"
+$PY -I "$T/slices.py" --cli "$OUT/lsf_cli_nostats" --quick
 echo "== native, stores written by app 0.5.0 (22 + 6 + 6) and app 0.6.0 (16 + 6 + 6)"
 oldstore --cli "$OUT/lsf_cli"
 echo "== native, stores written by app 0.5.0 and app 0.6.0, under AddressSanitizer and UBSan"
 oldstore --cli "$OUT/lsf_cli_san"
 echo "== native, LSF_LIFETIME=3"
-$CC $WARN -O2 -DLSF_LIFETIME=3u -I "$S" $SRC -o "$OUT/lsf_cli_life3"
+$CC $WARN $STATS -O2 -DLSF_LIFETIME=3u -I "$S" $SRC -o "$OUT/lsf_cli_life3"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_life3" --lifetime 3
-echo "== native, LSF_GRIND_UNIT=8: the randomizer walk in units of 8 attempts"
-$CC $WARN -O2 -DLSF_GRIND_UNIT=8u -I "$S" $SRC -o "$OUT/lsf_cli_grind8"
+echo "== native, LSF_GRIND_UNIT=8: the randomizer walk in runs of 8 digests"
+$CC $WARN $STATS -O2 -DLSF_GRIND_UNIT=8u -I "$S" $SRC -o "$OUT/lsf_cli_grind8"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_grind8" --grind-unit 8
+$PY -I "$T/slices.py" --cli "$OUT/lsf_cli_grind8" --quick
 echo "== native, LSF_GRIND_UNIT=8 under AddressSanitizer and UBSan"
-$CC $WARN -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -DLSF_GRIND_UNIT=8u -I "$S" $SRC -o "$OUT/lsf_cli_grind8_san"
+$CC $WARN $STATS $SAN -DLSF_GRIND_UNIT=8u -I "$S" $SRC -o "$OUT/lsf_cli_grind8_san"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_grind8_san" --grind-unit 8 --quick
 echo "== native, fault injection (every countermeasure)"
-$CC $WARN -O2 -DLSF_FAULT_HOOK=1 -I "$S" $SRC -o "$OUT/lsf_cli_fault"
+$CC $WARN $STATS -O2 -DLSF_FAULT_HOOK=1 -I "$S" $SRC -o "$OUT/lsf_cli_fault"
 $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_fault"
 echo "== native, fault injection under AddressSanitizer and UBSan"
-$CC $WARN -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -DLSF_FAULT_HOOK=1 -I "$S" $SRC -o "$OUT/lsf_cli_fault_san"
+$CC $WARN $STATS $SAN -DLSF_FAULT_HOOK=1 -I "$S" $SRC -o "$OUT/lsf_cli_fault_san"
 $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_fault_san"
 variant() {  # variant <name> <faults.py option> <defines...>: the vectors, then the faults
     local name="$1" opt="$2"
     shift 2
     echo "== native, variant: $name"
-    $CC $WARN -O2 -DLSF_FAULT_HOOK=1 "$@" -I "$S" $SRC -o "$OUT/lsf_cli_$opt"
+    $CC $WARN $STATS -O2 -DLSF_FAULT_HOOK=1 "$@" -I "$S" $SRC -o "$OUT/lsf_cli_$opt"
     $PY -I "$T/check.py" --cli "$OUT/lsf_cli_$opt" --quick >/dev/null || { echo "FAIL  the vectors differ in this variant"; exit 1; }
     echo "PASS  the vectors are the same (honest signatures do not change)"
     $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_$opt" "--$opt"
@@ -183,7 +214,7 @@ variant "every countermeasure compiled out" off -DLSF_CM_TOP_TAGS=0 -DLSF_CM_DOU
 variant "no double middle (tags only)" no-middle -DLSF_CM_DOUBLE_MIDDLE=0
 variant "no tags (double middle at every signature)" no-tags -DLSF_CM_TOP_TAGS=0
 if [ "${LSF_MUTANTS:-1}" = 1 ]; then
-    echo "== native, mutants: the signer with one check or one second computation taken out must fail its test"
+    echo "== native, mutants: the signer with one check, one second computation, one limit or one wipe taken out must fail its test"
     $PY -I "$T/mutants.py" --out "$OUT/mutants" --cc "$CC"
 else
     echo "SKIPPED: the mutants (LSF_MUTANTS=0)"
@@ -210,11 +241,12 @@ arm-none-eabi-size /tmp/o/lsf.o /tmp/o/lsf_dev.o | awk 'NR > 1 {printf "  %-12s 
 echo "largest stack frames, bytes (arm-none-eabi-gcc -Os):"
 cat /tmp/o/lsf*.su | awk -F'\t' '{print "  " $2, $1}' | sort -k1,1 -rn | head -8
 CORE="$S/keccak.c $S/keccak_thumb2.S $S/keccak_v2_thumb2.S $S/lsf.c $S/lsf_dev.c"
-arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli
-arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_FAULT_HOOK=1 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli_fault
+arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_STATS=1 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli
+arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_STATS=1 -DLSF_FAULT_HOOK=1 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli_fault
 SH
         "$ROOT/scripts/in-rootfs-overlay.sh" "$BUILDER" "$OVERLAY" -b "$ROOT:/app" -b "$OUT/thumb2:/work" -- sh /work/build.sh
         $PY -I "$T/check.py" --cli "$OUT/thumb2/lsf_cli" --run "$QEMU -cpu cortex-m33" --quick
+        $PY -I "$T/slices.py" --cli "$OUT/thumb2/lsf_cli" --run "$QEMU -cpu cortex-m33" --quick
         $PY -I "$T/faults.py" --cli "$OUT/thumb2/lsf_cli_fault" --run "$QEMU -cpu cortex-m33"
         oldstore --cli "$OUT/thumb2/lsf_cli" --run "$QEMU -cpu cortex-m33"
     fi

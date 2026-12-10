@@ -18,11 +18,23 @@ Work towards app 0.8.0, the full app of `doc/DESIGN.md`. The app itself is still
   image runs with a private writable layer (`env/full-app/overlay`)
 - `scripts/build.sh` writes to `$LSF_OUT_DIR` in place of `dist/` when it is set
 - `.clang-format`, `.yamllint.yml`, `.git-blame-ignore-revs`, `unit-tests/CMakeLists.txt` (cmocka)
+- Signing engine: the slice rule of `lsf_dev_sign_step` (`LSF_WRITE_COST`, `LSF_RUN_OVER`, `LSF_ATOM_PRE`,
+  `LSF_ATOM_POST`); `LSF_STATS`, which the default build leaves out with its fields of `lsf_dev_t`
+- `tests/signer/slices.py`: a signature at every budget from 1 to 5,000 is the vector's, costs the same
+  permutations, and no step passes the rule's bound; nine mutants of the slice rule and of the carried
+  state (30 in all)
 
 ### Changed
 
 - `ledger-app/src` formatted once with `.clang-format`; both builds are byte for byte the same
 - `ledger-app/Makefile` creates `glyphs/`, so that a fresh clone builds with a plain `make`
+- Signing engine: a step runs sub-steps and honours its budget. The walk, the counter searches and their
+  second runs stop at what is left of the budget; a FORS tree advances by leaves and keeps the SHAKE256
+  state of its secrets call (208 bytes, secret, wiped at the end of its tree, by an error and by a new
+  begin) in `lsf_dev_t` between two steps; one-time keys stay whole. Signatures and permutation counts
+  are those of 0.7.0 for every budget. `lsf_dev_t` grows from 6,992 to 7,204 bytes with the statistics
+  (7,164 without)
+- `tests/signer/run.sh` builds its Thumb-2 parts through `scripts/in-rootfs-overlay.sh`
 
 ### Removed
 

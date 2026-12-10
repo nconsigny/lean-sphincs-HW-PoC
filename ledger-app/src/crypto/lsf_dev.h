@@ -171,19 +171,66 @@ enum {
 extern uint32_t g_lsf_fault;
 #endif
 
-// Permutations of one step unless the caller asks for fewer: about 10 s at 5,800/s. A step does
-// whole units and ends with the first unit that reaches its budget (so it always does one unit, and
-// passes the budget by less than one unit). The largest unit is one page of 28 leaves at key
-// generation (LSF_UNIT_MAX = 15,435 permutations: 28 one-time keys of 551, the page's check, the header's);
-// in signing, a run of LSF_GRIND_UNIT attempts of the walk and the tag read (4,097), or a run of 4,096
-// counters; a FORS tree is 2,183.
+// Statistics for the tests (the totals and the nine phase columns that a TEST build's GET_STATS answers): 1
+// in TEST builds and in the native tests, 0 in the default build, whose lsf_dev_t does not have the fields.
+#ifndef LSF_STATS
+#define LSF_STATS LSF_TEST_MODE
+#endif
+
+// A budget counts perms, and LSF_WRITE_COST for each page write ("units").
+#define LSF_WRITE_COST  15u   // a page write was measured at about 2.5 ms (README.md)
+#define LSF_RUN_OVER    14u   // a run passes its limit by at most this: the last FORS leaf, FORS key
+#define LSF_ATOM_PRE    556u  // largest whole sub-step before the top layer: a lower-tree leaf, 5 nodes
+#define LSF_ATOM_POST   865u  // from the top layer on: verification and commit at a first use, two writes
+#define LSF_ATOM_KEYGEN 588u  // key generation: a leaf, its page's check, the header's, two writes
+#define LSF_KG_OVER     30u  // a run of key generation's last unit: a page of tag records, a write
+LSF_STATIC_ASSERT(LSF_RUN_OVER == 1u + LSF_A + LSF_PERMS_FORS_KEY,
+                  a_run_ends_with_a_leaf_its_10_nodes_and_the_fors_key);
+LSF_STATIC_ASSERT(LSF_ATOM_PRE == LSF_PERMS_LEAF + LSF_H0 && LSF_ATOM_PRE == LSF_PERMS_LEAF + LSF_H1,
+                  a_lower_tree_leaf_completes_at_most_5_nodes);
+
+// THE SLICE RULE of lsf_dev_sign_step. A call runs sub-steps (below) and counts what they do in `done`
+// (units). A RUN (walk digests, counters, FORS leaves) is given the limit
+//     budget > done ? budget - done : 1          (a saturating subtraction: it cannot wrap)
+// and stops at it. A WHOLE sub-step (a one-time key, TOP, VERIFY) is started only as the first sub-step of
+// the call, or if done + its size <= budget. The call ends with LSF_MORE as soon as done >= budget or the
+// next whole sub-step does not fit. A budget of 0 is taken as 1. Hence one call does at most
+//     max(budget + LSF_RUN_OVER, LSF_ATOM_PRE)    units if it runs neither TOP nor VERIFY,
+//     max(budget + LSF_RUN_OVER, LSF_ATOM_POST)   units in any case.
+// No state of a secrets call is derived again when a run resumes: NOTHING COMPUTED, AND NO PERM COUNT,
+// DEPENDS ON THE BUDGETS. The stack is scrubbed (LSF_SCRUB_BYTES) at the end of every call.
+//
+// The sub-steps of a signature, in the order they run (the enumeration LSF_PH_* is not in that order):
+//   GRIND            run     the digests of the randomizer walk, 1 perm each; the landing also reads the top
+//                            leaf's tag (1). At most LSF_GRIND_UNIT digests in one run.
+//   FORS, FORS2      run     leaves of the current FORS tree: a leaf is 1 to 12 perms (its hash, the nodes it
+//                            completes, a squeeze when a 136-byte block of secrets is used up; the first leaf
+//                            also the absorb of the tree's secrets call); the 16th tree's last leaf also the
+//                            FORS key (3). A tree is 2,183 perms (2,186). Between two calls the tree-hash state
+//                            and the SHAKE256 state of the tree's secrets call (SECRET, 208 bytes) stay in
+//                            lsf_dev_t; the state is wiped when its tree ends and on every way out of the
+//                            signature.
+//   COUNTER, RECHECK run     counters of a layer's search and of its second run, 1 perm each
+//   TREE, TREE2      whole   a one-time key of a lower tree and the 0 to 5 nodes it completes: 551 to 556 perms
+//                            (taken as LSF_ATOM_PRE when the rule asks whether it fits)
+//   TOP              whole   the top one-time key, the cached leaf, the path: 551 perms
+//   VERIFY           whole   the verification, the tag, the gate, the two writes: 832 or 835 perms and 1 or 2
+//                            page writes (taken as LSF_ATOM_POST)
+// The order: GRIND, FORS x 16, FORS2 x 16, then for layers 0 and 1 COUNTER, RECHECK, TREE x 32, TREE2 x 32 (the
+// middle tree's only at a top leaf's first signature), then for the top layer COUNTER, RECHECK, TOP, VERIFY.
+//
+// lsf_dev_keygen_step does whole units and ends with the first unit that reaches its budget (so it always does
+// one unit, and passes the budget by less than one unit): a page of 28 leaves (LSF_UNIT_MAX = 15,435
+// permutations: 28 one-time keys of 551, the page's check, the header's) or the last unit.
+//
+// LSF_SLICE: the budget of one step of the app's commands, about 10 s at 5,800/s.
 #define LSF_SLICE    60000u
 #define LSF_UNIT_MAX (LSF_NODES_PER_PG * LSF_PERMS_LEAF + 7u)
 LSF_STATIC_ASSERT(LSF_UNIT_MAX == 15435u, the_largest_unit_is_a_page_of_28_one_time_keys);
-// Attempts of the randomizer walk in one unit of signing (one permutation each). An option for the
-// tests only (tests/signer/run.sh): the walk takes 256 attempts expected, so of the test vectors only
-// the one made for it (long_walk, 4,450 attempts) reaches a second unit of 4,096; with a small unit every
-// walk crosses units and steps. The app's builds use the default.
+// Digests of the randomizer walk in one run (one permutation each): the cap of a run, whatever its limit. An
+// option for the tests only (tests/signer/run.sh): the walk takes 256 digests expected, so of the test
+// vectors only the one made for it (long_walk, 4,450 attempts) reaches a second run of 4,096; with a small cap
+// every walk is resumed, also inside one step. The app's builds use the default.
 #ifndef LSF_GRIND_UNIT
 #define LSF_GRIND_UNIT 4096u
 #endif
@@ -245,8 +292,10 @@ typedef struct {
     uint32_t  seq;
     uint32_t  kg_pages;  // pages of leaves done (0 .. 36) while the key is being made
     uint32_t  count;     // signatures released (the counter ring)
-    uint32_t  perms_total;
-    uint32_t  perms_phase[LSF_PH_N];
+#if LSF_STATS
+    uint32_t perms_total;
+    uint32_t perms_phase[LSF_PH_N];
+#endif
     union {
         uint8_t page[LSF_PAGE];  // key generation's page being filled
         struct {
@@ -265,6 +314,11 @@ typedef struct {
             uint32_t       tag_state, tag_counter;  // the tag as read when the walk ended
             uint32_t       checks;                  // LSF_CK_*
             lsf_treehash_t th;
+            // The FORS tree in progress (LSF_PH_FORS, LSF_PH_FORS2), kept from one step to the next: whether
+            // one is, and the SHAKE256 state of its secrets call. SECRET while the tree is in progress: it
+            // gives every secret of the tree, also those already read (lsf.h). Zero outside a tree.
+            uint32_t      fors_on;
+            lsf_secrets_t fs;
         } s;
     } u;
     uint8_t sig[LSF_SIG_BYTES];
@@ -278,7 +332,9 @@ void lsf_dev_init(lsf_dev_t *d);
 int lsf_dev_keygen_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]);
 int lsf_dev_keygen_step(lsf_dev_t *d, uint32_t budget);
 
-// Signing of a 36-byte message; then steps until LSF_OK, when the signature can be read.
+// Signing of a 36-byte message; then steps (the slice rule above) until LSF_OK, when the signature can be read.
+// An error ends the signature: its buffer and its working state, the carried SHAKE256 state of a FORS tree
+// among them, are wiped, and so they are by a new lsf_dev_sign_begin.
 int            lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t m[LSF_MSG_BYTES]);
 int            lsf_dev_sign_step(lsf_dev_t *d, uint32_t budget);
 const uint8_t *lsf_dev_signature(const lsf_dev_t *d);

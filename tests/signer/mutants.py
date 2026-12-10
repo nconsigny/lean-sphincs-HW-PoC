@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""That the device tests can fail: copies of the signer (ledger-app/src/crypto) with ONE check or ONE second
-computation taken out, each built with lsf_cli and run through the test that must then fail.
+"""That the device tests can fail: copies of the signer (ledger-app/src/crypto) with ONE check, ONE second
+computation, ONE limit of the slice rule or ONE wipe taken out, each built with lsf_cli and run through the test
+that must then fail.
 
     env/venv/bin/python -I tests/signer/mutants.py --out tests/signer/build/mutants [--jobs 8] [--only NAME ...]
 
 A mutant is a list of replacements in the sources; each old text must occur exactly once (if the sources change
 and one no longer applies, this script stops and says which). For each mutant the named test must exit non-zero
-with at least one FAIL line and no Python traceback; the copy without a change must pass all three tests.
+with at least one FAIL line and no Python traceback; the copy without a change must pass all four tests.
 
     faults    tests/signer/faults.py on a build with the test-only injector (-DLSF_FAULT_HOOK=1)
     check     tests/signer/check.py --quick on the default build
     lifetime  tests/signer/check.py --lifetime 3 on a build with -DLSF_LIFETIME=3u
+    slices    tests/signer/slices.py --quick on the default build
 
 Not here, because the tests cannot see them, and README.md says so: checks that another check covers (the tag
 compared in RAM before the top key is computed and again against the flash at release; the top one-time key
@@ -27,7 +29,17 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "..", "..", "ledger-app", "src", "crypto")
-FORS_HEAD = "static bool fors_tree(lsf_dev_t *d, uint32_t c, bool to_sig, uint8_t root_out[LSF_N]) {"
+FORS_HEAD = "static int fors_run(lsf_dev_t *d, bool to_sig, uint8_t root_out[LSF_N], uint32_t limit) {"
+FORS_NEXT = "        ok = lsf_secrets_next(&d->u.s.fs, secret) && ok;\n"
+FORS_CALL = "        lsf_fors_secrets(&d->u.s.fs, &d->key, tree, keypair, c);\n"
+FORS_START = "    if (d->u.s.fors_on == 0) {\n        if (c == 0) {\n            fault_absorb_at(to_sig ? LSF_FP_FORS_ABSORB : LSF_FP_FORS_ABSORB2);"
+FORS_CONSISTENT = ("    if (d->u.s.th.height != LSF_A || d->u.s.th.next >= (1u << LSF_A) || d->u.s.th.base != c || d->u.s.th.target != s\n"
+                   "        || d->u.s.fs.left != ((1u << LSF_A) - d->u.s.th.next) * LSF_N\n"
+                   "        || d->u.s.fs.pos != (given == 0 ? 0u : (given - 1u) % LSF_RATE + 1u)) {\n"
+                   "        return LSF_ERR_FAULT;\n    }\n")
+WIPE_FAIL = "    lsf_wipe(d->sig, sizeof(d->sig));\n    lsf_wipe(&d->u, sizeof(d->u));\n    d->op = LSF_OP_NONE;\n"
+WIPE_BEGIN = "    lsf_wipe(&d->u, sizeof(d->u));\n    lsf_wipe(d->sig, sizeof(d->sig));\n    g_lsf_perms = 0;\n"
+KEEP_FS = "    { lsf_secrets_t MUT_keep = d->u.s.fs; lsf_wipe(&d->u, sizeof(d->u)); d->u.s.fs = MUT_keep; }\n"
 LEAF_HEAD = ("void lsf_wots_leaf(const lsf_key_t *k, uint32_t layer, uint32_t tree, uint32_t leaf, const uint8_t *x, uint8_t *chains,\n"
              "                   uint8_t out[LSF_N]) {")
 TREE2_LEAF = ("            lsf_wots_leaf(&d->key, d->u.s.layer, tree, j, NULL, NULL, lv);\n"
@@ -51,13 +63,12 @@ LIFE_RELEASE = "            if (d->count >= LSF_LIFETIME) {\n                ret
 MUTANTS = {
     "fors-reuse-secrets": ("the second FORS computation takes the first one's secrets", "faults", [
         ("lsf_dev.c", FORS_HEAD, "static uint8_t MUT_cache[LSF_K][1u << LSF_A][LSF_N];\n" + FORS_HEAD),
-        ("lsf_dev.c", "        ok = lsf_secrets_next(&sec, secret) && ok;\n",
-         "        ok = lsf_secrets_next(&sec, secret) && ok;\n"
+        ("lsf_dev.c", FORS_NEXT, FORS_NEXT +
          "        if (to_sig) { memcpy(MUT_cache[c][j], secret, LSF_N); } else { memcpy(secret, MUT_cache[c][j], LSF_N); }\n")]),
     "fors-reuse-absorbed-state": ("the second FORS computation reads on from the first call's state after its absorb", "faults", [
         ("lsf_dev.c", FORS_HEAD, "static lsf_secrets_t MUT_state[LSF_K];\n" + FORS_HEAD),
-        ("lsf_dev.c", "    lsf_fors_secrets(&sec, &d->key, tree, keypair, c);\n",
-         "    lsf_fors_secrets(&sec, &d->key, tree, keypair, c);\n    if (to_sig) { MUT_state[c] = sec; } else { sec = MUT_state[c]; }\n")]),
+        ("lsf_dev.c", FORS_CALL, FORS_CALL +
+         "        if (to_sig) { MUT_state[c] = d->u.s.fs; } else { d->u.s.fs = MUT_state[c]; }\n")]),
     "tree-reuse-chain-starts": ("the second build of a lower tree takes the first build's chain starts", "faults", [
         ("lsf.c", LEAF_HEAD, "uint32_t MUT_second;\nstatic uint8_t MUT_starts[2][32][LSF_V][LSF_N];\n" + LEAF_HEAD),
         ("lsf.c", "        lsf_secrets_next(&sec, v);  // 36 were asked for: there is one\n",
@@ -114,11 +125,40 @@ MUTANTS = {
         ("lsf_dev.c", "    if (*count > LSF_LIFETIME) {\n        *count = LSF_LIFETIME;\n    }\n    return true;", "    return *count <= LSF_LIFETIME;")]),
     "no-lifetime": ("neither refusal at the lifetime (when a signature begins, before its release)", "lifetime", [
         ("lsf_dev.c", LIFE_BEGIN, "    lsf_wipe(&d->u, sizeof(d->u));"), ("lsf_dev.c", LIFE_RELEASE, "#if LSF_CM_TOP_TAGS")]),
+    # The slice rule (lsf_dev.h): a run without its limit does what the signer did before it had the rule.
+    "walk-run-unbounded": ("a run of the randomizer walk does not stop at its limit (4,096 digests, as before the slice rule)", "slices", [
+        ("lsf_dev.c", "            uint32_t     run = limit < LSF_GRIND_UNIT ? limit : LSF_GRIND_UNIT;",
+         "            uint32_t     run = LSF_GRIND_UNIT;")]),
+    "fors-run-unbounded": ("a run of FORS leaves does not stop at its limit (a whole tree, as before the slice rule)", "slices", [
+        ("lsf_dev.c", "    } while (ok && d->u.s.th.next < (1u << LSF_A) && g_lsf_perms - start < limit);",
+         "    } while (ok && d->u.s.th.next < (1u << LSF_A));")]),
+    "counter-run-unbounded": ("a run of a counter search does not stop at its limit (4,096 counters)", "slices", [
+        ("lsf_dev.c", "                                  limit < COUNTER_RUN ? limit : COUNTER_RUN, d->u.s.x)) {",
+         "                                  COUNTER_RUN, d->u.s.x)) {")]),
+    "recheck-run-unbounded": ("a run of a counter search's second run does not stop at its limit (4,096 counters)", "slices", [
+        ("lsf_dev.c", "            uint32_t left, run = limit < COUNTER_RUN ? limit : COUNTER_RUN;",
+         "            uint32_t left, run = COUNTER_RUN;")]),
+    "whole-sub-step-always-starts": ("a whole sub-step is started although it does not fit what is left of the budget", "slices", [
+        ("lsf_dev.c", "        if (done >= sl.budget || (size != 0 && !slice_fits(sl.budget, done, size))) {",
+         "        if (done >= sl.budget) {")]),
+    "fors-secrets-derived-again-on-resume": ("a FORS tree that is resumed makes its secrets call again and reads up to its next leaf "
+                                             "(nothing secret carried: the permutations then depend on the budgets)", "slices", [
+        ("lsf_dev.c", FORS_START,
+         "    if (d->u.s.fors_on != 0 && d->u.s.th.next < (1u << LSF_A)) {\n        uint8_t MUT_skip[LSF_N];\n"
+         "        lsf_fors_secrets(&d->u.s.fs, &d->key, tree, keypair, c);\n"
+         "        for (uint32_t i = 0; i < d->u.s.th.next; i++) { lsf_secrets_next(&d->u.s.fs, MUT_skip); }\n    }\n" + FORS_START)]),
+    "fors-no-consistency-test": ("the carried state of a FORS tree is not tested before a run goes on with it", "slices", [
+        ("lsf_dev.c", FORS_CONSISTENT, "    (void) given;\n")]),
+    "error-leaves-carried-state": ("a signature that fails leaves the carried SHAKE256 state of its FORS tree in RAM", "slices", [
+        ("lsf_dev.c", WIPE_FAIL, "    lsf_wipe(d->sig, sizeof(d->sig));\n" + KEEP_FS + "    d->op = LSF_OP_NONE;\n")]),
+    "begin-leaves-carried-state": ("a new begin leaves the carried SHAKE256 state of the signature it replaces in RAM", "slices", [
+        ("lsf_dev.c", WIPE_BEGIN, KEEP_FS + "    lsf_wipe(d->sig, sizeof(d->sig));\n    g_lsf_perms = 0;\n")]),
 }
 TESTS = {   # test: (defines of the build, the command after the interpreter)
     "faults": (["-DLSF_FAULT_HOOK=1"], ["faults.py"], []),
     "check": ([], ["check.py"], ["--quick"]),
     "lifetime": (["-DLSF_LIFETIME=3u"], ["check.py"], ["--lifetime", "3"]),
+    "slices": ([], ["slices.py"], ["--quick"]),
 }
 
 
@@ -143,7 +183,7 @@ def run(d, test, cc):
     """Builds the copy for the test and runs it: (exit status, PASS lines, FAIL lines, has a traceback), or the build's error."""
     defines, script, options = TESTS[test]
     cli = os.path.join(d, "lsf_cli_" + test)
-    b = subprocess.run([cc, "-std=c99", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-O2"] + defines + ["-I", d] +
+    b = subprocess.run([cc, "-std=c99", "-D_DEFAULT_SOURCE", "-Wall", "-Wextra", "-O2", "-DLSF_STATS=1"] + defines + ["-I", d] +
                        [os.path.join(d, f) for f in ("lsf_cli.c", "lsf.c", "lsf_dev.c", "keccak.c")] + ["-o", cli],
                        capture_output=True, text=True)
     if b.returncode != 0:
