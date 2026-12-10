@@ -7,6 +7,10 @@
 #
 # STAGE 1, THE SCHEME LAYER (lsf.c alone, through tests/signer/lsf_kat.c and kat.py):
 #   the reference's fast Keccak        pycryptodome's Keccak-256 and SHAKE256 against ref.py's own sponges
+#   keccak_rc.py                       the round constants of keccak_rc.S (the device's, bit-interleaved) and of
+#                                      keccak.c's portable permutation against the definition of Keccak-f; with
+#                                      the git history, keccak_rc.S's table byte for byte that of app 0.7.0's
+#                                      keccak_thumb2.S (commit 93250f2), which is no longer a source
 #   ref.py                             below its header it is the upstream file (its SHA-256; byte for byte when
 #                                      the lean-sphincs repository is there: $LEAN_SPHINCS_REPO, default a clone
 #                                      named lean-sphincs next to this repository, read through git only)
@@ -149,6 +153,14 @@ if git -C "$LS_REPO" cat-file -e "$REF_COMMIT:evm/sphincs.py" 2>/dev/null; then
 else
     echo "NOT CHECKED: ref.py against the upstream file byte for byte (no lean-sphincs repository with commit ${REF_COMMIT:0:7} at $LS_REPO); kat.py checks its recorded SHA-256"
 fi
+echo "== scheme layer: the round constants of the device's Keccak-f (keccak_rc.S) and of the portable one"
+RC_COMMIT=93250f2ce753df72f0ca37315a0b0e91492bce04
+if git -C "$ROOT" cat-file -e "$RC_COMMIT:ledger-app/src/crypto/keccak_thumb2.S" 2>/dev/null; then
+    $PY -I "$T/keccak_rc.py" --git "$RC_COMMIT"
+else
+    $PY -I "$T/keccak_rc.py"
+    echo "NOT CHECKED: keccak_rc.S against app 0.7.0's table byte for byte (commit ${RC_COMMIT:0:7} not in the git history)"
+fi
 echo "== scheme layer: native, -O2"
 $CC $WARN -O2 -I "$S" $KAT_SRC -o "$OUT/lsf_kat"
 $PY -I "$T/kat.py" --cli "$OUT/lsf_kat" --fresh --random 400
@@ -168,11 +180,15 @@ S=/app/ledger-app/src/crypto; T=/app/tests/signer
 ARCH="-mcpu=cortex-m33 -mthumb"
 mkdir -p /tmp/o
 arm-none-eabi-gcc $ARCH -std=c99 -O3 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -fstack-usage -I $S -c $S/lsf.c -o /tmp/o/lsf.o
-echo "code size of lsf.o, arm-none-eabi-gcc -O3 as in the app (text data bss):"
-arm-none-eabi-size /tmp/o/lsf.o | awk 'NR > 1 {printf "  %5d %3d %3d\n", $1, $2, $3}'
+# the Keccak as the device has it: keccak.c every warning an error, the round constants, the permutation
+arm-none-eabi-gcc $ARCH -std=c99 -O3 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -I $S -c $S/keccak.c -o /tmp/o/keccak.o
+arm-none-eabi-gcc $ARCH -c $S/keccak_rc.S -o /tmp/o/keccak_rc.o
+arm-none-eabi-gcc $ARCH -c $S/keccak_v2_thumb2.S -o /tmp/o/keccak_v2_thumb2.o
+echo "code size, arm-none-eabi-gcc -O3 as in the app (text data bss):"
+arm-none-eabi-size /tmp/o/lsf.o /tmp/o/keccak.o /tmp/o/keccak_rc.o /tmp/o/keccak_v2_thumb2.o | awk 'NR > 1 {sub("/tmp/o/", "", $6); printf "  %-18s %5d %3d %3d\n", $6, $1, $2, $3}'
 echo "largest stack frames of lsf.c, bytes (arm-none-eabi-gcc -O3):"
 cat /tmp/o/lsf.su | awk -F'\t' '{print "  " $2, $1}' | sed 's|/app/ledger-app/src/crypto/||' | sort -k1,1 -rn | head -8
-CORE="$S/keccak.c $S/keccak_thumb2.S $S/keccak_v2_thumb2.S $S/lsf.c"
+CORE="$S/keccak.c $S/keccak_rc.S $S/keccak_v2_thumb2.S $S/lsf.c"
 arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -I $S $T/lsf_kat.c $CORE -o /work/lsf_kat
 SH
         "$ROOT/scripts/in-rootfs-overlay.sh" "$BUILDER" "$OVERLAY" -b "$ROOT:/app" -b "$OUT/thumb2-kat:/work" -- sh /work/build.sh
@@ -287,7 +303,7 @@ echo "code size, arm-none-eabi-gcc -Os (text data bss):"
 arm-none-eabi-size /tmp/o/lsf.o /tmp/o/lsf_dev.o | awk 'NR > 1 {printf "  %-12s %5d %3d %3d\n", $6, $1, $2, $3}' | sed 's|/tmp/o/||'
 echo "largest stack frames, bytes (arm-none-eabi-gcc -Os):"
 cat /tmp/o/lsf*.su | awk -F'\t' '{print "  " $2, $1}' | sort -k1,1 -rn | head -8
-CORE="$S/keccak.c $S/keccak_thumb2.S $S/keccak_v2_thumb2.S $S/lsf.c $S/lsf_dev.c"
+CORE="$S/keccak.c $S/keccak_rc.S $S/keccak_v2_thumb2.S $S/lsf.c $S/lsf_dev.c"
 arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_STATS=1 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli
 arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_STATS=1 -DLSF_FAULT_HOOK=1 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli_fault
 SH

@@ -92,10 +92,17 @@ Work towards app 0.8.0, the full app of `doc/DESIGN.md`. The app itself is still
   `slices.py` (the erased ring, "NOT DETECTED" until now, is refused), the record of 0 written wrong in
   `faults.py`, a 0.7.0 key that has not signed in `oldstore.py`; ten more mutants (72 in all);
   `unit-tests/engine/test_engine_keygen.c`
+- `tests/signer/keccak_rc.py` (run by `run.sh`): the round constants of the device's Keccak-f and of the
+  portable one against the definition of Keccak-f, and the table byte for byte that of app 0.7.0;
+  `run.sh` compiles `keccak.c` for Thumb-2 with every warning an error
 
 ### Removed
 
 - `ledger-app/ledger_app.toml` (replaced by the one at the root)
+- `ledger-app/src/crypto/keccak_thumb2.S`, the first version of the Keccak-f permutation, which the app
+  linked only for its table of round constants: the table is now `keccak_rc.S`, byte for byte; with it
+  go `KECCAK_PERM=1`, `keccak_permute_variant`, `keccak256_oneblock16` and `keccak256_chain16`, which
+  nothing called. `keccak_v2_thumb2.S` is unchanged
 
 ## [0.7.0] - 2026-12-09
 

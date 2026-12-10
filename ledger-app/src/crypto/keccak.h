@@ -21,24 +21,17 @@ void keccak_permute(uint32_t s[50]);
 // The first n_words (even) words of output, from s: the state or its first n_words.
 void keccak_squeeze(uint32_t *out, const uint32_t *s, uint32_t n_words);
 
-// First 16 bytes of Keccak-256(block[0..len)), len <= 64, block zero-padded.
-void keccak256_oneblock16(uint32_t out[4], const uint32_t block[16], uint32_t len);
-
-// A WOTS chain of Keccak-256 Th steps (hash.h, th_chain): v = Keccak-256(block)[0..16)
-// `steps` times, block word 1 = p, p + 1, ..., words 8..11 = v, 48 bytes.
-void keccak256_chain16(uint32_t v[4], const uint32_t block[16], uint32_t p, uint32_t steps);
-
 // Copies the assembly's round constants to RAM (loads from flash are slower). Device only; a no-op elsewhere.
 void keccak_setup(void);
 
-// ---- Additions for the single-block fast paths (ls_hash_fast.c) ----
-//
-// KECCAK_PERM selects the device's Keccak-f at build time: 2 (default) is keccak_v2_thumb2.S,
-// which can read its input from another state; 1 is the base app's keccakf1600_asm
-// (keccak_thumb2.S), in front of which keccak_permute_from copies the input. Both are always
-// linked (the benchmark times both); host builds have the portable C only.
+// The device's Keccak-f is keccak_v2_thumb2.S, with the round constants of keccak_rc.S; host builds have the
+// portable C only. KECCAK_PERM names it: 2 is the only value. The first version of the permutation (1,
+// keccak_thumb2.S) is no longer among the device's sources (doc/DESIGN.md 3.2).
 #ifndef KECCAK_PERM
 #define KECCAK_PERM 2
+#endif
+#if KECCAK_PERM != 2
+#error "KECCAK_PERM: 2 is the only Keccak-f of the device (keccak_v2_thumb2.S)"
 #endif
 
 // out = Keccak-f(in). in is only read (out may be in).
@@ -59,9 +52,6 @@ void keccak_wipe_words(uint32_t *p, uint32_t words);
 // below the caller's frame (its second state and theta table: they determine the input).
 // Device only (the assembly's frame is known: 288 bytes; 384 are cleared); a no-op elsewhere.
 void keccak_stack_wipe(void);
-
-// The bare permutations by number, for benchmarks: 1 the base's, 2 the second version. Elsewhere both are the C one.
-void keccak_permute_variant(uint32_t s[50], uint32_t variant);
 
 // A lane (8 input or output bytes) as its two little-endian words, in and out of a state in
 // this platform's representation. s may be a state or any array of whole lanes.
