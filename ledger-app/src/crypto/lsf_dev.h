@@ -367,6 +367,9 @@ typedef struct {
     // The approval word: LSF_APPROVED once lsf_dev_sign_approve has taken the user's approval of u.s.m, from then
     // until the signature is discarded; 0 otherwise.
     uint32_t approved;
+    // The complement of `count`, set with it: the counter record of a signature is written only if the two agree
+    // (count sits in RAM for the whole session, as the check bits sit there for the whole review).
+    uint32_t count_n;
     union {
         uint8_t page[LSF_PAGE];  // key generation's page being filled
         struct {

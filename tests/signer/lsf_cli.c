@@ -54,7 +54,11 @@
 //                                SHAKE256 state of the FORS tree in progress), `left`, `pos` (bit N of that
 //                                call's counters), `next`, `height` (bit N of the tree-hash state's),
 //                                `approved` (bit N of the approval word), `checks`, `checks_n` (bit N of the
-//                                check bits, of their complement), `ckboth` (bit N of both: they still agree)
+//                                check bits, of their complement), `ckboth` (bit N of both: they still agree),
+//                                `count` (bit N of the counter in RAM, not of its complement), `sp` (bit N of
+//                                the tree-hash state's stack pointer)
+//   setw NAME VALUE              sets a word of the signature's working state: `counter`, `counter2` (a layer's
+//                                counter search and its second run) -> "ok"
 //   snap                         keeps a copy of the store; `restore` puts it back (follow it with `init`)
 //   build                        -> "build dev BYTES stats S grind G" (sizeof(lsf_dev_t), LSF_STATS, LSF_GRIND_UNIT)
 //   verify PK M SIG              -> "verify 1|0"
@@ -506,8 +510,23 @@ int main(void) {
             } else if (strcmp(a, "ckboth") == 0) {
                 G.u.s.checks ^= 1u << (bit % 32u);
                 G.u.s.checks_n ^= 1u << (bit % 32u);
+            } else if (strcmp(a, "count") == 0) {
+                G.count ^= 1u << (bit % 32u);
+            } else if (strcmp(a, "sp") == 0) {
+                G.u.s.th.sp ^= 1u << (bit % 32u);
             } else {
                 printf("err flip\n");
+                continue;
+            }
+            printf("ok\n");
+        } else if (strcmp(cmd, "setw") == 0) {
+            uint32_t value = n >= 3 ? (uint32_t) strtoul(b, NULL, 0) : 0;
+            if (n >= 3 && strcmp(a, "counter") == 0) {
+                G.u.s.counter = value;
+            } else if (n >= 3 && strcmp(a, "counter2") == 0) {
+                G.u.s.counter2 = value;
+            } else {
+                printf("err setw\n");
                 continue;
             }
             printf("ok\n");

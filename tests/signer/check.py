@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import json
 import os
+import select
 import shlex
 import subprocess
 import sys
@@ -51,12 +52,18 @@ class Cli:
         self.p = subprocess.Popen(shlex.split(run) + [path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                                   bufsize=1)
 
-    def cmd(self, line):
+    def cmd(self, line, timeout=None):
+        """One command and its answer. With a timeout (seconds): a harness that has not answered by then is
+        killed, and that is a FAIL (a step that never ends)."""
         if os.environ.get("LSF_LOG"):
             with open(os.environ["LSF_LOG"], "a") as f:
                 f.write(line + "\n")
         self.p.stdin.write(line + "\n")
         self.p.stdin.flush()
+        if timeout is not None and not select.select([self.p.stdout], [], [], timeout)[0]:
+            self.p.kill()
+            check(False, "lsf_cli did not answer within %d s: %s" % (timeout, line[:60]))
+            raise SystemExit(1)
         out = self.p.stdout.readline().strip()
         if not out:
             raise SystemExit("lsf_cli died at: " + line[:60])

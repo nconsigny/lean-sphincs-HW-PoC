@@ -495,9 +495,9 @@ static void test_r_open_asks_for_the_checks(void **state) {
     D.u.s.checks = 0;
     assert_int_equal(step(1000, &perms), LSF_WAIT);
     assert_int_equal(perms, 0);
-    // An approval word that is not the constant is no approval: one bit off, the token itself, the check bit.
+    // An approval word that is not the constant is no approval: one bit off, the token itself. Without the
+    // approval bit (nothing was approved): LSF_WAIT.
     to_wait();
-    approve();
     for (uint32_t bit = 0; bit < 32; bit++) {
         D.approved = LSF_APPROVED ^ (1u << bit);
         assert_int_equal(step(1000, &perms), LSF_WAIT);
@@ -511,6 +511,23 @@ static void test_r_open_asks_for_the_checks(void **state) {
     assert_int_equal(step(1000, &perms), LSF_WAIT);
     assert_int_equal(D.u.s.phase, LSF_PH_R_OPEN);
     assert_true(all_zero(D.sig, LSF_N));
+    // The same words once the approval was given (its bit is set): the word was lost, refused before any
+    // permutation. And the bit alone, in either encoding, without the word: refused too.
+    for (uint32_t bit = 0; bit < 35; bit++) {
+        to_wait();
+        approve();
+        D.approved = bit < 32    ? LSF_APPROVED ^ (1u << bit)
+                     : bit == 32 ? LSF_APPROVE_TOKEN
+                     : bit == 33 ? 0u
+                                 : 0xFFFFFFFFu;
+        expect_refused(LSF_ERR_FAULT);
+    }
+    to_wait();
+    D.u.s.checks |= LSF_CK_APPROVED;
+    expect_refused(LSF_ERR_FAULT);
+    to_wait();
+    D.u.s.checks_n &= ~LSF_CK_APPROVED;
+    expect_refused(LSF_ERR_FAULT);
 }
 
 // ---- TOP and VERIFY: the approval word at their heads ----

@@ -72,7 +72,10 @@
 #                                                      approval word cleared inside the last sub-step); the tag
 #                                                      records (empty at key generation, a power cut after a
 #                                                      tag write, a tag or counter write lost or wrong, damaged
-#                                                      and erased records, a key generation only begun). Then
+#                                                      and erased records, a key generation only begun); all of
+#                                                      it again with every signature made in steps of 137 units
+#                                                      and approved at LSF_WAIT (--budget 137), so that each
+#                                                      fault lands in a computation cut into slices. Then
 #                                                      the variants: every LSF_CM_* = 0 (the same faults released
 #                                                      as signatures that verify: the threat), no double middle
 #                                                      (a first-use fault recorded: that leaf refuses from then
@@ -81,7 +84,7 @@
 #                                                      skipped counter write and a cleared approval word, and
 #                                                      holds back the same bytes until the approval
 #                                                      (slices.py --quick).
-#   native, mutants (tests/signer/mutants.py)          48 copies of the signer with one check, one second
+#   native, mutants (tests/signer/mutants.py)          53 copies of the signer with one check, one second
 #                                                      computation, one limit of the slice rule, one wipe or
 #                                                      one test of the approval taken out: each must make its
 #                                                      test fail (and the copy without a change pass).
@@ -211,9 +214,13 @@ $PY -I "$T/check.py" --cli "$OUT/lsf_cli_grind8_san" --grind-unit 8 --quick
 echo "== native, fault injection (every countermeasure)"
 $CC $WARN $STATS -O2 -DLSF_FAULT_HOOK=1 -I "$S" $SRC -o "$OUT/lsf_cli_fault"
 $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_fault"
+echo "== native, fault injection, every signature in steps of 137 units"
+$PY -I "$T/faults.py" --cli "$OUT/lsf_cli_fault" --budget 137
 echo "== native, fault injection under AddressSanitizer and UBSan"
 $CC $WARN $STATS $SAN -DLSF_FAULT_HOOK=1 -I "$S" $SRC -o "$OUT/lsf_cli_fault_san"
 $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_fault_san"
+echo "== native, fault injection under AddressSanitizer and UBSan, every signature in steps of 137 units"
+$PY -I "$T/faults.py" --cli "$OUT/lsf_cli_fault_san" --budget 137
 variant() {  # variant <name> <faults.py option> <defines...>: the vectors, the faults, then the approval and what is held back
     local name="$1" opt="$2"
     shift 2

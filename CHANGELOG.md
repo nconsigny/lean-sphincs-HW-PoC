@@ -57,6 +57,14 @@ Work towards app 0.8.0, the full app of `doc/DESIGN.md`. The app itself is still
   (7,180 without)
 - The application (`ledger-app/src/main.c`, still 0.7.0's) does not call the approval: built from this
   tree it releases no signature. The shell of 0.8.0 replaces it
+- Signing engine, after a review of the two steps above: the counter in RAM is kept with its complement
+  (`count_n`) and must agree with it before a counter record is made from it; a lower tree's leaf that
+  the tree-hash state did not take, and a sub-step that answers "more" having done nothing, are refused
+  (a disturbed state could make signing go on for ever); an approval word lost while the approval bit
+  says it was given is refused at the head of `R_OPEN` (it gave `LSF_WAIT` for good). `lsf_dev_t` is
+  7,224 bytes with the statistics (7,184 without)
+- `tests/signer/faults.py --budget N`: every fault again in a signature made in steps (`run.sh`: 137,
+  natively and under ASan+UBSan); five more mutants (53 in all), among them the test kind `faults-sliced`
 
 ### Removed
 

@@ -32,8 +32,12 @@ SLICE RULE"); and nothing of what is held back exists, and nothing is written, b
                    signs to the vector (a top leaf's first signature is still its first); lsf_dev_wipe zeroes all
     gate           the approval word, the approval bit, the check bits or their complement disturbed one at a
                    time at LSF_WAIT and before each sub-step that follows: no signature is released, nothing is
-                   written, and the test at the head of that sub-step refuses before any permutation; the approval
-                   word or a check bit disturbed after LSF_OK: no signature can be read
+                   written, and the test at the head of that sub-step refuses before any permutation (a lost
+                   approval word while the approval bit says it was given: refused, not LSF_WAIT); the approval
+                   word or a check bit disturbed after LSF_OK: no signature can be read; the counter in RAM
+                   disturbed (not its complement): refused before any write; a disturbed state that would make no
+                   progress (a lower tree's leaf not taken, a second counter search with nothing left to try):
+                   refused by the next step, which does not run for ever
     approve        lsf_dev_sign_approve with another token, or with a message that differs in one bit: refused
                    (FAULT), everything wiped, nothing written; with no signature in progress: LSF_ERR_SEQUENCE
                    and nothing changed
@@ -294,8 +298,8 @@ def main():
         out = cli.cmd("state")
         return dict(zip(out[1::2], map(int, out[2::2])))
 
-    def step(budget, count=1, until=None):
-        out = cli.cmd("sstep %d %d%s" % (budget, count, "" if until is None else " %d" % until))
+    def step(budget, count=1, until=None, timeout=None):
+        out = cli.cmd("sstep %d %d%s" % (budget, count, "" if until is None else " %d" % until), timeout)
         return int(out[1]), dict(zip(out[2::2], map(int, out[3::2])))
 
     def opzero():
@@ -519,9 +523,12 @@ def main():
     check(cli.cmd("init")[2] == "2" and Sig(cli.cmd("sign %s 600 0" % sv["m"])).sig == sv["sig"], "  read again: the key, and the vector's signature")
 
     # gate: the approval and the check bits disturbed, one at a time.
-    def disturbed(name, phase, approve, flips, expect, at_once, more=0):
-        """A first signature brought to `phase`, one thing flipped, then finished: nothing may be released and
-        nothing written. expect: the answer of the steps that follow; at_once: refused before any permutation."""
+    def disturbed(name, phase, approve, flips, expect, at_once, more=0, now=False):
+        """A first signature brought to `phase`, one thing flipped (`flip`, or `setw` given whole), then
+        finished: nothing may be released and nothing written. expect: the answer of the steps that follow;
+        at_once: refused before any permutation; now: refused by the first step after the flip (the signature is
+        not finished: a signer that went on would go on for ever). A step that does not answer within 60 s, or a
+        finish within 600 s, is a FAIL."""
         fresh()
         before, c0 = store(), count()
         r, st = to_phase(phase, 600, approve)
@@ -530,9 +537,9 @@ def main():
         ready = st["phase"] == phase and r in (1, WAIT)
         perms = st["perms"]
         for f in flips:
-            cli.cmd("flip " + f)
-        r, st = step(600, 1)
-        s = Sig(cli.cmd("finish 600")) if r in (1, WAIT) else None
+            cli.cmd(f if f.startswith("setw ") else "flip " + f)
+        r, st = step(600, 1, timeout=60)
+        s = Sig(cli.cmd("finish 600", 600)) if r in (1, WAIT) and not now else None
         err = r if s is None else s.err if not s.ok else 0
         good = ready and err == expect and (s is None or not s.ok) and (not at_once or st["perms"] == perms)
         after = state()
@@ -541,10 +548,19 @@ def main():
               % (name, "LSF_WAIT for good" if expect == WAIT else "refused (FAULT)%s" % (" before any permutation" if at_once else ""),
                  "" if expect == WAIT else ", everything wiped"))
 
-    disturbed("at LSF_WAIT, approved, one bit of the approval word flipped", PH_R_OPEN, "at wait", ["approved 3"], WAIT, True)
+    disturbed("at LSF_WAIT, approved, one bit of the approval word flipped (the approval bit says it was given)", PH_R_OPEN, "at wait",
+              ["approved 3"], FAULT, True)
     disturbed("at LSF_WAIT, not approved, one bit of the approval word set", PH_R_OPEN, None, ["approved 28"], WAIT, True)
-    disturbed("at LSF_WAIT, not approved, the approval bit set in the check bits and cleared in their complement", PH_R_OPEN, None,
-              ["ckboth %d" % CK_APPROVED], WAIT, True)
+    disturbed("at LSF_WAIT, not approved, the approval bit set in the check bits and cleared in their complement (the word is not there)",
+              PH_R_OPEN, None, ["ckboth %d" % CK_APPROVED], FAULT, True)
+    disturbed("at LSF_WAIT, not approved, the approval bit set in the check bits only", PH_R_OPEN, None, ["checks %d" % CK_APPROVED], FAULT, True)
+    disturbed("at LSF_WAIT, approved, one bit of the counter in RAM flipped (not of its complement: the record would be another)",
+              PH_R_OPEN, "at wait", ["count 0"], FAULT, False)
+    disturbed("in a lower tree, the tree-hash state's stack pointer disturbed (bit 4): the leaf is not taken", PH_TREE, None, ["sp 4"], FAULT,
+              False, now=True)
+    if cm[4] == "1":
+        disturbed("in a counter search's second run, its counter at 0xFFFFFFFF and the second run's at 0 (nothing left to try)", PH_RECHECK, None,
+                  ["setw counter 0xFFFFFFFF", "setw counter2 0"], FAULT, True, now=True)
     disturbed("at LSF_WAIT, approved, the approval bit cleared in the check bits (their complement no longer agrees)", PH_R_OPEN, "at wait",
               ["checks %d" % CK_APPROVED], FAULT, True)
     disturbed("at LSF_WAIT, approved, the approval bit taken out of the check bits and of their complement (they agree: only the release gate "

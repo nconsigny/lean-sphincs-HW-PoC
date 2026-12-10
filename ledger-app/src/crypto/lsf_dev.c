@@ -437,6 +437,12 @@ static bool key_has_signed(const lsf_dev_t *d) {
 
 // ---- Init and reset ----
 
+// The counter of released signatures, in RAM in two encodings: the value and its complement.
+static void count_set(lsf_dev_t *d, uint32_t count) {
+    d->count = count;
+    d->count_n = ~count;
+}
+
 static void forget(lsf_dev_t *d) {
     uint8_t ls = d->load_error;
     lsf_wipe(d, sizeof(*d));
@@ -480,7 +486,7 @@ void lsf_dev_init(lsf_dev_t *d) {
             return;
         }
     }
-    d->count = ring_count(d);
+    count_set(d, ring_count(d));
     lsf_stack_scrub();
 }
 
@@ -649,7 +655,7 @@ static int keygen_step(lsf_dev_t *d, uint32_t budget) {
             }
             d->key_status = LSF_KEY_READY;
             hdr_write(d);
-            d->count = ring_count(d);
+            count_set(d, ring_count(d));
             d->op = LSF_OP_NONE;
 #if LSF_STATS
             d->perms_total += g_lsf_perms - start;
@@ -1018,6 +1024,9 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
             }
             lsf_tpl_init(&t, d->key.P, d->u.s.layer, tree, LSF_AT_TREE, 0);
             lsf_treehash_push(&d->u.s.th, &t, lv, base + LSF_V * LSF_N);
+            if (d->u.s.th.next != j + 1u) {
+                return LSF_ERR_FAULT;  // the leaf was not taken (a disturbed tree-hash state): no progress for ever
+            }
             if (d->u.s.th.next == (1u << HEIGHTS[d->u.s.layer])) {
                 bool again;
                 memcpy(d->u.s.msg, d->u.s.th.node[0], LSF_N);
@@ -1062,6 +1071,9 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
             }
             lsf_tpl_init(&t, d->key.P, d->u.s.layer, tree, LSF_AT_TREE, 0);
             lsf_treehash_push(&d->u.s.th, &t, lv, NULL);
+            if (d->u.s.th.next != j + 1u) {
+                return LSF_ERR_FAULT;  // as in LSF_PH_TREE
+            }
             if (d->u.s.th.next == (1u << HEIGHTS[d->u.s.layer])) {
                 if (!equal(d->u.s.th.node[0], d->u.s.msg, LSF_N)) {
                     return LSF_ERR_FAULT;
@@ -1073,10 +1085,11 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
         }
         case LSF_PH_R_OPEN: {
             // The first sub-step that needs the approval. Without it nothing here runs: LSF_WAIT, at no
-            // permutation, as often as it is asked. (Once the second walk is begun the approval was there: a
-            // word that is not intact then is a disturbed one.)
+            // permutation, as often as it is asked. A word that is not intact while the approval bit says that
+            // the approval was given (in either encoding), or once the second walk is begun, is a disturbed one.
             if (d->approved != LSF_APPROVED) {
-                return d->u.s.walk2_on == 0 ? LSF_WAIT : LSF_ERR_FAULT;
+                bool given = (d->u.s.checks & LSF_CK_APPROVED) != 0 || (d->u.s.checks_n & LSF_CK_APPROVED) == 0;
+                return d->u.s.walk2_on == 0 && !given ? LSF_WAIT : LSF_ERR_FAULT;
             }
             // Every check of what was computed before approval has passed, in check bits that agree with their
             // complement: they have been in RAM for the whole review. The middle tree's where it was built
@@ -1209,6 +1222,11 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
             if (!lsf_verify_top(pk, d->u.s.m, d->sig, &idx, top_msg)) {
                 return LSF_ERR_FAULT;
             }
+            // The counter in RAM, from which this signature's counter record is made, agrees with its complement:
+            // tested here, before anything is written, and again right before the counter write.
+            if ((d->count ^ d->count_n) != 0xFFFFFFFFu) {
+                return LSF_ERR_FAULT;
+            }
             if (d->count >= LSF_LIFETIME) {
                 return LSF_ERR_LIFETIME;
             }
@@ -1267,15 +1285,19 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
                 d->approved = 0;  // test only: the approval word is lost after the tag write
             }
             // The counter is written, and read back, before the signature can be read: the approval again,
-            // then the write. The read-back that agrees sets LSF_CK_COUNTED.
+            // then the write. The read-back that agrees sets LSF_CK_COUNTED. The record written is the counter
+            // in RAM plus one, so that counter must agree with its complement.
             if (d->approved != LSF_APPROVED) {
+                return LSF_ERR_FAULT;
+            }
+            if ((d->count ^ d->count_n) != 0xFFFFFFFFu) {
                 return LSF_ERR_FAULT;
             }
             if (!fault_at(LSF_FP_SKIP_COUNT)) {  // (test only: the write and its branch are skipped)
                 if (!ring_write(d, d->count + 1u)) {
                     return LSF_ERR_STORE;
                 }
-                d->count++;
+                count_set(d, d->count + 1u);
             }
             // Every release is counted: without the bit of the counter's read-back, no signature.
             if (!checks_have(d, LSF_CK_COUNTED)) {
@@ -1316,6 +1338,11 @@ static int sign_step(lsf_dev_t *d, uint32_t budget) {
             break;
         }
         r = sign_substep(d, slice_limit(sl.budget, done));
+        if (r == LSF_MORE && slice_done(&sl) == done) {
+            // Every sub-step of a signature costs at least one permutation: one that answers "more" having done
+            // nothing would make this loop, and the steps, run for ever (a disturbed state).
+            r = LSF_ERR_FAULT;
+        }
 #if LSF_STATS
         // R_OPEN (and a phase that is none) is counted in the walk's column: the nine columns keep their order.
         d->perms_phase[phase < LSF_PH_N ? phase : LSF_PH_GRIND] += g_lsf_perms - before;

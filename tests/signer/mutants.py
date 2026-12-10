@@ -13,6 +13,7 @@ with at least one FAIL line and no Python traceback; the copy without a change m
     check     tests/signer/check.py --quick on the default build
     lifetime  tests/signer/check.py --lifetime 3 on a build with -DLSF_LIFETIME=3u
     slices    tests/signer/slices.py --quick on the default build
+    faults-sliced  tests/signer/faults.py --budget 137 on the injector's build: every signature in steps of 137 units
 
 Not here, because the tests cannot see them, and README.md says so: checks that another check covers (the tag
 compared in RAM before the top key is computed and again against the flash at release; the top one-time key
@@ -56,7 +57,8 @@ LANDING = "                    lsf_wipe(d->u.s.R, LSF_N);\n                    d
 WALK_AGAIN = ("#if LSF_CM_WALK_RECHECK\n                if (!fault_at(LSF_FP_SKIP_WALK2)) {\n                    d->u.s.attempts2 = 0;\n"
               "                    d->u.s.walk2_on = 1;\n                    return LSF_MORE;\n                }\n#endif\n")
 R_OPEN_APPROVAL = ("            if (d->approved != LSF_APPROVED) {\n"
-                   "                return d->u.s.walk2_on == 0 ? LSF_WAIT : LSF_ERR_FAULT;\n            }\n")
+                   "                bool given = (d->u.s.checks & LSF_CK_APPROVED) != 0 || (d->u.s.checks_n & LSF_CK_APPROVED) == 0;\n"
+                   "                return d->u.s.walk2_on == 0 && !given ? LSF_WAIT : LSF_ERR_FAULT;\n            }\n")
 R_OPEN_CHECKS = "            if (d->u.s.layer != LSF_LAYERS - 1u || !checks_have(d, pre)) {\n"
 TOP_APPROVAL = ("            if (d->approved != LSF_APPROVED) {\n"
                 "                return LSF_ERR_FAULT;  // the top layer is held back until the approval\n            }\n")
@@ -66,6 +68,7 @@ GATE = "                if (!checks_have(d, need) || d->approved != LSF_APPROVED
 TAG_APPROVAL = ("                if (ts == LSF_TAG_EMPTY) {\n                    if (d->approved != LSF_APPROVED) {\n"
                 "                        return LSF_ERR_FAULT;\n                    }\n")
 COUNT_APPROVAL = ("            if (d->approved != LSF_APPROVED) {\n                return LSF_ERR_FAULT;\n            }\n"
+                  "            if ((d->count ^ d->count_n) != 0xFFFFFFFFu) {\n                return LSF_ERR_FAULT;\n            }\n"
                   "            if (!fault_at(LSF_FP_SKIP_COUNT)) {")
 COUNTED = "            if (!checks_have(d, LSF_CK_COUNTED)) {\n                return LSF_ERR_FAULT;\n            }\n            return LSF_OK;\n"
 READABLE = "    if (d->op != LSF_OP_SIG_READY || d->approved != LSF_APPROVED || !checks_have(d, LSF_CK_APPROVED | LSF_CK_COUNTED)) {\n"
@@ -91,6 +94,16 @@ VERIFY = ("            if (!lsf_verify_top(pk, d->u.s.m, d->sig, &idx, top_msg))
 VERIFY_IGNORED = "            (void) lsf_verify_top(pk, d->u.s.m, d->sig, &idx, top_msg);\n"
 LIFE_BEGIN = "    if (d->count >= LSF_LIFETIME) {\n        return LSF_ERR_LIFETIME;\n    }\n    op_wipe(d);"
 LIFE_RELEASE = "            if (d->count >= LSF_LIFETIME) {\n                return LSF_ERR_LIFETIME;\n            }\n#if LSF_CM_TOP_TAGS"
+
+COUNT_GATE = ("            if ((d->count ^ d->count_n) != 0xFFFFFFFFu) {\n                return LSF_ERR_FAULT;\n            }\n"
+              "            if (d->count >= LSF_LIFETIME) {\n")
+COUNT_WRITE = ("            if ((d->count ^ d->count_n) != 0xFFFFFFFFu) {\n                return LSF_ERR_FAULT;\n            }\n"
+               "            if (!fault_at(LSF_FP_SKIP_COUNT)) {")
+TREE_TAKEN = ("            if (d->u.s.th.next != j + 1u) {\n"
+              "                return LSF_ERR_FAULT;  // the leaf was not taken (a disturbed tree-hash state): no progress for ever\n            }\n")
+TREE2_TAKEN = "            if (d->u.s.th.next != j + 1u) {\n                return LSF_ERR_FAULT;  // as in LSF_PH_TREE\n            }\n"
+NO_PROGRESS = "        if (r == LSF_MORE && slice_done(&sl) == done) {\n"
+R_OPEN_GIVEN = "                bool given = (d->u.s.checks & LSF_CK_APPROVED) != 0 || (d->u.s.checks_n & LSF_CK_APPROVED) == 0;\n"
 
 # name: (what the mutant does or lacks, the test that must fail, [(file, old, new), ...])
 MUTANTS = {
@@ -212,7 +225,7 @@ MUTANTS = {
     "tag-write-without-approval-test": ("the tag is written without a test of the approval word of its own", "faults", [
         ("lsf_dev.c", TAG_APPROVAL, "                if (ts == LSF_TAG_EMPTY) {\n")]),
     "counter-write-without-approval-test": ("the counter record is written without a test of the approval word of its own", "faults", [
-        ("lsf_dev.c", COUNT_APPROVAL, "            if (!fault_at(LSF_FP_SKIP_COUNT)) {")]),
+        ("lsf_dev.c", COUNT_APPROVAL, COUNT_WRITE)]),
     "release-without-counted-bit": ("neither LSF_OK nor the reading of the signature asks for the bit of the counter's read-back", "faults", [
         ("lsf_dev.c", COUNTED, COUNTED.replace("LSF_CK_COUNTED", "0u")),
         ("lsf_dev.c", READABLE, READABLE.replace("LSF_CK_APPROVED | LSF_CK_COUNTED", "LSF_CK_APPROVED"))]),
@@ -223,12 +236,29 @@ MUTANTS = {
         ("lsf_dev.c", "    return (d->u.s.checks ^ d->u.s.checks_n) == 0xFFFFFFFFu && (d->u.s.checks & need) == need;",
          "    return (d->u.s.checks & need) == need;")]),
     "ok-leaves-working-values": ("LSF_OK leaves the working values of the signature in RAM", "slices", [("lsf_dev.c", OK_WIPE, "")]),
+    # Found by the check of steps 1 and 2: faults in signatures made in slices, the counter in RAM, a state that
+    # makes no progress, a lost approval word after the approval.
+    "fors2-reuse-absorbed-state-when-sliced": ("the second FORS computation reads on from the first call's absorbed state when its "
+                                               "trees are cut into runs (in one step it makes its own call)", "faults-sliced", [
+        ("lsf_dev.c", FORS_HEAD, "static lsf_secrets_t MUT_state[LSF_K];\n" + FORS_HEAD),
+        ("lsf_dev.c", FORS_CALL, FORS_CALL +
+         "        if (to_sig) { MUT_state[c] = d->u.s.fs; } else if (limit < LSF_PERMS_FORS_TREE) { d->u.s.fs = MUT_state[c]; }\n")]),
+    "count-one-encoding": ("the counter in RAM is not compared with its complement before the counter record is made from it", "slices", [
+        ("lsf_dev.c", COUNT_GATE, "            if (d->count >= LSF_LIFETIME) {\n"),
+        ("lsf_dev.c", COUNT_WRITE, "            if (!fault_at(LSF_FP_SKIP_COUNT)) {")]),
+    "tree-leaf-not-taken-unseen": ("a leaf of a lower tree that the tree-hash state did not take is not refused (no progress, for ever)", "slices", [
+        ("lsf_dev.c", TREE_TAKEN, ""), ("lsf_dev.c", TREE2_TAKEN, "")]),
+    "no-progress-not-refused": ("a sub-step that answers LSF_MORE having done nothing is not refused (the step loops for ever)", "slices", [
+        ("lsf_dev.c", NO_PROGRESS, "        if (0) {\n")]),
+    "approval-word-lost-waits": ("a lost approval word at the head of R_OPEN gives LSF_WAIT although the approval bit is set", "slices", [
+        ("lsf_dev.c", R_OPEN_GIVEN, "                bool given = false;\n")]),
 }
 TESTS = {   # test: (defines of the build, the command after the interpreter)
     "faults": (["-DLSF_FAULT_HOOK=1"], ["faults.py"], []),
     "check": ([], ["check.py"], ["--quick"]),
     "lifetime": (["-DLSF_LIFETIME=3u"], ["check.py"], ["--lifetime", "3"]),
     "slices": ([], ["slices.py"], ["--quick"]),
+    "faults-sliced": (["-DLSF_FAULT_HOOK=1"], ["faults.py"], ["--budget", "137"]),
 }
 
 

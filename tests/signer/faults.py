@@ -47,7 +47,11 @@ and its key generation is resumed (also when the only trace of a signature is a 
                    availability is lost, not security)
     --no-tags      a build with LSF_CM_TOP_TAGS=0: the middle tree is built twice at every signature
 
-    env/venv/bin/python -I tests/signer/faults.py --cli PATH [--off | --no-middle | --no-tags] [--run "qemu-arm -cpu cortex-m33"]
+    --budget N     every signature of the faults is made in steps of N units and approved when the signer answers
+                   LSF_WAIT, as the application makes it (default: one step): so that each fault also lands in a
+                   computation cut into slices, whose second computation is spread over many steps
+
+    env/venv/bin/python -I tests/signer/faults.py --cli PATH [--off | --no-middle | --no-tags] [--budget N] [--run "qemu-arm -cpu cortex-m33"]
 """
 import argparse
 import hashlib
@@ -101,8 +105,9 @@ def num(x):
 
 
 class Dev:
-    def __init__(self, cli):
+    def __init__(self, cli, budget=BIG):
         self.cli = cli
+        self.budget = budget
         self.tags = layout(cli)["tags"]
 
     def tag_off(self, leaf):
@@ -115,7 +120,7 @@ class Dev:
         """(signature or None, error code, permutations)"""
         if fault:
             self.cli.cmd("fault %d" % fault)
-        out = self.cli.cmd("sign %s %d %d" % (m.hex(), BIG, restart))
+        out = self.cli.cmd("sign %s %d %d%s" % (m.hex(), self.budget, restart, "" if self.budget == BIG else " wait"))
         if fault:
             self.cli.cmd("fault 0")
         if out[0] != "sig":
@@ -151,6 +156,7 @@ def main():
     ap.add_argument("--off", action="store_true")
     ap.add_argument("--no-middle", action="store_true")
     ap.add_argument("--no-tags", action="store_true")
+    ap.add_argument("--budget", type=int, default=BIG, help="the budget of a step of every signature (default: one step)")
     args = ap.parse_args()
     v = json.load(open(os.path.join(HERE, "vectors.json")))
     keys, off = v["keys"], v["params"]["offsets"]
@@ -159,7 +165,9 @@ def main():
     k = keys[0]
     pk = bytes.fromhex(k["pk"])
     cli = Cli(args.cli, args.run)
-    dev = Dev(cli)
+    dev = Dev(cli, args.budget)
+    if args.budget != BIG:
+        print("      every signature in steps of %s units, approved when the signer answers LSF_WAIT" % f"{args.budget:,}")
     TAG_OFF = dev.tags
     cm = cli.cmd("cm")[1:]
     want = ["0"] * 6 if args.off else ["1", "0", "1", "1", "1", "1"] if args.no_middle else ["0", "1", "1", "1", "1", "1"] if args.no_tags else ["1"] * 6
