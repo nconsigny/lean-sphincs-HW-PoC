@@ -98,8 +98,8 @@ static void test_sizes_of_whole_sub_steps(void **state) {
 static void test_walk_runs(void **state) {
     uint32_t perms, left = M_MISSES;
     (void) state;
-    assert_int_equal(lsf_dev_sign_begin(&D, M), LSF_MORE);
-    assert_int_equal(g_lsf_perms, 1);  // the randomizer's base
+    assert_int_equal(lsf_dev_sign_begin(&D, SEED, M), LSF_MORE);
+    assert_int_equal(g_lsf_perms, 2);  // the key derived from the seed, the randomizer's base
     assert_int_equal(step(1, &perms), LSF_MORE);
     assert_int_equal(perms, 1);
     assert_int_equal(step(0, &perms), LSF_MORE);  // a budget of 0 is taken as 1
@@ -343,7 +343,7 @@ static void test_begin_wipes_the_carried_state(void **state) {
     assert_int_equal(step(300, &perms), LSF_MORE);
     assert_int_equal(D.u.s.fors_on, 1);
     assert_false(all_zero(&D.u.s.fs, sizeof(D.u.s.fs)));
-    assert_int_equal(lsf_dev_sign_begin(&D, M), LSF_MORE);
+    assert_int_equal(lsf_dev_sign_begin(&D, SEED, M), LSF_MORE);
     assert_int_equal(D.u.s.fors_on, 0);
     assert_true(all_zero(&D.u.s.fs, sizeof(D.u.s.fs)));
     assert_true(all_zero(&D.u.s.th, sizeof(D.u.s.th)));

@@ -10,9 +10,10 @@ Run it on a build with every countermeasure (the default) and on one with none
 
 The fixed parts are exact; the grinding into the kept subtree (2^(18-10) = 256 attempts expected) and the three
 WOTS+C counter searches (about 1,719 attempts each) vary by message, so the expected signature is the fixed
-parts plus those expectations, and the measured means are printed next to it. The walk's column holds the base
-of the randomizer (1), the walk's attempts, the tag read (1), and what runs after the approval: SK.prf and the
-base derived again (2) and, with the walk run again, its attempts a second time. Also printed: what is left to
+parts plus those expectations, and the measured means are printed next to it. The walk's column holds the begin
+(P and SK.prf derived from the seed and P compared, then the base of the randomizer: 2), the walk's attempts, the
+tag read (1), and what runs after the approval: SK.prf and the base derived again (2) and, with the walk run
+again, its attempts a second time. Also printed: what is left to
 do after the approval when the review outlasted the computation. The upstream cost model
 (lean-sphincs commit 898685d, scripts/scheme.py) is printed for comparison: key generation 565,258, signing
 78,319 for its own signer profile (a 16 KiB cache, a one-time signature made apart from the trees, no
@@ -94,12 +95,12 @@ def main():
             "%s %.0f" % (n, v) for n, v in zip(PHASES, mean[1:]))))
     walks = [r[1] for kind in rows for r in rows[kind]]
     tags, recheck, walk2 = cm[0] == "1", cm[4] == "1", cm[5] == "1"
-    print("the walk's phase (the randomizer's base, the attempts%s; after the approval SK.prf and the base again%s): min %d, mean %.1f, max %d" % (
+    print("the walk's phase (the begin's key derivation and the randomizer's base, the attempts%s; after the approval SK.prf and the base again%s): min %d, mean %.1f, max %d" % (
         ", the tag read" if tags else "", ", the attempts again" if walk2 else "", min(walks), st.mean(walks), max(walks)))
     # Everything but the walk and the counter searches is fixed (per kind of use): take it from a row.
 
     def expected(row):
-        return ((1 + GRIND + (1 if tags else 0)) + (2 + (GRIND if walk2 else 0)) + row[2] + 3 * TRIES + row[4] + row[5] + row[6]
+        return ((2 + GRIND + (1 if tags else 0)) + (2 + (GRIND if walk2 else 0)) + row[2] + 3 * TRIES + row[4] + row[5] + row[6]
                 + row[7] + row[8] + (3 * TRIES if recheck else 0))
 
     first, later = rows["first"][0], rows["later"][0]

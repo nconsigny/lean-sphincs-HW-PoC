@@ -65,6 +65,20 @@ Work towards app 0.8.0, the full app of `doc/DESIGN.md`. The app itself is still
   7,224 bytes with the statistics (7,184 without)
 - `tests/signer/faults.py --budget N`: every fault again in a signature made in steps (`run.sh`: 137,
   natively and under ASan+UBSan); five more mutants (53 in all), among them the test kind `faults-sliced`
+- Signing engine: the seed comes with each operation. `lsf_dev_sign_begin(d, seed, m)` refuses a seed that
+  does not derive the stored P (`LSF_ERR_SEED`), keeps it for the operation only (wiped by `LSF_OK`, an
+  error, `lsf_dev_abort`, the end of a key generation) and derives SK.prf only inside the two derivations
+  of the randomizer's base, in a local copy: SK.prf is never in `lsf_dev_t` nor in the store. New:
+  `lsf_dev_seed_check`, `lsf_dev_stored_seed`, `lsf_dev_public_key`, `lsf_dev_keygen_resume`;
+  `LSF_SEED_STORED` (0: the header's mode byte is `'S'` and it holds no seed). `lsf_dev_init` loads no
+  secret, resumes nothing by itself, and zeroes the page of a header of format version 1, 2 or 3 (apps
+  0.5.0 to 0.7.0: a seed in clear). Header format version 4: the field of SK.prf is zero. A signature costs
+  1 permutation more: 135,066 expected under a top leaf that has signed, 152,732 at a first use
+- `tests/signer`: the seed's rows in `slices.py`, `oldstore.py` with the stores of app 0.7.0 (git 93250f2,
+  modes `'D'` and `'T'`), a build with `LSF_SEED_STORED=0` in `run.sh`, `scan_stub.c` (the engine under
+  scan-build while `main.c` does not link); nine more mutants (62 in all); `unit-tests/engine/test_engine_seed.c`
+- The application (`ledger-app/src/main.c`, 0.7.0's) no longer compiles against the engine's interface
+  (`lsf_dev_sign_begin` takes the seed): from here to the shell of 0.8.0 the app does not build
 
 ### Removed
 

@@ -7,7 +7,7 @@ set(LSF_ENGINE_CORE
     ${LSF_APP_SRC}/crypto/keccak.c
 )
 
-foreach(LSF_ENGINE_TEST test_engine_slices test_engine_approval)
+foreach(LSF_ENGINE_TEST test_engine_slices test_engine_approval test_engine_seed)
     lsf_unit_test(
         NAME ${LSF_ENGINE_TEST}
         SOURCES ${LSF_ENGINE_TEST}.c ${LSF_ENGINE_CORE}
@@ -21,3 +21,11 @@ foreach(LSF_ENGINE_TEST test_engine_slices test_engine_approval)
         DEFINES LSF_STATS=0
     )
 endforeach()
+
+# The seed's tests also as the SLIP-21 build has the engine: no seed in the store (LSF_SEED_STORED=0, mode 'S').
+lsf_unit_test(
+    NAME test_engine_seed_not_stored
+    SOURCES test_engine_seed.c ${LSF_ENGINE_CORE}
+    INCLUDES ${LSF_APP_SRC}/crypto ${CMAKE_CURRENT_SOURCE_DIR}
+    DEFINES LSF_STATS=0 LSF_SEED_STORED=0
+)

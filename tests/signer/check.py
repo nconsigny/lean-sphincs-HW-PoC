@@ -32,7 +32,7 @@ ref = refx.ref
 FAILS = []
 PAGE = 512
 HDR_DATA, HDR_BYTES = 264, 272      # lsf_dev.c: the header's data and its length with the check word
-HDR_VERSION = 3
+HDR_VERSION = 4
 SCHEME_ID = 0x898685D6              # lsf.h, LSF_SCHEME_ID: the first 32 bits of the lean-sphincs commit
 K, LEAVES = ref.K, 1 << ref.LAYERS[0]    # 16 FORS trees; 32 leaves in a lower tree
 SLICE, WALK_UNIT = 60000, 4096      # lsf_dev.h: LSF_SLICE, the app's own step; LSF_GRIND_UNIT, the cap of a run of the walk
@@ -186,9 +186,10 @@ def main():
         # The READY header lost, the key generation resumed: the same key, and it is still at its lifetime.
         # (Before app 0.7.0 the resumed last unit cleared the counter and the tags: the key signed again.)
         was, st = lose_ready_header(cli)
+        res = cli.cmd("kgresume")
         out = cli.cmd("kgstep %d" % big)
         st2 = cli.cmd("init")
-        check(was and st[2] == "1" and out[:2] == ["kgstep", "0"] and cli.cmd("pubkey") == ["pk", k["pk"]] and st2[2] == "2" and st2[6] == str(args.lifetime),
+        check(was and st[2] == "1" and res == ["kgresume", "1"] and out[:2] == ["kgstep", "0"] and cli.cmd("pubkey") == ["pk", k["pk"]] and st2[2] == "2" and st2[6] == str(args.lifetime),
               "lifetime build: the READY header damaged, the key generation resumed from the header before it: the same key, counter still %d (%s)"
               % (args.lifetime, st2[6]))
         out = cli.cmd("sign %s %d 1" % (k["sigs"][0]["m"], big))
@@ -214,12 +215,12 @@ def main():
                   % (ki, si, sv["walk"], sv["counters"], budget, restart, out[3] if ok else "-", " ".join(out[7:16]) if ok else "-"))
             if args.grind_unit and ok:
                 # The walk makes walk + 1 digests, one permutation each, and makes them again after the
-                # approval (the phase also counts the randomizer's base, the tag read, and SK.prf and the base
-                # derived again): more than one run of the build, so each walk was resumed, inside one step
+                # approval (the phase also counts the begin's key derivation and the randomizer's base, the tag
+                # read, and SK.prf and the base derived again): more than one run of the build, so each walk was resumed, inside one step
                 # when the budget is large.
                 attempts = sv["walk"] + 1
                 units = -(-attempts // args.grind_unit)
-                good, steps = units >= 2 and int(out[7]) == 2 * attempts + 4, ", in one step"
+                good, steps = units >= 2 and int(out[7]) == 2 * attempts + 5, ", in one step"
                 if budget == 1:
                     # One sub-step a step: the steps count the sub-steps (the walk's are its digests, whatever
                     # the cap of a run).
@@ -301,19 +302,26 @@ def main():
         return change
 
     check(all(h[:5] == b"LSF1" + bytes([HDR_VERSION]) and h[16:20] == SCHEME_ID.to_bytes(4, "little") and hdr_check(h) == h[HDR_DATA:] for h in hdrs),
-          "both header slots: magic LSF1, format version 3, the scheme word 898685d6, and the check word as this test computes it")
-    for name, change in ([("format version %d" % x, version(x)) for x in (1, 2, 4, 0, 255)]
+          "both header slots: magic LSF1, format version 4, the scheme word 898685d6, and the check word as this test computes it")
+    mode = chr(hdrs[0][5])
+    check(all(h[5] == hdrs[0][5] and not any(h[70:102]) and h[20:52] == (bytes.fromhex(k["seed"]) if mode == "D" else bytes(32)) for h in hdrs)
+          and mode == ("D" if cli.cmd("build")[8] == "1" else "S"),
+          "  their mode byte '%s' (a seed kept in the store: 'D'; never stored: 'S'); the field that held SK.prf until format version 3 is "
+          "zero in both, and the seed field %s" % (mode, "holds the key's seed" if mode == "D" else "is zero"))
+    for name, change in ([("format version %d" % x, version(x)) for x in (1, 2, 3, 0, 255)]
                          + [("the scheme word %08x" % x, scheme(x)) for x in (0x3219D4A6, SCHEME_ID ^ 1, 0)]):
         put_headers(change)
         st = cli.cmd("init")
         out = cli.cmd("sign %s %d 0" % (k["sigs"][0]["m"], big))
-        check(st[2] == "0" and st[4] == "0" and st[6] == "0" and out == ["err", "-1"],
-              "%s in both header slots, the check word recomputed: no key (status %s, load error %s), nothing signed"
-              % (name, st[2], st[4]))
+        pages = [bytes.fromhex(cli.cmd("peek %d %d" % (off, PAGE))[1]) for off in (0, PAGE)]
+        old = name.startswith("format version") and 1 <= int(name.split()[-1]) <= 3
+        check(st[2] == "0" and st[4] == "0" and st[6] == "0" and out == ["err", "-1"] and all(not any(pg) for pg in pages) == old,
+              "%s in both header slots, the check word recomputed: no key (status %s, load error %s), nothing signed; %s"
+              % (name, st[2], st[4], "both header pages zeroed whole (a header of an older app holds a seed)" if old else "the header pages left as they are"))
     put_headers(version(HDR_VERSION))
     out = cli.cmd("init")
     check(out[2] == "2" and out[6] == str(n) and [bytes.fromhex(cli.cmd("peek %d %d" % (off, HDR_BYTES))[1]) for off in (0, PAGE)] == hdrs,
-          "format version 3 and the scheme word written back the same way: the ready key, counter %d" % n)
+          "format version 4 and the scheme word written back the same way: the ready key, counter %d" % n)
     # The counter: the newest record damaged -> the one before counts (one lower), never a reset to a higher value.
     cli.cmd("poke %d 1" % (lay["ring"] + (n % 32) * PAGE + 4))
     out = cli.cmd("init")
@@ -378,8 +386,12 @@ def main():
     ring = cli.cmd("peek %d %d" % (lay["ring"], 32 * PAGE))
     tags = cli.cmd("peek %d %d" % (lay["tags"], lay["store"] - lay["tags"]))
     was, st = lose_ready_header(cli)
-    check(was and st[2] == "1" and st[10] == "36" and cli.cmd("pubkey") == ["err", "nokey"],
-          "the READY header damaged (the other slot holds the header before it): no key, key generation in progress at 36 pages")
+    check(was and st[2] == "1" and st[10] == "36" and st[8] == "0" and cli.cmd("pubkey") == ["err", "nokey"]
+          and cli.cmd("kgstep %d" % big)[:2] == ["kgstep", "-6"],
+          "the READY header damaged (the other slot holds the header before it): no key, key generation in progress at 36 pages; "
+          "nothing resumes by itself (a step: LSF_ERR_SEQUENCE)")
+    check(cli.cmd("kgresume %02x%s" % (int(k["seed"][:2], 16) ^ 0x80, k["seed"][2:])) == ["kgresume", "-7"] and cli.cmd("kgresume") == ["kgresume", "1"],
+          "  lsf_dev_keygen_resume: refused with another seed (LSF_ERR_SEED), taken with the key's")
     out = cli.cmd("kgstep %d" % big)
     st = cli.cmd("init")
     check(out[:2] == ["kgstep", "0"] and cli.cmd("pubkey") == ["pk", k["pk"]] and st[2] == "2",
@@ -401,15 +413,16 @@ def main():
 
     # How many steps of the app's own size a signature takes. A step ends when it has done 60,000 units (a run
     # passes that by at most 14) or when the next whole sub-step would not fit, so three steps hold at most
-    # 180,042 units: nearly every signature (152,731 permutations expected at a top leaf's first signature,
-    # 135,065 later). This one cost 189,678 before the walk was run again; with SK.prf and the randomizer's
-    # base derived again (2) and the walk's digests made again it still takes four.
+    # 180,042 units: nearly every signature (152,732 permutations expected at a top leaf's first signature,
+    # 135,066 later). This one cost 189,678 before the walk was run again; with the key derived at the begin
+    # (1), SK.prf and the randomizer's base derived again (2) and the walk's digests made again it still takes
+    # four.
     k0 = v["keys"][0]
     out = cli.cmd("keygen %s %d 0" % (k0["seed"], big))
     out = cli.cmd("sign %s %d 0" % (FOUR_STEPS_MESSAGE.hex(), SLICE))
     ok = out[0] == "sig" and ref.verify(bytes.fromhex(k0["pk"]), FOUR_STEPS_MESSAGE, bytes.fromhex(out[1]))
     steps = int(out[5]) - 1 if ok else 0        # lsf_cli counts the begin as a step of its own
-    four = 189678 + 2 + walk_digests(k0, FOUR_STEPS_MESSAGE)
+    four = 189678 + 3 + walk_digests(k0, FOUR_STEPS_MESSAGE)
     check(ok and (cm != ["1"] * 6 or (steps == 4 and int(out[3]) == four)),
           "a signature of %s permutations (its counter searches are long; expected here: %s), in steps of the app's own size: %d steps, "
           "verified by ref.py%s" % (out[3] if ok else "-", f"{four:,}", steps, "" if cm == ["1"] * 6 else " (a build without every countermeasure: other counts)"))
@@ -424,10 +437,10 @@ def main():
     for budget in (SLICE, 1):
         out = cli.cmd("sign %s %d 0" % (lw["m"], budget))
         ok = out[0] == "sig" and out[1] == lw["sig"]
-        # the walk's phase: the randomizer's base, one permutation an attempt, the tag read; after the approval
-        # SK.prf and the base again, and the attempts again where the walk is run again
+        # the walk's phase: the key derivation and the randomizer's base, one permutation an attempt, the tag
+        # read; after the approval SK.prf and the base again, and the attempts again where the walk is run again
         good = (ok and lw["attempts"] > WALK_UNIT and units >= 2
-                and int(out[7]) == lw["attempts"] + 1 + (cm[0] == "1") + 2 + (lw["attempts"] if cm[5] == "1" else 0))
+                and int(out[7]) == lw["attempts"] + 2 + (cm[0] == "1") + 2 + (lw["attempts"] if cm[5] == "1" else 0))
         how = ("in steps of the app's own size (%s steps)" if budget == SLICE else "one sub-step a step (%s steps and the begin)") % (int(out[5]) - 1 if ok else "-")
         if budget == 1 and ok and cm == ["1"] * 6:
             # One sub-step a step (the second signature of this message: its top leaf has signed, so the middle

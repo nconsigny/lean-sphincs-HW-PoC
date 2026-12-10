@@ -29,7 +29,7 @@ static void to_wait(void) {
     if (!have_wait) {
         uint32_t perms, calls = store_calls;
         int      r;
-        assert_int_equal(lsf_dev_sign_begin(&D, M), LSF_MORE);
+        assert_int_equal(lsf_dev_sign_begin(&D, SEED, M), LSF_MORE);
         do {
             r = step(3000, &perms);
         } while (r == LSF_MORE);
@@ -47,18 +47,21 @@ static void approve(void) {
     assert_int_equal(lsf_dev_sign_approve(&D, LSF_APPROVE_TOKEN, M), LSF_OK);
 }
 
-// The operation is gone and nothing of it is left: the buffer, the union, the approval word.
+// The operation is gone and nothing of it is left: the buffer, the union, the approval word, the seed, SK.prf.
 static void assert_wiped(void) {
     assert_int_equal(D.op, LSF_OP_NONE);
     assert_true(all_zero(&D.u, sizeof(D.u)));
     assert_true(all_zero(D.sig, sizeof(D.sig)));
     assert_int_equal(D.approved, 0);
+    assert_true(all_zero(D.key.seed, sizeof(D.key.seed)));
+    assert_true(all_zero(D.key.prf, sizeof(D.key.prf)));
     assert_null(lsf_dev_signature(&D));
 }
 
-// What lsf_dev_init loaded is as in `before`.
+// What lsf_dev_init loaded is as in `before`: P, the root and the rest (the seed is the operation's).
 static void assert_key_kept(const lsf_dev_t *before) {
-    assert_memory_equal(&D.key, &before->key, sizeof(D.key));
+    assert_memory_equal(D.key.P, before->key.P, sizeof(D.key.P));
+    assert_memory_equal(D.key.root, before->key.root, sizeof(D.key.root));
     assert_memory_equal(D.sur, before->sur, sizeof(D.sur));
     assert_int_equal(D.key_status, before->key_status);
     assert_int_equal(D.load_error, before->load_error);
@@ -146,13 +149,19 @@ static void test_begin_and_landing_hold_r_back(void **state) {
     (void) state;
     D.approved = LSF_APPROVED;  // what an earlier operation left
     memset(D.sig, 0x5A, sizeof(D.sig));
-    assert_int_equal(lsf_dev_sign_begin(&D, M), LSF_MORE);
+    assert_int_equal(lsf_dev_sign_begin(&D, SEED, M), LSF_MORE);
     assert_int_equal(D.approved, 0);  // nothing is approved
     assert_true(all_zero(D.sig, sizeof(D.sig)));
     assert_true(D.u.s.checks == 0 && D.u.s.checks_n == 0xFFFFFFFFu);
     assert_int_equal(D.u.s.walk2_on, 0);
-    lsf_rand_init(&D.key, M, R0);
-    assert_memory_equal(D.u.s.R, R0, LSF_N);  // the walk's randomizer, while it walks
+    {
+        lsf_key_t k;
+        secret_key(&k);
+        lsf_rand_init(&k, M, R0);
+    }
+    assert_memory_equal(D.u.s.R, R0, LSF_N);              // the walk's randomizer, while it walks
+    assert_memory_equal(D.key.seed, SEED, sizeof(SEED));  // the seed, for the operation
+    assert_true(all_zero(D.key.prf, sizeof(D.key.prf)));  // SK.prf: not in the state
     while (D.u.s.phase == LSF_PH_GRIND) {
         assert_false(all_zero(D.u.s.R, LSF_N));
         assert_int_equal(step(1, &perms), LSF_MORE);
@@ -263,7 +272,7 @@ static void test_approve(void **state) {
     }
     assert_int_equal(store_calls, calls);
     // Before the first step, and in the middle of a FORS tree: valid at any time of the operation.
-    assert_int_equal(lsf_dev_sign_begin(&D, M), LSF_MORE);
+    assert_int_equal(lsf_dev_sign_begin(&D, SEED, M), LSF_MORE);
     approve();
     assert_true(D.approved == LSF_APPROVED && checks_have(&D, LSF_CK_APPROVED));
     to_fors();
@@ -273,7 +282,7 @@ static void test_approve(void **state) {
     assert_int_equal(step(300, &perms), LSF_MORE);  // and the tree goes on
     assert_true(perms >= 300);
     // A new begin takes the approval back.
-    assert_int_equal(lsf_dev_sign_begin(&D, M), LSF_MORE);
+    assert_int_equal(lsf_dev_sign_begin(&D, SEED, M), LSF_MORE);
     assert_int_equal(D.approved, 0);
     assert_false(checks_have(&D, LSF_CK_APPROVED));
 }
@@ -291,11 +300,16 @@ static void test_r_open_walks_again(void **state) {
     lsf_digest_t dg;
     (void) state;
     to_wait();
-    lsf_rand_init(&D.key, M, R0);
+    {
+        lsf_key_t k;
+        secret_key(&k);
+        lsf_rand_init(&k, M, R0);
+    }
     memcpy(R, R0, LSF_N);
     lsf_rand_add(R, M_MISSES);  // where the walk lands
     memcpy(buf, D.sig, sizeof(buf));
-    // SK.prf as lsf_dev_init left it is not what R_OPEN reads: it derives it again from the seed.
+    // R_OPEN does not read SK.prf from the state (which holds none: zero): it derives it again from the seed.
+    assert_true(all_zero(D.key.prf, sizeof(D.key.prf)));
     memset(D.key.prf, 0xEE, sizeof(D.key.prf));
     approve();
     calls = store_calls;
@@ -559,7 +573,7 @@ static void test_abort(void **state) {
     lsf_dev_abort(&D);
     assert_memory_equal(&D, &before, sizeof(D));
     // In the walk.
-    assert_int_equal(lsf_dev_sign_begin(&D, M), LSF_MORE);
+    assert_int_equal(lsf_dev_sign_begin(&D, SEED, M), LSF_MORE);
     assert_int_equal(step(5, &perms), LSF_MORE);
     assert_false(all_zero(D.u.s.R, LSF_N));
     lsf_dev_abort(&D);
@@ -619,7 +633,24 @@ static void test_abort(void **state) {
     assert_int_equal(D.kg_pages, 7);
     assert_memory_equal(&D.key, &before.key, sizeof(D.key));
     assert_int_equal(lsf_dev_keygen_step(&D, 1), LSF_ERR_SEQUENCE);
-    assert_int_equal(lsf_dev_sign_begin(&D, M), LSF_ERR_NO_KEY);
+    assert_int_equal(lsf_dev_sign_begin(&D, SEED, M), LSF_ERR_NO_KEY);
+    // It resumes with the seed (lsf_dev_keygen_resume): not with another, and not twice.
+    {
+        uint8_t other[LSF_SEED_BYTES];
+        memcpy(other, SEED, sizeof(other));
+        other[31] ^= 0x01u;
+        assert_int_equal(lsf_dev_keygen_resume(&D, other), LSF_ERR_SEED);
+        assert_int_equal(D.op, LSF_OP_NONE);
+        assert_true(all_zero(D.key.seed, sizeof(D.key.seed)));
+        assert_int_equal(lsf_dev_keygen_resume(&D, SEED), LSF_MORE);
+        assert_int_equal(D.op, LSF_OP_KEYGEN);
+        assert_memory_equal(D.key.seed, SEED, sizeof(SEED));
+        assert_true(all_zero(D.key.prf, sizeof(D.key.prf)));
+        assert_int_equal(lsf_dev_keygen_resume(&D, SEED), LSF_ERR_SEQUENCE);
+        lsf_dev_abort(&D);
+        assert_true(all_zero(D.key.seed, sizeof(D.key.seed)));
+        assert_int_equal(D.kg_pages, 7);
+    }
     // Never a write.
     assert_int_equal(store_calls, calls);
 }
@@ -631,7 +662,7 @@ static void test_wipe(void **state) {
     assert_int_equal(step(700, &perms), LSF_MORE);
     lsf_dev_wipe(&D);
     assert_true(all_zero(&D, sizeof(D)));  // the key with the rest
-    assert_int_equal(lsf_dev_sign_begin(&D, M), LSF_ERR_NO_KEY);
+    assert_int_equal(lsf_dev_sign_begin(&D, SEED, M), LSF_ERR_NO_KEY);
     assert_int_equal(step(1, &perms), LSF_ERR_SEQUENCE);
     assert_null(lsf_dev_signature(&D));
     to_wait();

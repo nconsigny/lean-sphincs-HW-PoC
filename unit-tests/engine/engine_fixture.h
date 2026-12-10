@@ -1,8 +1,9 @@
 // What the unit tests of the signing engine share (doc/DESIGN.md 12.2): the engine itself, included as source
 // so that its static helpers can be called, over a byte array for a store, and a key that is not a generated
-// one (a key generation is 568,022 permutations): P and SK.prf come from a seed, the root is arbitrary, the tag
-// records are written empty for it. That is all a signature needs up to its top one-time key: the walk, the
-// FORS trees, the counter searches, the lower trees and the walk run again do not read the kept subtree.
+// one (a key generation is 568,022 permutations): P comes from a seed (SEED, which the tests hand to each
+// operation, as the application does), the root is arbitrary, the tag records are written empty for it; the key
+// in D holds no secret, as lsf_dev_init leaves it. That is all a signature needs up to its top one-time key: the walk,
+// the FORS trees, the counter searches, the lower trees and the walk run again do not read the kept subtree.
 //
 // Included once by each test file, after cmocka's headers.
 
@@ -35,15 +36,24 @@ void lsf_store_write(uint32_t off, const uint8_t *src, uint32_t len) {
 
 // ---- Helpers ----
 
-static uint8_t  M[LSF_MSG_BYTES];  // a message whose walk has at least 40 misses under the test key
-static uint32_t M_MISSES;
+static const uint8_t SEED[LSF_SEED_BYTES] = {'u', 'n', 'i', 't', ' ', 't', 'e', 's', 't'};
+static uint8_t       M[LSF_MSG_BYTES];  // a message whose walk has at least 40 misses under the test key
+static uint32_t      M_MISSES;
+
+// The test key with its secrets (the seed and SK.prf), which D does not hold: for the tests' own computations.
+static void secret_key(lsf_key_t *k) {
+    lsf_keys(k, SEED);
+    memcpy(k->root, D.key.root, LSF_N);
+}
 
 static uint32_t walk_misses(const uint8_t m[LSF_MSG_BYTES]) {
     lsf_digest_t dg;
+    lsf_key_t    k;
     uint8_t      R[LSF_N];
     uint16_t     leaves[LSF_K];
     uint32_t     idx = 0, n = 0;
-    lsf_rand_init(&D.key, m, R);
+    secret_key(&k);
+    lsf_rand_init(&k, m, R);
     lsf_digest_init(&dg, D.key.P, D.key.root, m);
     for (;;) {
         lsf_digest(&dg, R, &idx, leaves);
@@ -57,12 +67,14 @@ static uint32_t walk_misses(const uint8_t m[LSF_MSG_BYTES]) {
 
 // A ready key in D, over a store that holds its empty tag records and nothing else.
 static int setup(void **state) {
-    static const uint8_t seed[LSF_SEED_BYTES] = {'u', 'n', 'i', 't', ' ', 't', 'e', 's', 't'};
+    lsf_key_t k;
     (void) state;
     memset(store, 0, sizeof(store));
     store_lose = false;
     memset(&D, 0, sizeof(D));
-    lsf_keys(&D.key, seed);
+    lsf_keys(&k, SEED);
+    memcpy(D.key.P, k.P, LSF_N);  // P only: no secret in D outside an operation
+    count_set(&D, 0);
     for (uint32_t i = 0; i < LSF_N; i++) {
         D.key.root[i] = (uint8_t) (0xA0u + i);
     }
@@ -100,9 +112,9 @@ static int step(uint32_t budget, uint32_t *perms) {
 
 // Begins a signature of M and runs its walk and nothing more: one digest a step (a larger budget would go on
 // into the first FORS tree in the step of the landing).
-static void to_fors(void) {
+static __attribute__((unused)) void to_fors(void) {
     uint32_t perms;
-    assert_int_equal(lsf_dev_sign_begin(&D, M), LSF_MORE);
+    assert_int_equal(lsf_dev_sign_begin(&D, SEED, M), LSF_MORE);
     while (D.u.s.phase == LSF_PH_GRIND) {
         assert_int_equal(step(1, &perms), LSF_MORE);
     }

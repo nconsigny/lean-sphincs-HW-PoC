@@ -124,19 +124,21 @@ static void check8(const char tag[4], const uint8_t *P, uint32_t index, const ui
 }
 
 // ---- The header ----
-//   0 magic "LSF1" | 4 version 3 | 5 mode | 6 status | 7 0 | 8 seq | 12 kg_pages | 16 scheme (4) | 20 seed (32)
-//   | 52 P (18) | 70 SK.prf (32) | 102 root (18) | 120 surrogates (8 x 18) | 264 check (8) | 272
-// Version 3 is this layout, written by this scheme revision: the word at 16 is LSF_SCHEME_ID, the first 32
-// bits of the lean-sphincs commit the scheme layer implements (lsf.h), little-endian. Version 1 was app
-// 0.5.0's (top height 22: 13 surrogates, 358 bytes), version 2 app 0.6.0's (top height 16: 7 surrogates, 250
-// bytes; the seed at 16). hdr_read takes a header of another version, or of another scheme word, for no
-// header at all: a store written by 0.5.0 or 0.6.0 has no key here; nothing of it is read as a key. A new
-// key generation writes every page of the subtree before it reads it, and sets up the ring and the tags
-// unless their checks say that they are this key's (key_has_signed: the bytes of an older store are not).
-// (An old header's check would fail too: it is over other bytes.)
-// A header write is HDR_BYTES long: after a key generation over a 0.5.0 store, bytes 272 .. 357 of the two
-// header pages still hold the end of the 0.5.0 header (surrogates, public; its check). They are never read;
-// lsf_dev_reset zeroes the two pages whole.
+//   0 magic "LSF1" | 4 version 4 | 5 mode | 6 status | 7 0 | 8 seq | 12 kg_pages | 16 scheme (4) | 20 seed (32)
+//   | 52 P (18) | 70 zero (32) | 102 root (18) | 120 surrogates (8 x 18) | 264 check (8) | 272
+// Version 4 is this layout, written by this scheme revision: the word at 16 is LSF_SCHEME_ID, the first 32
+// bits of the lean-sphincs commit the scheme layer implements (lsf.h), little-endian. The seed field holds the
+// seed in the builds that keep it (LSF_SEED_STORED=1) and zeros otherwise; the field at 70, SK.prf until
+// version 3, is always zero (SK.prf is derived from the seed when it is needed). Version 1 was app 0.5.0's (top
+// height 22: 13 surrogates, 358 bytes), version 2 app 0.6.0's (top height 16: 7 surrogates, 250 bytes; the
+// seed at 16), version 3 app 0.7.0's (this layout, with SK.prf at 70; a READY header of version 3 does not
+// promise a counter record). hdr_read takes a header of another version, or of another scheme word, for no
+// header at all: a store written by 0.5.0 to 0.7.0 has no key here; nothing of it is read as a key, and
+// lsf_dev_init zeroes the page of a header of version 1, 2 or 3 whole, because such a header holds a seed in
+// clear. A new key generation writes every page of the subtree before it reads it, and sets up the ring and
+// the tags unless their checks say that they are this key's (key_has_signed: the bytes of an older store are
+// not, but those of a 0.7.0 key are, which has the same scheme). (An old header's check would fail too: it is
+// over other bytes.)
 //
 // The version stands for the SCHEME REVISION AND THE PARAMETER SET, not only for this layout: a store is read
 // by one of them only. A build of another revision or with any other parameter (a layer's height, k, a, the
@@ -146,24 +148,27 @@ static void check8(const char tag[4], const uint8_t *P, uint32_t index, const ui
 // signed with other counters: second codewords. The assertion below stops such a build. (The profile b is
 // also hashed into P, lsf.h: the same seed under another b is another key.)
 #define HDR_MAGIC   0x3146534Cu  // "LSF1" little-endian
-#define HDR_VERSION 3u
+#define HDR_VERSION 4u
 #define HDR_SCHEME  16u
 #define HDR_SEED    20u
 #define HDR_P       (HDR_SEED + LSF_SEED_BYTES)
-#define HDR_PRF     (HDR_P + LSF_N)
-#define HDR_ROOT    (HDR_PRF + LSF_PRF_BYTES)
+#define HDR_ZERO    (HDR_P + LSF_N)  // SK.prf until version 3: zero
+#define HDR_ROOT    (HDR_ZERO + LSF_PRF_BYTES)
 #define HDR_SUR     (HDR_ROOT + LSF_N)
 #define HDR_DATA    (HDR_SUR + LSF_SURROGATES * LSF_N)
 #define HDR_BYTES   (HDR_DATA + 8u)
-LSF_STATIC_ASSERT(HDR_P == 52u && HDR_PRF == 70u && HDR_ROOT == 102u && HDR_SUR == 120u && HDR_DATA == 264u
+LSF_STATIC_ASSERT(HDR_P == 52u && HDR_ZERO == 70u && HDR_ROOT == 102u && HDR_SUR == 120u && HDR_DATA == 264u
                       && HDR_BYTES == 272u && HDR_BYTES <= LSF_PAGE,
                   header_layout);
-LSF_STATIC_ASSERT(HDR_VERSION == 3u && LSF_SCHEME_ID == 0x898685D6u && LSF_N == 18u && LSF_HTOP == 18u && LSF_H1 == 5u
+LSF_STATIC_ASSERT(HDR_VERSION == 4u && LSF_SCHEME_ID == 0x898685D6u && LSF_N == 18u && LSF_HTOP == 18u && LSF_H1 == 5u
                       && LSF_H0 == 5u && LSF_K == 16u && LSF_A == 10u && LSF_V == 36u && LSF_CHAIN == 16u
                       && LSF_T == 340u && LSF_KEPT_B == 10u && LSF_MSG_BYTES == 36u && LSF_SEED_BYTES == 32u
                       && LSF_PRF_BYTES == 32u,
-                  header_version_3_is_this_scheme_revision_and_parameter_set);
-#define MODE_BYTE   ((uint8_t) (LSF_TEST_MODE ? 0x54 : 0x44))  // 'T' or 'D'
+                  header_version_4_is_this_scheme_revision_and_parameter_set);
+// The header's mode byte: a build loads only headers of its own mode. 'T' a TEST build (host seeds), 'D' a seed
+// kept in the store, 'S' a seed that is never stored (the SLIP-21 build).
+#define MODE_BYTE ((uint8_t) (LSF_TEST_MODE ? 'T' : (LSF_SEED_STORED ? 'D' : 'S')))
+LSF_STATIC_ASSERT(LSF_TEST_MODE == 0 || LSF_SEED_STORED == 1, a_test_build_keeps_its_host_seed);
 
 // What the store's checks cost, in permutations: a header 3, a page of the subtree 4, a tag record 1. With
 // 28 one-time keys they make the largest unit (lsf_dev.h).
@@ -195,9 +200,10 @@ static void hdr_write(lsf_dev_t *d) {
     put_le32(h + 8, d->seq);
     put_le32(h + 12, d->kg_pages);
     put_le32(h + HDR_SCHEME, LSF_SCHEME_ID);
-    memcpy(h + HDR_SEED, d->key.seed, LSF_SEED_BYTES);
+#if LSF_SEED_STORED
+    memcpy(h + HDR_SEED, d->key.seed, LSF_SEED_BYTES);  // (zeros in a build that does not keep it; never SK.prf)
+#endif
     memcpy(h + HDR_P, d->key.P, LSF_N);
-    memcpy(h + HDR_PRF, d->key.prf, LSF_PRF_BYTES);
     memcpy(h + HDR_ROOT, d->key.root, LSF_N);
     memcpy(h + HDR_SUR, d->sur, sizeof(d->sur));
     check8("LSFH", NULL, d->seq, h, HDR_DATA, h + HDR_DATA);
@@ -223,6 +229,12 @@ static int hdr_read(uint32_t i, uint8_t h[HDR_BYTES], uint32_t *seq) {
     }
     *seq = get_le32(h + 8);
     return 1;
+}
+
+// True if h is a header of an older app (format version 1, 2 or 3: it holds a seed, and from version 2 on
+// SK.prf, in clear), whatever its check and its mode.
+static bool hdr_old(const uint8_t h[HDR_BYTES]) {
+    return get_le32(h) == HDR_MAGIC && h[4] >= 1u && h[4] < HDR_VERSION;
 }
 
 // ---- The subtree ----
@@ -457,6 +469,12 @@ void lsf_dev_init(lsf_dev_t *d) {
     lsf_wipe(d, sizeof(*d));
     ok[0] = hdr_read(0, h[0], &seq[0]);
     ok[1] = hdr_read(1, h[1], &seq[1]);
+    // A header of an older app is never a key here, and it holds a seed in clear: its page is zeroed whole.
+    for (uint32_t i = 0; i < 2u; i++) {
+        if (ok[i] != 1 && hdr_old(h[i])) {
+            store_write(LSF_HDR_OFF + i * LSF_PAGE, NULL, LSF_PAGE);
+        }
+    }
     if (ok[0] != 1 && ok[1] != 1) {
         d->load_error = (ok[0] == -1 || ok[1] == -1) ? LSF_LOAD_MODE : LSF_LOAD_OK;
         lsf_wipe(h, sizeof(h));
@@ -467,14 +485,13 @@ void lsf_dev_init(lsf_dev_t *d) {
     d->seq = seq[pick];
     d->key_status = h[pick][6];
     d->kg_pages = get_le32(h[pick] + 12);
-    memcpy(d->key.seed, h[pick] + HDR_SEED, LSF_SEED_BYTES);
+    // P, the root and the surrogates: public. The seed stays in the store (lsf_dev_stored_seed).
     memcpy(d->key.P, h[pick] + HDR_P, LSF_N);
-    memcpy(d->key.prf, h[pick] + HDR_PRF, LSF_PRF_BYTES);
     memcpy(d->key.root, h[pick] + HDR_ROOT, LSF_N);
     memcpy(d->sur, h[pick] + HDR_SUR, sizeof(d->sur));
     lsf_wipe(h, sizeof(h));
     if (d->key_status == LSF_KEY_KEYGEN) {
-        d->op = LSF_OP_KEYGEN;  // resumes at page kg_pages
+        // Resumed at page kg_pages by lsf_dev_keygen_resume, with the seed: nothing resumes by itself.
         lsf_stack_scrub();
         return;
     }
@@ -509,12 +526,15 @@ void lsf_dev_wipe(lsf_dev_t *d) {
 }
 
 // Ends any operation, in RAM only: the signature buffer, the operation state (the union: a signature's working
-// values with the carried SHAKE256 state of a FORS tree and the check bits, or key generation's page) and the
-// approval word are zeroed.
+// values with the carried SHAKE256 state of a FORS tree and the check bits, or key generation's page), the
+// approval word, the seed and SK.prf are zeroed. Every way out of an operation goes through here: an error, a
+// refused approval, lsf_dev_abort, a new begin, the end of a key generation.
 static void op_wipe(lsf_dev_t *d) {
     lsf_wipe(d->sig, sizeof(d->sig));
     lsf_wipe(&d->u, sizeof(d->u));
     d->approved = 0;
+    lsf_wipe(d->key.seed, sizeof(d->key.seed));
+    lsf_wipe(d->key.prf, sizeof(d->key.prf));
     d->op = LSF_OP_NONE;
 }
 
@@ -523,15 +543,77 @@ void lsf_dev_abort(lsf_dev_t *d) {
     lsf_stack_scrub();
 }
 
+// True if lsf_dev_init found a header of this build (its P is loaded): a key, ready or being made, or one whose
+// subtree failed its check.
+static bool has_header(const lsf_dev_t *d) {
+    return d->key_status == LSF_KEY_READY || d->key_status == LSF_KEY_KEYGEN || d->load_error == LSF_LOAD_TREE;
+}
+
+// True if `seed` derives the key's P (1 permutation). Nothing of the seed is kept but in the caller's own copy.
+static bool seed_derives_p(const lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]) {
+    lsf_key_t k;
+    bool      same;
+    lsf_keys(&k, seed);
+    same = equal(k.P, d->key.P, LSF_N);
+    lsf_wipe(&k, sizeof(k));
+    return same;
+}
+
+int lsf_dev_seed_check(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]) {
+    int r = !has_header(d) ? LSF_ERR_NO_KEY : seed_derives_p(d, seed) ? LSF_OK : LSF_ERR_SEED;
+    lsf_stack_scrub();
+    return r;
+}
+
+bool lsf_dev_stored_seed(const lsf_dev_t *d, uint8_t out[LSF_SEED_BYTES]) {
+    bool ok = false;
+#if LSF_SEED_STORED
+    if (d->key_status == LSF_KEY_READY || d->key_status == LSF_KEY_KEYGEN) {
+        // The header lsf_dev_init took (its slot is the parity of its sequence number), read and checked again:
+        // the same sequence number and the same P.
+        uint8_t  h[HDR_BYTES];
+        uint32_t seq = 0;
+        if (hdr_read(d->seq & 1u, h, &seq) == 1 && seq == d->seq && equal(h + HDR_P, d->key.P, LSF_N)) {
+            memcpy(out, h + HDR_SEED, LSF_SEED_BYTES);
+            ok = true;
+        }
+        lsf_wipe(h, sizeof(h));
+    }
+#else
+    (void) d;
+#endif
+    if (!ok) {
+        lsf_wipe(out, LSF_SEED_BYTES);
+    }
+    lsf_stack_scrub();
+    return ok;
+}
+
+bool lsf_dev_public_key(const lsf_dev_t *d, uint8_t pk[LSF_PK_BYTES]) {
+    if (d->key_status != LSF_KEY_READY) {
+        lsf_wipe(pk, LSF_PK_BYTES);
+        return false;
+    }
+    memcpy(pk, d->key.P, LSF_N);
+    memcpy(pk + LSF_N, d->key.root, LSF_N);
+    return true;
+}
+
 // ---- Key generation ----
 
 int lsf_dev_keygen_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]) {
-    uint32_t seq = d->seq;
+    uint32_t  seq = d->seq;
+    lsf_key_t k;
     forget(d);
     d->seq = seq;
     d->load_error = LSF_LOAD_OK;
     g_lsf_perms = 0;
-    lsf_keys(&d->key, seed);  // P and SK.prf: one SHAKE256 call over the tag, the profile b and the seed
+    // P (and SK.prf, which key generation does not use: wiped with the local key): one SHAKE256 call over the
+    // tag, the profile b and the seed. The seed stays for the operation.
+    lsf_keys(&k, seed);
+    memcpy(d->key.seed, seed, LSF_SEED_BYTES);
+    memcpy(d->key.P, k.P, LSF_N);
+    lsf_wipe(&k, sizeof(k));
     // The counter ring and the tags are not touched here: they belong to the stored key until the
     // new one's headers have replaced its header in both slots. They are cleared and written anew
     // in the last unit of key generation, before any header says READY for the new key, unless they
@@ -600,10 +682,30 @@ static bool keygen_top(lsf_dev_t *d) {
     return equal(sur2, d->sur, sizeof(sur2)) && equal(root2, d->key.root, LSF_N);
 }
 
+int lsf_dev_keygen_resume(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]) {
+    int r;
+    if (d->key_status != LSF_KEY_KEYGEN || d->op != LSF_OP_NONE || d->kg_pages > LSF_LEAF_PAGES) {
+        return LSF_ERR_SEQUENCE;
+    }
+    if (!seed_derives_p(d, seed)) {
+        r = LSF_ERR_SEED;
+    } else {
+        op_wipe(d);
+        memcpy(d->key.seed, seed, LSF_SEED_BYTES);
+        d->op = LSF_OP_KEYGEN;  // the next unit: page kg_pages, or the last unit
+        r = LSF_MORE;
+    }
+    lsf_stack_scrub();
+    return r;
+}
+
 static int keygen_step(lsf_dev_t *d, uint32_t budget);
 
 int lsf_dev_keygen_step(lsf_dev_t *d, uint32_t budget) {
     int r = keygen_step(d, budget);
+    if (r != LSF_MORE && r != LSF_ERR_SEQUENCE) {
+        op_wipe(d);  // LSF_OK or an error: the seed and the page buffer are wiped
+    }
     lsf_stack_scrub();
     return r;
 }
@@ -674,19 +776,30 @@ static int keygen_step(lsf_dev_t *d, uint32_t budget) {
 static const uint32_t HEIGHTS[LSF_LAYERS] = {LSF_H0, LSF_H1, LSF_HTOP};
 static const uint32_t LAYER_OFF[LSF_LAYERS] = {LSF_OFF_LAYER0, LSF_OFF_LAYER1, LSF_OFF_LAYER2};
 
-int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t m[LSF_MSG_BYTES]) {
+static int sign_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES], const uint8_t m[LSF_MSG_BYTES]) {
+    lsf_key_t k;
     if (d->key_status != LSF_KEY_READY || d->op == LSF_OP_KEYGEN) {
         return LSF_ERR_NO_KEY;
     }
     if (d->count >= LSF_LIFETIME) {
         return LSF_ERR_LIFETIME;
     }
-    op_wipe(d);
     g_lsf_perms = 0;
+    // P and SK.prf from the seed (1 permutation): a seed that does not derive the stored P is another key's,
+    // refused before anything of the operation in progress changes.
+    lsf_keys(&k, seed);
+    if (!equal(k.P, d->key.P, LSF_N)) {
+        lsf_wipe(&k, sizeof(k));
+        return LSF_ERR_SEED;
+    }
+    op_wipe(d);
+    memcpy(d->key.seed, seed, LSF_SEED_BYTES);  // the seed, for the operation
     memcpy(d->u.s.m, m, LSF_MSG_BYTES);
     d->u.s.checks_n = 0xFFFFFFFFu;  // no check has passed: the complement of no bit
-    // R0, the base of the randomizer: the walk tries R0, R0 + 1, R0 + 2, ... (big-endian, modulo 2^144).
-    lsf_rand_init(&d->key, m, d->u.s.R);
+    // R0, the base of the randomizer: the walk tries R0, R0 + 1, R0 + 2, ... (big-endian, modulo 2^144). SK.prf
+    // is wiped with the local key: it is derived again in R_OPEN.
+    lsf_rand_init(&k, m, d->u.s.R);
+    lsf_wipe(&k, sizeof(k));
     d->u.s.phase = LSF_PH_GRIND;
     d->op = LSF_OP_SIGN;
 #if LSF_STATS
@@ -694,8 +807,13 @@ int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t m[LSF_MSG_BYTES]) {
     d->perms_phase[LSF_PH_GRIND] = g_lsf_perms;
     d->perms_total = g_lsf_perms;
 #endif
-    lsf_stack_scrub();
     return LSF_MORE;
+}
+
+int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES], const uint8_t m[LSF_MSG_BYTES]) {
+    int r = sign_begin(d, seed, m);
+    lsf_stack_scrub();
+    return r;
 }
 
 // The FORS tree in progress, tree d->u.s.c under the bottom leaf of the index, in runs of leaves. Its 1,024
@@ -1102,8 +1220,10 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
                 return LSF_ERR_FAULT;
             }
             if (d->u.s.walk2_on == 0) {
-                // A sub-step of its own, 2 permutations: SK.prf again from the seed (the P of that derivation
-                // must be the key's), and with it the base of the randomizer again. SK.prf is wiped.
+                // A sub-step of its own, 2 permutations: SK.prf again from the seed of the operation (the P of
+                // that derivation must be the key's), and with it the base of the randomizer again, in a local
+                // key that is wiped at once: SK.prf is never in lsf_dev_t. (A P that differs here is a fault: the
+                // begin compared it.)
                 lsf_key_t k;
                 bool      same;
                 lsf_keys(&k, d->key.seed);
@@ -1355,13 +1475,14 @@ static int sign_step(lsf_dev_t *d, uint32_t budget) {
     d->perms_total += g_lsf_perms - sl.perms;
 #endif
     if (r == LSF_OK) {
-        // The working values of the operation are wiped at once (the carried state of a FORS tree is long
-        // gone: its tree ended). The signature, the approval word and the check bits stay until the signature
-        // is discarded: lsf_dev_signature asks for them.
+        // The seed and the working values of the operation are wiped at once (the carried state of a FORS tree
+        // is long gone: its tree ended). The signature, the approval word and the check bits stay until the
+        // signature is discarded: lsf_dev_signature asks for them.
         uint32_t checks = d->u.s.checks, checks_n = d->u.s.checks_n;
         lsf_wipe(&d->u, sizeof(d->u));
         d->u.s.checks = checks;
         d->u.s.checks_n = checks_n;
+        lsf_wipe(d->key.seed, sizeof(d->key.seed));  // the seed of the operation
         d->op = LSF_OP_SIG_READY;
     } else if (r < 0) {
         fail(d);

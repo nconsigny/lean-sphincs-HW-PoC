@@ -185,9 +185,10 @@ def main():
         check(out == ["err", str(FAULT)] and st[2] == "1" and st[10] == "36" and cli.cmd("pubkey") == ["err", "nokey"],
               "key generation, the surrogates' squeeze disturbed in their %s computation: refused (FAULT), no key; the store says "
               "key generation in progress, 36 pages done" % name)
+        res = cli.cmd("kgresume")
         out = cli.cmd("kgstep %d" % BIG)
-        check(out[:2] == ["kgstep", "0"] and cli.cmd("pubkey") == ["pk", k["pk"]] and cli.cmd("init")[2:7:4] == ["2", "0"],
-              "  the last unit repeated without the fault (%s permutations): the public key of the vector, counter 0" % out[3])
+        check(res == ["kgresume", "1"] and out[:2] == ["kgstep", "0"] and cli.cmd("pubkey") == ["pk", k["pk"]] and cli.cmd("init")[2:7:4] == ["2", "0"],
+              "  resumed with the seed, the last unit repeated without the fault (%s permutations): the public key of the vector, counter 0" % out[3])
     cli.cmd("reset")
     out = cli.cmd("keygen %s %d 0" % (k["seed"], BIG))
     check(out[1] == k["pk"], "key 0 of the vectors")
@@ -514,6 +515,7 @@ def main():
     sf, err, _ = dev.sign(m, CUT_AFTER_TAG)
     rec_m = dev.slot(top_of[m])
     was, st = lose_ready_header(cli)
+    cli.cmd("kgresume")
     out = cli.cmd("kgstep %d" % BIG)
     check(sf is None and rec_m[30] == KIND_TAG and was and st[2] == "1" and out[:2] == ["kgstep", "0"] and dev.count() == 0
           and dev.slot(top_of[m]) == rec_m and cli.cmd("pubkey") == ["pk", k["pk"]],

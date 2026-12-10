@@ -12,10 +12,12 @@
 //
 // Store (offsets in bytes; 172 pages of 512):
 //   0, 512       the key header, two slots written alternately (a sequence number picks the newest valid
-//                one, so a torn header write leaves the previous one). Format version 3: it names the
-//                scheme revision (LSF_SCHEME_ID) and holds 8 surrogates. A header of version 1 (app 0.5.0,
-//                h = 34, 13 surrogates) or 2 (app 0.6.0, 16 + 6 + 6, 7 surrogates) is not a header for
-//                this app: such a store has no key.
+//                one, so a torn header write leaves the previous one). Format version 4: it names the
+//                scheme revision (LSF_SCHEME_ID), holds P, the root and 8 surrogates, and the seed only in
+//                the builds that keep it (LSF_SEED_STORED); never SK.prf. A header of version 1 (app 0.5.0,
+//                h = 34, 13 surrogates), 2 (app 0.6.0, 16 + 6 + 6, 7 surrogates) or 3 (app 0.7.0, this
+//                scheme, the seed and SK.prf in clear) is not a header for this app: such a store has no key,
+//                and lsf_dev_init zeroes the page of such a header whole.
 //   1,024        the kept subtree: 74 pages of 28 nodes (level by level, leaves first) and a check
 //   38,912       the signature counter: a ring of 32 one-record pages; the newest valid record counts
 //   55,296       the top-layer tags: 64 pages of 16 records of 32 bytes, one record per kept top leaf
@@ -84,6 +86,14 @@
 // The limit of this: it is about what the device has computed and holds, not about what it could compute.
 // The seed is in RAM during the whole operation.
 //
+// THE SEED. The engine is handed the 32-byte seed (SK.seed) with each operation: lsf_dev_keygen_begin,
+// lsf_dev_keygen_resume, lsf_dev_sign_begin. From it it derives P, SK.prf, every secret and the public key as
+// lean-sphincs commit 898685d defines, nothing added; where the 32 bytes come from is not its business. A begin
+// whose seed does not derive the stored P is refused (LSF_ERR_SEED). The seed is in lsf_dev_t from such a begin
+// to the end of the operation (LSF_OK, an error, lsf_dev_abort) and nowhere else; SK.prf only inside its two
+// derivations (the base of the randomizer at the begin, and again in R_OPEN), in a local copy wiped at once.
+// lsf_dev_init loads no secret.
+//
 // The platform gives lsf_store_read / lsf_store_write (bounded to the store) and nothing else; the
 // device backs them with NVM, the native tests with a byte array.
 
@@ -94,6 +104,9 @@
 
 #ifndef LSF_TEST_MODE
 #define LSF_TEST_MODE 0
+#endif
+#ifndef LSF_SEED_STORED    // 1: the header keeps the seed (TEST and flash-seed builds, native tests)
+#define LSF_SEED_STORED 1  // 0: never (the SLIP-21 build): the store holds no secret
 #endif
 
 #define LSF_PAGE         512u
@@ -307,6 +320,7 @@ enum {
     LSF_ERR_FAULT = -4,     // a fault check failed, nothing released
     LSF_ERR_CEILING = -5,
     LSF_ERR_SEQUENCE = -6,
+    LSF_ERR_SEED = -7,  // the seed given does not derive the stored P (another key)
 };
 
 enum { LSF_KEY_NONE = 0, LSF_KEY_KEYGEN = 1, LSF_KEY_READY = 2 };
@@ -351,7 +365,8 @@ enum { LSF_TAG_OFF_STATE = 0, LSF_TAG_EMPTY = 1, LSF_TAG_VALID = 2 };
      | (LSF_FAULT_HOOK ? 0x80u : 0u))
 
 typedef struct {
-    // The key (from the header).
+    // The key: P and the root from the header. key.seed is the seed of the operation in progress (zero outside
+    // an operation); key.prf is always zero here (SK.prf lives only in a local copy inside its two derivations).
     lsf_key_t key;
     uint8_t   sur[LSF_SURROGATES * LSF_N];  // the 8 surrogates, in the order of their call (flat: lsf.h)
     uint8_t   key_status;
@@ -401,34 +416,58 @@ typedef struct {
     uint8_t sig[LSF_SIG_BYTES];
 } lsf_dev_t;
 
-// Reads the key, checks it and the subtree, reads the counter. (The tags are checked when used.)
+// Reads the header (format version 4), checks the 74 subtree pages, reads the counter. Loads P, the root and the
+// surrogates; never a secret into RAM. A header slot that holds a header of version 1, 2 or 3 (apps 0.5.0 to
+// 0.7.0: it holds a seed and SK.prf) is zeroed, the page whole; such a store has no key. An interrupted key
+// generation is reported in key_status (LSF_KEY_KEYGEN); nothing resumes by itself. The application reads
+// key_status, load_error, count and kg_pages from *d. (The tags are checked when used.)
 void lsf_dev_init(lsf_dev_t *d);
 
 // Zeroes all of *d and scrubs the stack. No flash access. For app exit.
 void lsf_dev_wipe(lsf_dev_t *d);
 
 // Ends any operation: zeroes the signature buffer, the operation state (with the carried SHAKE256 state of a
-// FORS tree) and the approval word; scrubs the stack; op = LSF_OP_NONE. Keeps what lsf_dev_init loaded: the
-// key (its seed and SK.prf with it, as long as lsf_dev_init loads them), the surrogates, key_status,
-// kg_pages, count, load_error. Never writes flash. Callable in every state, also when nothing runs. A key
-// generation aborted this way can be resumed (its pages are in flash): for now through lsf_dev_init, which
-// finds it.
+// FORS tree), the approval word, the seed and SK.prf; scrubs the stack; op = LSF_OP_NONE. Keeps what
+// lsf_dev_init loaded and what is public: P, the root, the surrogates, key_status, kg_pages, count, load_error.
+// Never writes flash. Callable in every state, also when nothing runs. A key generation aborted this way can
+// be resumed (its pages are in flash).
 void lsf_dev_abort(lsf_dev_t *d);
 
-// Key generation from a 32-byte seed; then steps until LSF_OK. A key generation interrupted
-// (a reset) resumes at its last page: lsf_dev_init finds it, lsf_dev_keygen_step continues.
+// LSF_OK if `seed` derives the stored P (1 perm); LSF_ERR_SEED if not; LSF_ERR_NO_KEY if there is no header.
+// Keeps nothing of the seed.
+int lsf_dev_seed_check(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]);
+
+// LSF_SEED_STORED builds: copies the stored seed (key ready or key generation interrupted) and returns true.
+// Otherwise false and out zeroed.
+bool lsf_dev_stored_seed(const lsf_dev_t *d, uint8_t out[LSF_SEED_BYTES]);
+
+// true and pk = P || root if a key is ready.
+bool lsf_dev_public_key(const lsf_dev_t *d, uint8_t pk[LSF_PK_BYTES]);
+
+// ---- key generation ----
+// Starts a new key from `seed`: derives P (1 perm), writes a header "key generation, 0 pages" (one flash write:
+// the consent must come BEFORE this call), LSF_MORE. The stored key's counter and tags are not touched here;
+// the last unit keeps them if they are this key's and show that it has signed.
 int lsf_dev_keygen_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]);
+// Continues an interrupted key generation (key_status == LSF_KEY_KEYGEN), after a restart or after
+// lsf_dev_abort: LSF_MORE, or LSF_ERR_SEED if `seed` does not derive the header's P, or LSF_ERR_SEQUENCE. No
+// flash write.
+int lsf_dev_keygen_resume(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]);
+// Whole units until the budget is reached (below). LSF_MORE | LSF_OK | < 0. On LSF_OK and on an error the seed
+// is wiped from RAM.
 int lsf_dev_keygen_step(lsf_dev_t *d, uint32_t budget);
 
 // ---- signing ----
-// Refuses without a ready key (LSF_ERR_NO_KEY) or at the lifetime (LSF_ERR_LIFETIME). Otherwise: does what
-// lsf_dev_abort does, derives the randomizer base (1 perm), LSF_MORE. Nothing is approved. No flash access.
-int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t m[LSF_MSG_BYTES]);
+// Refuses without a ready key (LSF_ERR_NO_KEY), at the lifetime (LSF_ERR_LIFETIME), or if `seed` does not derive
+// the stored P (LSF_ERR_SEED); a refusal changes nothing of an operation in progress. Otherwise: does what
+// lsf_dev_abort does, keeps the seed in RAM for the operation, derives SK.prf and the randomizer base (2 perms
+// in all) and wipes SK.prf, LSF_MORE. Nothing is approved. No flash access.
+int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES], const uint8_t m[LSF_MSG_BYTES]);
 // One slice (the slice rule), or one of:
 //   LSF_WAIT  everything that may run before approval is done and the signature is not approved.
 //             Calling again is a no-op (no perm) that returns LSF_WAIT again.
 //   LSF_OK    verified, every check passed, approved, tag and counter written and read back:
-//             the signature can be read. The working values are wiped from RAM.
+//             the signature can be read. The seed and the working values are wiped from RAM.
 //   < 0       an error: everything of the operation is wiped (as lsf_dev_abort), nothing was
 //             released; flash was not written, except when the counter write fails its read-back after a
 //             tag was written (the tag stays: it holds a value that passed every check).

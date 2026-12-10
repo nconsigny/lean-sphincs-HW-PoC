@@ -49,12 +49,21 @@
 #                                                      LSF_GRIND_UNIT=8 and under qemu
 #   native, LSF_STATS=0                                the signer as the app's default build has it, without
 #                                                      the statistics: slices.py --quick
-#   native, stores of app 0.5.0 and of app 0.6.0 (tests/signer/oldstore.py)   the two older signers (h = 34,
-#                                                      22 + 6 + 6; h = 28, 16 + 6 + 6) are built from git, their
-#                                                      stores given to this signer: no key, nothing signed, a key
-#                                                      generation then works; also under ASan+UBSan and qemu.
-#                                                      Needs commits c1f3b4d3a8732ed27422fac784c407447a88fbf4 and
-#                                                      9791ef5faec504247b701341411472309a43ff29 in the git history
+#   native, LSF_SEED_STORED=0                          the signer as the SLIP-21 build has it (header mode 'S',
+#                                                      no seed in the store): check.py --quick, slices.py --quick
+#                                                      (the seed and SK.prf searched for in the store) and the
+#                                                      old stores
+#   native, stores of apps 0.5.0, 0.6.0 and 0.7.0 (tests/signer/oldstore.py)   the three older signers (h = 34,
+#                                                      22 + 6 + 6; h = 28, 16 + 6 + 6; h = 28, 18 + 5 + 5, this
+#                                                      scheme, also built as the TEST build) are built from git,
+#                                                      their stores given to this signer: no key, nothing signed,
+#                                                      the pages of their headers (a seed in clear) zeroed, a key
+#                                                      generation then works (over a 0.7.0 store with the 0.7.0
+#                                                      key's seed: that key, its counter and tags kept); also
+#                                                      under ASan+UBSan and qemu, and with LSF_SEED_STORED=0.
+#                                                      Needs commits c1f3b4d3a8732ed27422fac784c407447a88fbf4,
+#                                                      9791ef5faec504247b701341411472309a43ff29 and
+#                                                      93250f2ce753df72f0ca37315a0b0e91492bce04 in the git history
 #                                                      (a full clone); without them the script stops there.
 #                                                      LSF_OLDSTORE=0 leaves these checks out, loudly.
 #   native, LSF_LIFETIME=3                             the counter refuses the 4th signature, also after a reset
@@ -84,7 +93,7 @@
 #                                                      skipped counter write and a cleared approval word, and
 #                                                      holds back the same bytes until the approval
 #                                                      (slices.py --quick).
-#   native, mutants (tests/signer/mutants.py)          53 copies of the signer with one check, one second
+#   native, mutants (tests/signer/mutants.py)          62 copies of the signer with one check, one second
 #                                                      computation, one limit of the slice rule, one wipe or
 #                                                      one test of the approval taken out: each must make its
 #                                                      test fail (and the copy without a change pass).
@@ -170,11 +179,11 @@ if [ "$SCHEME_ONLY" = 1 ]; then
 fi
 
 # ---- The device stages ----
-oldstore() {  # oldstore <oldstore.py arguments>: the checks on stores of app 0.5.0 and 0.6.0, unless LSF_OLDSTORE=0
+oldstore() {  # oldstore <oldstore.py arguments>: the checks on stores of apps 0.5.0 to 0.7.0, unless LSF_OLDSTORE=0
     if [ "${LSF_OLDSTORE:-1}" = 1 ]; then
         $PY -I "$T/oldstore.py" "$@" --build "$OUT/old-apps"
     else
-        echo "SKIPPED: stores of app 0.5.0 and 0.6.0 (LSF_OLDSTORE=0)"
+        echo "SKIPPED: stores of apps 0.5.0, 0.6.0 and 0.7.0 (LSF_OLDSTORE=0)"
         case "$NOT_RUN" in *old-store*) ;; *) NOT_RUN="${NOT_RUN:+$NOT_RUN, }the old-store checks (LSF_OLDSTORE=0)" ;; esac
     fi
 }
@@ -197,10 +206,16 @@ $PY -I "$T/slices.py" --cli "$OUT/lsf_cli_san" --quick
 echo "== native, LSF_STATS=0: the signer as the app's default build has it, without the statistics"
 $CC $WARN -O2 -I "$S" $SRC -o "$OUT/lsf_cli_nostats"
 $PY -I "$T/slices.py" --cli "$OUT/lsf_cli_nostats" --quick
-echo "== native, stores written by app 0.5.0 (22 + 6 + 6) and app 0.6.0 (16 + 6 + 6)"
+echo "== native, LSF_SEED_STORED=0: the signer as the SLIP-21 build has it, no seed in the store"
+$CC $WARN $STATS -O2 -DLSF_SEED_STORED=0 -I "$S" $SRC -o "$OUT/lsf_cli_noseed"
+$PY -I "$T/check.py" --cli "$OUT/lsf_cli_noseed" --quick
+$PY -I "$T/slices.py" --cli "$OUT/lsf_cli_noseed" --quick
+echo "== native, stores written by app 0.5.0 (22 + 6 + 6), app 0.6.0 (16 + 6 + 6) and app 0.7.0 (18 + 5 + 5)"
 oldstore --cli "$OUT/lsf_cli"
-echo "== native, stores written by app 0.5.0 and app 0.6.0, under AddressSanitizer and UBSan"
+echo "== native, stores written by apps 0.5.0 to 0.7.0, under AddressSanitizer and UBSan"
 oldstore --cli "$OUT/lsf_cli_san"
+echo "== native, stores written by apps 0.5.0 to 0.7.0, to the signer that keeps no seed (LSF_SEED_STORED=0)"
+oldstore --cli "$OUT/lsf_cli_noseed"
 echo "== native, LSF_LIFETIME=3"
 $CC $WARN $STATS -O2 -DLSF_LIFETIME=3u -I "$S" $SRC -o "$OUT/lsf_cli_life3"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_life3" --lifetime 3
@@ -257,6 +272,8 @@ mkdir -p /tmp/o
 for f in lsf lsf_dev; do
     arm-none-eabi-gcc $ARCH -std=c99 -Os -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -fstack-usage -I $S -c $S/$f.c -o /tmp/o/$f.o
 done
+# the engine as the SLIP-21 build has it (no seed in the store): it compiles, every warning an error
+arm-none-eabi-gcc $ARCH -std=c99 -Os -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -DLSF_SEED_STORED=0 -I $S -c $S/lsf_dev.c -o /tmp/o/noseed.o
 echo "code size, arm-none-eabi-gcc -Os (text data bss):"
 arm-none-eabi-size /tmp/o/lsf.o /tmp/o/lsf_dev.o | awk 'NR > 1 {printf "  %-12s %5d %3d %3d\n", $6, $1, $2, $3}' | sed 's|/tmp/o/||'
 echo "largest stack frames, bytes (arm-none-eabi-gcc -Os):"

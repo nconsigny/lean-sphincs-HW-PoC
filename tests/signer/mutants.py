@@ -14,6 +14,7 @@ with at least one FAIL line and no Python traceback; the copy without a change m
     lifetime  tests/signer/check.py --lifetime 3 on a build with -DLSF_LIFETIME=3u
     slices    tests/signer/slices.py --quick on the default build
     faults-sliced  tests/signer/faults.py --budget 137 on the injector's build: every signature in steps of 137 units
+    slices-noseed  tests/signer/slices.py --quick on a build that keeps no seed in the store (-DLSF_SEED_STORED=0)
 
 Not here, because the tests cannot see them, and README.md says so: checks that another check covers (the tag
 compared in RAM before the top key is computed and again against the flash at release; the top one-time key
@@ -50,7 +51,7 @@ FORS_CONSISTENT = ("    if (d->u.s.th.height != LSF_A || d->u.s.th.next >= (1u <
                    "        || d->u.s.fs.pos != (given == 0 ? 0u : (given - 1u) % LSF_RATE + 1u)) {\n"
                    "        return LSF_ERR_FAULT;\n    }\n")
 WIPE_FAIL = "static void fail(lsf_dev_t *d) {\n    op_wipe(d);\n"
-WIPE_BEGIN = "    op_wipe(d);\n    g_lsf_perms = 0;\n"
+WIPE_BEGIN = "    op_wipe(d);\n    memcpy(d->key.seed, seed, LSF_SEED_BYTES);  // the seed, for the operation\n"
 WIPE_ABORT = "void lsf_dev_abort(lsf_dev_t *d) {\n    op_wipe(d);\n"
 KEEP_FS = "    { lsf_secrets_t MUT_keep = d->u.s.fs; op_wipe(d); d->u.s.fs = MUT_keep; }\n"
 LANDING = "                    lsf_wipe(d->u.s.R, LSF_N);\n                    d->u.s.phase = LSF_PH_FORS;\n"
@@ -92,7 +93,7 @@ CACHED_LEAF = ("            if (!equal(lv, cached, LSF_N)) {\n"
 VERIFY = ("            if (!lsf_verify_top(pk, d->u.s.m, d->sig, &idx, top_msg)) {\n"
           "                return LSF_ERR_FAULT;\n            }\n")
 VERIFY_IGNORED = "            (void) lsf_verify_top(pk, d->u.s.m, d->sig, &idx, top_msg);\n"
-LIFE_BEGIN = "    if (d->count >= LSF_LIFETIME) {\n        return LSF_ERR_LIFETIME;\n    }\n    op_wipe(d);"
+LIFE_BEGIN = "    if (d->count >= LSF_LIFETIME) {\n        return LSF_ERR_LIFETIME;\n    }\n    g_lsf_perms = 0;"
 LIFE_RELEASE = "            if (d->count >= LSF_LIFETIME) {\n                return LSF_ERR_LIFETIME;\n            }\n#if LSF_CM_TOP_TAGS"
 
 COUNT_GATE = ("            if ((d->count ^ d->count_n) != 0xFFFFFFFFu) {\n                return LSF_ERR_FAULT;\n            }\n"
@@ -104,6 +105,17 @@ TREE_TAKEN = ("            if (d->u.s.th.next != j + 1u) {\n"
 TREE2_TAKEN = "            if (d->u.s.th.next != j + 1u) {\n                return LSF_ERR_FAULT;  // as in LSF_PH_TREE\n            }\n"
 NO_PROGRESS = "        if (r == LSF_MORE && slice_done(&sl) == done) {\n"
 R_OPEN_GIVEN = "                bool given = (d->u.s.checks & LSF_CK_APPROVED) != 0 || (d->u.s.checks_n & LSF_CK_APPROVED) == 0;\n"
+
+BEGIN_SEED = ("    if (!equal(k.P, d->key.P, LSF_N)) {\n        lsf_wipe(&k, sizeof(k));\n        return LSF_ERR_SEED;\n    }\n    op_wipe(d);\n")
+WIPE_SEED = "    lsf_wipe(d->key.seed, sizeof(d->key.seed));\n    lsf_wipe(d->key.prf, sizeof(d->key.prf));\n    d->op = LSF_OP_NONE;\n"
+OK_SEED = "        lsf_wipe(d->key.seed, sizeof(d->key.seed));  // the seed of the operation\n"
+BEGIN_PRF = "    lsf_rand_init(&k, m, d->u.s.R);\n    lsf_wipe(&k, sizeof(k));\n    d->u.s.phase = LSF_PH_GRIND;\n"
+INIT_P = "    memcpy(d->key.P, h[pick] + HDR_P, LSF_N);\n"
+OLD_ZERO = "        if (ok[i] != 1 && hdr_old(h[i])) {\n"
+RESUME_SEED = "    if (!seed_derives_p(d, seed)) {\n        r = LSF_ERR_SEED;\n    } else {\n"
+HDR_SEED_STORED = ("#if LSF_SEED_STORED\n    memcpy(h + HDR_SEED, d->key.seed, LSF_SEED_BYTES);  // (zeros in a build that does not keep it; never SK.prf)\n"
+                   "#endif\n")
+KG_WIPE = "    if (r != LSF_MORE && r != LSF_ERR_SEQUENCE) {\n        op_wipe(d);  // LSF_OK or an error: the seed and the page buffer are wiped\n    }\n"
 
 # name: (what the mutant does or lacks, the test that must fail, [(file, old, new), ...])
 MUTANTS = {
@@ -168,7 +180,7 @@ MUTANTS = {
     "record-above-lifetime-ignored": ("a counter record above the lifetime is taken for no record", "check", [
         ("lsf_dev.c", "    if (*count > LSF_LIFETIME) {\n        *count = LSF_LIFETIME;\n    }\n    return true;", "    return *count <= LSF_LIFETIME;")]),
     "no-lifetime": ("neither refusal at the lifetime (when a signature begins, before its release)", "lifetime", [
-        ("lsf_dev.c", LIFE_BEGIN, "    op_wipe(d);"), ("lsf_dev.c", LIFE_RELEASE, "#if LSF_CM_TOP_TAGS")]),
+        ("lsf_dev.c", LIFE_BEGIN, "    g_lsf_perms = 0;"), ("lsf_dev.c", LIFE_RELEASE, "#if LSF_CM_TOP_TAGS")]),
     # The slice rule (lsf_dev.h): a run without its limit does what the signer did before it had the rule.
     "walk-run-unbounded": ("a run of the randomizer walk does not stop at its limit (4,096 digests, as before the slice rule)", "slices", [
         ("lsf_dev.c", "            lsf_digest_t dg;\n            uint32_t     run = limit < LSF_GRIND_UNIT ? limit : LSF_GRIND_UNIT;",
@@ -199,7 +211,7 @@ MUTANTS = {
     "error-leaves-carried-state": ("a signature that fails leaves the carried SHAKE256 state of its FORS tree in RAM", "slices", [
         ("lsf_dev.c", WIPE_FAIL, "static void fail(lsf_dev_t *d) {\n" + KEEP_FS)]),
     "begin-leaves-carried-state": ("a new begin leaves the carried SHAKE256 state of the signature it replaces in RAM", "slices", [
-        ("lsf_dev.c", WIPE_BEGIN, KEEP_FS + "    g_lsf_perms = 0;\n")]),
+        ("lsf_dev.c", WIPE_BEGIN, KEEP_FS + "    memcpy(d->key.seed, seed, LSF_SEED_BYTES);\n")]),
     # The approval and what is held back (lsf_dev.h).
     "abort-leaves-carried-state": ("lsf_dev_abort leaves the carried SHAKE256 state of a FORS tree in RAM", "slices", [
         ("lsf_dev.c", WIPE_ABORT, "void lsf_dev_abort(lsf_dev_t *d) {\n" + KEEP_FS)]),
@@ -252,6 +264,24 @@ MUTANTS = {
         ("lsf_dev.c", NO_PROGRESS, "        if (0) {\n")]),
     "approval-word-lost-waits": ("a lost approval word at the head of R_OPEN gives LSF_WAIT although the approval bit is set", "slices", [
         ("lsf_dev.c", R_OPEN_GIVEN, "                bool given = false;\n")]),
+    # The seed with each operation, the header of version 4 (lsf_dev.h, THE SEED).
+    "begin-without-seed-check": ("lsf_dev_sign_begin does not compare the P of the seed it is given with the stored P", "slices", [
+        ("lsf_dev.c", BEGIN_SEED, "    op_wipe(d);\n")]),
+    "wipe-leaves-seed": ("the wipe of an operation (abort, an error, a refused approval, a new begin, the end of a key generation) leaves "
+                         "the seed and SK.prf", "slices", [("lsf_dev.c", WIPE_SEED, "    d->op = LSF_OP_NONE;\n")]),
+    "ok-leaves-seed": ("LSF_OK leaves the seed of the signature in RAM", "slices", [("lsf_dev.c", OK_SEED, "")]),
+    "begin-keeps-prf": ("the begin keeps SK.prf in lsf_dev_t (as app 0.7.0 did)", "slices", [
+        ("lsf_dev.c", BEGIN_PRF, BEGIN_PRF.replace("    lsf_wipe(&k, sizeof(k));\n", "    memcpy(d->key.prf, k.prf, LSF_PRF_BYTES);\n    lsf_wipe(&k, sizeof(k));\n"))]),
+    "init-loads-seed": ("lsf_dev_init loads the stored seed into RAM (as app 0.7.0 did)", "slices", [
+        ("lsf_dev.c", INIT_P, INIT_P + "    memcpy(d->key.seed, h[pick] + HDR_SEED, LSF_SEED_BYTES);\n")]),
+    "old-header-not-zeroed": ("a header of an older app (format version 1 to 3, a seed in clear) is left in the store", "check", [
+        ("lsf_dev.c", OLD_ZERO, "        if (0) {\n")]),
+    "resume-without-seed-check": ("lsf_dev_keygen_resume does not compare the P of the seed it is given with the header's", "check", [
+        ("lsf_dev.c", RESUME_SEED, "    {\n")]),
+    "seed-stored-in-every-build": ("the header keeps the seed also in a build that must keep none (LSF_SEED_STORED=0)", "slices-noseed", [
+        ("lsf_dev.c", HDR_SEED_STORED, HDR_SEED_STORED.replace("#if LSF_SEED_STORED", "#if 1"))]),
+    "keygen-end-leaves-seed": ("the end of a key generation (LSF_OK, an error) leaves the seed in RAM", "slices", [
+        ("lsf_dev.c", KG_WIPE, "")]),
 }
 TESTS = {   # test: (defines of the build, the command after the interpreter)
     "faults": (["-DLSF_FAULT_HOOK=1"], ["faults.py"], []),
@@ -259,6 +289,7 @@ TESTS = {   # test: (defines of the build, the command after the interpreter)
     "lifetime": (["-DLSF_LIFETIME=3u"], ["check.py"], ["--lifetime", "3"]),
     "slices": ([], ["slices.py"], ["--quick"]),
     "faults-sliced": (["-DLSF_FAULT_HOOK=1"], ["faults.py"], ["--budget", "137"]),
+    "slices-noseed": (["-DLSF_SEED_STORED=0"], ["slices.py"], ["--quick"]),
 }
 
 

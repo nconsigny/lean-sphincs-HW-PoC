@@ -1,7 +1,11 @@
 // Native harness of the signer (ledger-app/src/crypto/lsf_dev.c; lean-sphincs commit 898685d, standard profile)
 // over a byte-array store. Reads commands from stdin, one per line, and answers one line each:
+// THE SEED. The signer is handed the seed with each operation (lsf_dev.h). This harness passes, as the
+// application does, the seed the store keeps (lsf_dev_stored_seed) in a build that keeps it, and otherwise the
+// harness's own copy ("the host seed"): the seed of the last keygen, kgbegin or seed command.
 //   keygen SEED BUDGET RESTART   key generation in steps of BUDGET permutations; RESTART 1: the device
-//                                state is dropped and re-read from the store after every step (a reset)
+//                                state is dropped and re-read from the store after every step (a reset), and
+//                                the key generation resumed with SEED (lsf_dev_keygen_resume)
 //                                -> "pk HEX perms N steps S"
 //   sign M BUDGET RESTART [WHEN] -> "sig HEX perms N steps S phases g f c t top v f2 t2 r units U writes W pre A
 //                                post B count C"  or "err CODE". RESTART 1: re-reads the store (lsf_dev_init)
@@ -20,7 +24,7 @@
 //   signr M SEED MAX [WHEN]      the same with another budget for every step, drawn from 0 .. MAX by a
 //                                generator seeded with SEED; the answer ends with " trace b:u:k ...", one item
 //                                a step: its budget, its units, and 1 if it was made after the approval
-//   sbegin M                     lsf_dev_sign_begin only -> "sbegin R"
+//   sbegin M [SEED]              lsf_dev_sign_begin only, with SEED or the seed as above -> "sbegin R"
 //   signb M BUDGET               the begin, then steps while they answer "more": without an approval they
 //                                end with LSF_WAIT (2) -> "signb R steps S perms P writes W largest L" (L: the
 //                                most units of one step)
@@ -45,8 +49,13 @@
 //                                state but the check bits and their complement is
 //   sigbuf                       -> "sigbuf HEX": the signature buffer as it is, also when nothing is released
 //   opzero                       -> "opzero Z op O": Z is 1 if the signature buffer, the operation state (the
-//                                union) and the approval word are all zero
+//                                union), the approval word, the seed and SK.prf (key.seed, key.prf) are all zero
 //   ramfind HEX                  -> "ramfind F": 1 if these bytes occur anywhere in lsf_dev_t
+//   storefind HEX                -> "storefind F": 1 if these bytes occur anywhere in the store
+//   seed HEX                     the host seed -> "ok"
+//   seedcheck SEED               lsf_dev_seed_check -> "seedcheck R perms P"
+//   storedseed                   lsf_dev_stored_seed -> "storedseed B HEX" (B: what it returned)
+//   kgresume [SEED]              lsf_dev_keygen_resume with SEED or the seed as above -> "kgresume R"
 //   storesum                     -> "storesum HEX writes W": a 64-bit FNV-1a sum of the store (not the signer's
 //                                sponge: that would move the permutation count, the clock this harness reads)
 //                                and the calls of lsf_store_write since the start
@@ -60,7 +69,8 @@
 //   setw NAME VALUE              sets a word of the signature's working state: `counter`, `counter2` (a layer's
 //                                counter search and its second run) -> "ok"
 //   snap                         keeps a copy of the store; `restore` puts it back (follow it with `init`)
-//   build                        -> "build dev BYTES stats S grind G" (sizeof(lsf_dev_t), LSF_STATS, LSF_GRIND_UNIT)
+//   build                        -> "build dev BYTES stats S grind G seedstored K" (sizeof(lsf_dev_t), LSF_STATS,
+//                                LSF_GRIND_UNIT, LSF_SEED_STORED)
 //   verify PK M SIG              -> "verify 1|0"
 //   init                         -> "init status S load L count C op O kg K"
 //   poke OFF XOR                 store[OFF] ^= XOR
@@ -69,13 +79,14 @@
 //   put HEX OFF                  store[OFF ..) = the bytes HEX, at most one page (a store image written
 //                                by another build, page by page: tests/signer/oldstore.py)
 //   kgbegin SEED                 lsf_dev_keygen_begin only (no step): as if the power was cut right after
-//   kgstep BUDGET                one lsf_dev_keygen_step of the key generation in progress (after an init
-//                                that found one) -> "kgstep R perms N"  (R: 1 more, 0 done, or an error)
+//   kgstep BUDGET                one lsf_dev_keygen_step of the key generation in progress (after a kgbegin, or
+//                                an init that found one and a kgresume) -> "kgstep R perms N"  (R: 1 more, 0
+//                                done, or an error)
 //   reset                        lsf_dev_reset
 //   walk M                       the index the randomizer walk lands on for M under the loaded key
 //                                -> "walk IDX TOPLEAF MIDDLE BOTTOM"  (MIDDLE: the top leaf and middle leaf, 15 bits)
 //   sizes                        -> "sizes STORE TREE_OFF RING_OFF TAG_OFF SIG" (the store's layout, bytes)
-//   pubkey                       -> "pk HEX" of the loaded key, or "err nokey"
+//   pubkey                       -> "pk HEX" of the loaded key (lsf_dev_public_key), or "err nokey"
 //   fault POINT                  arms the test-only fault injector (lsf_dev.h, LSF_FP_*); a build
 //                                without LSF_FAULT_HOOK answers "err nohook"
 //   wfault N MODE                a fault of the store, in this harness (any build): the N-th next write to the
@@ -109,6 +120,15 @@ static struct {
     uint32_t approved;  // this harness has approved it (lsf_dev_sign_approve answered LSF_OK)
 } ST;
 static uint8_t M_BEGIN[LSF_MSG_BYTES];  // the message of the last begin: what `approve` approves
+static uint8_t HOST_SEED[LSF_SEED_BYTES];  // the seed of the last keygen, kgbegin or seed command
+
+// The seed of an operation, as the application passes it: the stored one in a build that keeps it, else the
+// host seed.
+static void op_seed(uint8_t out[LSF_SEED_BYTES]) {
+    if (!lsf_dev_stored_seed(&G, out)) {
+        memcpy(out, HOST_SEED, LSF_SEED_BYTES);
+    }
+}
 #define WHEN_WAIT 0xFFFFFFFFu           // approve when a step answers LSF_WAIT
 
 void lsf_store_read(uint32_t off, uint8_t *dst, uint32_t len) {
@@ -159,12 +179,22 @@ static void hex(const uint8_t *p, size_t len) {
     }
 }
 
-static int sign_begin_measured(const uint8_t m[LSF_MSG_BYTES]) {
-    int r = lsf_dev_sign_begin(&G, m);
+static int sign_begin_measured(const uint8_t m[LSF_MSG_BYTES], const uint8_t *given) {
+    uint8_t seed[LSF_SEED_BYTES];
+    int     r;
+    if (given != NULL) {
+        memcpy(seed, given, LSF_SEED_BYTES);
+    } else {
+        op_seed(seed);
+    }
+    r = lsf_dev_sign_begin(&G, seed, m);
+    if (r != LSF_MORE) {
+        return r;  // refused: an operation in progress is not touched, nor what this harness measures of it
+    }
     memset(&ST, 0, sizeof(ST));
     memcpy(M_BEGIN, m, LSF_MSG_BYTES);
     ST.steps = 1;
-    ST.perms = r == LSF_MORE ? g_lsf_perms : 0;  // the begin sets the count to 0, then makes the randomizer's base
+    ST.perms = g_lsf_perms;  // the begin sets the count to 0, then derives the key and the base
     return r;
 }
 
@@ -317,6 +347,7 @@ int main(void) {
                 continue;
             }
             uint32_t perms, p0;
+            memcpy(HOST_SEED, seed, LSF_SEED_BYTES);
             r = lsf_dev_keygen_begin(&G, seed);
             perms = g_lsf_perms;  // the begin sets the count to 0
             while (r == LSF_MORE) {
@@ -328,6 +359,10 @@ int main(void) {
 #else
                     lsf_dev_init(&G);
 #endif
+                    r = lsf_dev_keygen_resume(&G, seed);  // its permutation is not the key generation's
+                    if (r != LSF_MORE) {
+                        break;
+                    }
                 }
                 p0 = g_lsf_perms;
                 r = lsf_dev_keygen_step(&G, budget);
@@ -348,6 +383,7 @@ int main(void) {
             hex(G.key.P, LSF_N);
             hex(G.key.root, LSF_N);
             printf(" perms %u steps %d\n", perms, steps);
+            lsf_wipe(seed, sizeof(seed));
         } else if (strcmp(cmd, "sign") == 0) {
             uint8_t m[LSF_MSG_BYTES];
             int     r;
@@ -361,7 +397,7 @@ int main(void) {
                 lsf_dev_init(&G);
             }
             uint32_t when = parse_when(n >= 5, e), steps = 0;
-            r = sign_begin_measured(m);
+            r = sign_begin_measured(m, NULL);
             while ((r = approve_if_due(r, steps, when)) == LSF_MORE) {
                 r = sign_step_measured(budget, NULL, NULL);
                 steps++;
@@ -381,7 +417,7 @@ int main(void) {
                 continue;
             }
             x = x != 0 ? x : 1u;
-            r = sign_begin_measured(m);
+            r = sign_begin_measured(m, NULL);
             while ((r = approve_if_due(r, nt, when)) == LSF_MORE) {
                 uint32_t units = 0;
                 int      post = 0;
@@ -405,12 +441,12 @@ int main(void) {
             }
             printf("\n");
         } else if (strcmp(cmd, "sbegin") == 0) {
-            uint8_t m[LSF_MSG_BYTES];
-            if (unhex(a, m, LSF_MSG_BYTES)) {
+            uint8_t m[LSF_MSG_BYTES], seed[LSF_SEED_BYTES];
+            if (unhex(a, m, LSF_MSG_BYTES) || (n >= 3 && unhex(b, seed, LSF_SEED_BYTES))) {
                 printf("err bad message\n");
                 continue;
             }
-            printf("sbegin %d\n", sign_begin_measured(m));
+            printf("sbegin %d\n", sign_begin_measured(m, n >= 3 ? seed : NULL));
         } else if (strcmp(cmd, "signb") == 0) {
             uint8_t m[LSF_MSG_BYTES];
             int     r;
@@ -419,7 +455,7 @@ int main(void) {
                 continue;
             }
             budget = (unsigned) strtoul(b, NULL, 10);
-            r = sign_begin_measured(m);
+            r = sign_begin_measured(m, NULL);
             while (r == LSF_MORE) {
                 r = sign_step_measured(budget, NULL, NULL);
             }
@@ -468,7 +504,8 @@ int main(void) {
             printf("\n");
         } else if (strcmp(cmd, "opzero") == 0) {
             printf("opzero %d op %u\n",
-                   all_zero(G.sig, sizeof(G.sig)) && all_zero(&G.u, sizeof(G.u)) && all_zero(&G.approved, sizeof(G.approved)),
+                   all_zero(G.sig, sizeof(G.sig)) && all_zero(&G.u, sizeof(G.u)) && all_zero(&G.approved, sizeof(G.approved))
+                       && all_zero(G.key.seed, sizeof(G.key.seed)) && all_zero(G.key.prf, sizeof(G.key.prf)),
                    G.op);
         } else if (strcmp(cmd, "ramfind") == 0) {
             uint8_t        pat[64];
@@ -483,6 +520,54 @@ int main(void) {
                 found = memcmp(ram + i, pat, len) == 0;
             }
             printf("ramfind %d\n", found);
+        } else if (strcmp(cmd, "storefind") == 0) {
+            uint8_t pat[64];
+            size_t  len = strlen(a) / 2;
+            int     found = 0;
+            if (n < 2 || len == 0 || len > sizeof(pat) || unhex(a, pat, len)) {
+                printf("err storefind\n");
+                continue;
+            }
+            for (size_t i = 0; i + len <= sizeof(store) && !found; i++) {
+                found = memcmp(store + i, pat, len) == 0;
+            }
+            printf("storefind %d\n", found);
+        } else if (strcmp(cmd, "seed") == 0) {
+            if (unhex(a, HOST_SEED, LSF_SEED_BYTES)) {
+                printf("err bad seed\n");
+                continue;
+            }
+            printf("ok\n");
+        } else if (strcmp(cmd, "seedcheck") == 0) {
+            uint8_t  seed[LSF_SEED_BYTES];
+            uint32_t p0 = g_lsf_perms, w0 = store_writes;
+            int      r;
+            if (unhex(a, seed, LSF_SEED_BYTES)) {
+                printf("err bad seed\n");
+                continue;
+            }
+            r = lsf_dev_seed_check(&G, seed);
+            printf(store_writes == w0 ? "seedcheck %d perms %u\n" : "err seedcheck wrote %d %u\n", r, g_lsf_perms - p0);
+        } else if (strcmp(cmd, "storedseed") == 0) {
+            uint8_t seed[LSF_SEED_BYTES];
+            memset(seed, 0xA5, sizeof(seed));
+            bool got = lsf_dev_stored_seed(&G, seed);
+            printf("storedseed %d ", got);
+            hex(seed, sizeof(seed));
+            printf("\n");
+        } else if (strcmp(cmd, "kgresume") == 0) {
+            uint8_t  seed[LSF_SEED_BYTES];
+            uint32_t w0 = store_writes;
+            int      r;
+            if (n >= 2 && unhex(a, seed, LSF_SEED_BYTES)) {
+                printf("err bad seed\n");
+                continue;
+            }
+            if (n < 2) {
+                op_seed(seed);
+            }
+            r = lsf_dev_keygen_resume(&G, seed);
+            printf(store_writes == w0 ? "kgresume %d\n" : "err kgresume wrote %d\n", r);
         } else if (strcmp(cmd, "storesum") == 0) {
             uint64_t h = 0xCBF29CE484222325ull;
             for (size_t i = 0; i < sizeof(store); i++) {
@@ -537,7 +622,8 @@ int main(void) {
             memcpy(store, store_snap, sizeof(store));
             printf("ok\n");
         } else if (strcmp(cmd, "build") == 0) {
-            printf("build dev %u stats %d grind %u\n", (unsigned) sizeof(lsf_dev_t), LSF_STATS, LSF_GRIND_UNIT);
+            printf("build dev %u stats %d grind %u seedstored %d\n", (unsigned) sizeof(lsf_dev_t), LSF_STATS, LSF_GRIND_UNIT,
+                   LSF_SEED_STORED);
         } else if (strcmp(cmd, "verify") == 0) {
             static uint8_t sig[LSF_SIG_BYTES];
             uint8_t        pk[LSF_PK_BYTES], m[LSF_MSG_BYTES];
@@ -591,32 +677,40 @@ int main(void) {
                 printf("err bad seed\n");
                 continue;
             }
+            memcpy(HOST_SEED, seed, LSF_SEED_BYTES);
             printf("kgbegin %d\n", lsf_dev_keygen_begin(&G, seed));
         } else if (strcmp(cmd, "kgstep") == 0) {
             uint32_t before = g_lsf_perms;
             int      r = lsf_dev_keygen_step(&G, (uint32_t) strtoul(a, NULL, 10));
             printf("kgstep %d perms %u\n", r, g_lsf_perms - before);
         } else if (strcmp(cmd, "pubkey") == 0) {
-            if (G.key_status != LSF_KEY_READY) {
-                printf("err nokey\n");
+            uint8_t pk[LSF_PK_BYTES];
+            if (!lsf_dev_public_key(&G, pk)) {
+                printf(all_zero(pk, sizeof(pk)) ? "err nokey\n" : "err nokey but pk\n");
                 continue;
             }
             printf("pk ");
-            hex(G.key.P, LSF_N);
-            hex(G.key.root, LSF_N);
+            hex(pk, sizeof(pk));
             printf("\n");
         } else if (strcmp(cmd, "sizes") == 0) {
             printf("sizes %u %u %u %u %u\n", LSF_STORE_BYTES, LSF_TREE_OFF, LSF_RING_OFF, LSF_TAG_OFF, LSF_SIG_BYTES);
         } else if (strcmp(cmd, "walk") == 0) {
-            uint8_t      m[LSF_MSG_BYTES], R[LSF_N];
+            uint8_t      m[LSF_MSG_BYTES], R[LSF_N], seed[LSF_SEED_BYTES];
             uint16_t     leaves[LSF_K];
             uint32_t     idx = 0;
             lsf_digest_t dg;
+            lsf_key_t    k;
             if (unhex(a, m, LSF_MSG_BYTES) || G.key_status != LSF_KEY_READY) {
                 printf("err walk\n");
                 continue;
             }
-            lsf_rand_init(&G.key, m, R);
+            op_seed(seed);
+            lsf_keys(&k, seed);  // SK.prf, which the signer does not keep
+            if (memcmp(k.P, G.key.P, LSF_N) != 0) {
+                printf("err walk seed\n");
+                continue;
+            }
+            lsf_rand_init(&k, m, R);
             lsf_digest_init(&dg, G.key.P, G.key.root, m);
             for (;;) {
                 lsf_digest(&dg, R, &idx, leaves);
