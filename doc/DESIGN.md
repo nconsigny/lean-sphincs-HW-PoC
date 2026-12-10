@@ -224,7 +224,9 @@ never written (N5 section 2). Work package WP0 adds `scripts/in-rootfs-overlay.s
 `env/scratch-tooling/bin/in-rootfs-overlay.sh`) and `scripts/setup-overlay.sh`, which creates the
 writable layer `env/full-app/overlay` (a new sub-directory of our own in the shared `env`) and
 installs in it ImageMagick, `libclang-rt-21-dev` and `ledgered` 0.20.0, the three additions N5
-needed (sections 2, 6, 8.4).
+needed (sections 2, 6, 8.4). `scripts/build.sh` and `scripts/setup-overlay.sh` also read `LSF_OVERLAY`
+(default `env/full-app/overlay`), so that work packages running at the same time can each have a
+layer of their own (WP0, part of the overlay change).
 
 ```sh
 scripts/build.sh                 # default build and TEST build into dist/ (names unchanged, section 3.3)
@@ -358,7 +360,17 @@ dist/ host/ legacy-p99r/ leanvm-pow/ trezor/ vectors/ results/ BENCHMARK.md     
 it only for the round-constant table `keccak_rc`, `keccak.c:16-21`, and never calls its code,
 `ledger-app/Makefile:14-15` [read]) leaves the device build: the table moves, byte for byte, to
 `keccak_rc.S`; the file itself moves to `tests/signer/legacy/` only if a test still needs it, else it
-is deleted (the P99r copy stays in `legacy-p99r/`).
+is deleted (the P99r copy stays in `legacy-p99r/`). As built (WP1): deleted; `keccak_rc.S` holds the
+table byte for byte (`objcopy` and `cmp`), with `.type keccak_rc, %object` and `.size` around it; with
+the file go `KECCAK_PERM=1` (any other value than 2 is an `#error`), `keccak_permute_variant`,
+`keccak256_oneblock16` and `keccak256_chain16`, which only it implemented or used and nothing calls.
+Other users of the deleted file, none of them a device build of this app and none edited by WP1:
+`tests/emu/cycles.py:115` (its default path; WP5 gives it the P99r copy or `keccak_v2_thumb2.S`),
+`leanvm-pow/ledger/app/Makefile:16` (it compiles `keccak.c` with `keccak_thumb2.S` and calls only
+`keccak_setup`: it needs `keccak_rc.S` in its place; not built here, it needs its Rust library; WP6,
+which owns the repository's documents and CI, makes the change or states that it builds no more), and
+`trezor/build.sh:35` and `trezor/prodtest-build.patch:43` (already broken before WP1: they copy
+`sphincs.c`, `hash.c` and the BLAKE2s and SHA-256 files, which `ledger-app/src/crypto` no longer has).
 
 ### 3.3 Names and versions
 
@@ -807,6 +819,18 @@ enum { LSF_LOAD_OK = 0, LSF_LOAD_MODE = 1, LSF_LOAD_TREE = 2,
 #ifndef LSF_CM_WALK_RECHECK           /* the randomizer walk run a second time, after approval (6.1)     */
 #define LSF_CM_WALK_RECHECK 1         /* bit 0x20 of LSF_CM_FLAGS (lsf_dev.h:233-235)                    */
 #endif
+/* The builds of the tests' harnesses (tests/signer/lsf_cli.c natively and under qemu, unit-tests/engine) define
+   LSF_TEST_HARNESS=1. Every other build is a device build; one that is not a TEST build does not compile unless
+   every countermeasure is in, the lifetime is the scheme's and the fault injector is out (6.6): a build that
+   forgets the marker gets the strict check. */
+#ifndef LSF_TEST_HARNESS
+#define LSF_TEST_HARNESS 0
+#endif
+#if !LSF_TEST_MODE && !LSF_TEST_HARNESS                                                                     \
+    && (LSF_CM_TOP_TAGS != 1 || LSF_CM_DOUBLE_MIDDLE != 1 || LSF_CM_DOUBLE_BOTTOM != 1 || LSF_CM_DOUBLE_FORS != 1 \
+        || LSF_CM_COUNTER_RECHECK != 1 || LSF_CM_WALK_RECHECK != 1 || LSF_LIFETIME != 287700u || LSF_FAULT_HOOK)
+#error "a production build has every LSF_CM_* at 1, LSF_LIFETIME at 287,700 and no fault injector"
+#endif
 #define LSF_CK_APPROVED    0x80u        /* joins the LSF_CK_* of lsf_dev.h:227-231 (0x01 to 0x40)        */
 #define LSF_CK_WALK        0x100u       /* the walk run again landed where the first did                 */
 #define LSF_CK_COUNTED     0x200u       /* the counter record of this signature was read back            */
@@ -815,7 +839,8 @@ enum { LSF_LOAD_OK = 0, LSF_LOAD_MODE = 1, LSF_LOAD_TREE = 2,
 
 /* A budget counts perms, and LSF_WRITE_COST for each page write ("units"). */
 #define LSF_WRITE_COST    15u   /* a page write was measured at about 2.5 ms (README.md:140-142)         */
-#define LSF_RUN_OVER      14u   /* a run passes its limit by at most this: the last FORS leaf, FORS key  */
+#define LSF_RUN_OVER      14u   /* a run passes its limit by at most this: its largest item is 14, the   */
+                                /* 16th FORS tree's last leaf (its hash, its 10 nodes, the FORS key)    */
 #define LSF_ATOM_PRE     556u   /* largest whole sub-step before approval: a lower-tree leaf, 5 nodes    */
 #define LSF_ATOM_POST    865u   /* after approval: verification and commit at a first use, two writes    */
 #define LSF_ATOM_KEYGEN  588u   /* key generation: a leaf, its page's check, the header's, two writes    */
@@ -825,10 +850,15 @@ enum { LSF_LOAD_OK = 0, LSF_LOAD_MODE = 1, LSF_LOAD_TREE = 2,
    8.2) and counts what they do in `done` (units). A RUN (walk digests, counters, FORS leaves, the
    nodes, checks and records of key generation's tail) is given the limit
        budget > done ? budget - done : 1          (a saturating subtraction: it cannot wrap)
-   and stops at it. A WHOLE sub-step (a one-time key, TOP, VERIFY, a leaf of key generation) is
-   started only as the first sub-step of the call, or if done + its size <= budget. The call ends
-   with LSF_MORE as soon as done >= budget or the next whole sub-step does not fit. A budget of 0 is
-   taken as 1. Hence one call does at most
+   and stops at it. A WHOLE sub-step (a one-time key, TOP, VERIFY, a leaf of key generation, the last
+   unit's sub-steps 3, 7 and 10) is started only as the first sub-step of the call (nothing done yet in
+   the call: done == 0), or if done + its size <= budget, its size being the largest of its kind: a
+   lower-tree one-time key with its nodes LSF_ATOM_PRE (556), TOP 551, VERIFY LSF_ATOM_POST (865); in key
+   generation a leaf 551, a page's 28th leaf with the page and the header LSF_ATOM_KEYGEN (588), and the
+   last unit's sub-steps 3, 7 and 10: 39, 17 and 50 units (8.2). The call ends with LSF_MORE as soon as
+   done >= budget or the next whole sub-step does not fit. A budget of 0 is taken as 1. A sub-step that
+   answers "more" having changed nothing (a disturbed state) is refused (LSF_ERR_FAULT): no call runs
+   for ever. Hence one call does at most
        max(budget + LSF_RUN_OVER, LSF_ATOM_PRE)    units before approval,
        max(budget + LSF_RUN_OVER, LSF_ATOM_POST)   units after approval,
        max(budget + LSF_KG_OVER,  LSF_ATOM_KEYGEN) units in key generation.
@@ -856,11 +886,14 @@ void lsf_dev_wipe(lsf_dev_t *d);
 void lsf_dev_abort(lsf_dev_t *d);
 
 /* LSF_OK if `seed` derives the stored P (1 perm); LSF_ERR_SEED if not; LSF_ERR_NO_KEY if there is
-   no header. Keeps nothing of the seed. */
+   no header (a header of this build: key_status READY or KEYGEN, or a key refused for its subtree or
+   its counter, load_error LSF_LOAD_TREE, LSF_LOAD_RING or LSF_LOAD_RING_SIGNED). Keeps nothing of the
+   seed. */
 int lsf_dev_seed_check(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]);
 
 /* LSF_SEED_STORED builds: copies the stored seed (key ready or key generation interrupted) and
-   returns true. Otherwise false and out zeroed. */
+   returns true; lsf_dev_init keeps no secret, so the header slot it took is read and checked again
+   (3 perms: the same sequence number, the same P). Otherwise false and out zeroed. */
 bool lsf_dev_stored_seed(const lsf_dev_t *d, uint8_t out[LSF_SEED_BYTES]);
 
 /* true and pk = P || root if a key is ready. */
@@ -874,7 +907,8 @@ bool lsf_dev_public_key(const lsf_dev_t *d, uint8_t pk[LSF_PK_BYTES]);
 int lsf_dev_keygen_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]);
 /* Continues an interrupted key generation (key_status == LSF_KEY_KEYGEN), after a restart or after
    lsf_dev_abort: LSF_MORE, or LSF_ERR_SEED if `seed` does not derive the header's P, or
-   LSF_ERR_SEQUENCE. No flash write. */
+   LSF_ERR_SEQUENCE. No flash write. Its permutation is not counted in perms_total (the statistics stay
+   those of the key generation). */
 int lsf_dev_keygen_resume(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]);
 /* One slice (the slice rule). LSF_MORE | LSF_OK | < 0. A call with a budget of 16,000 or more that
    starts at a page's first leaf completes that page (15,465 units), and one that starts the last
@@ -882,18 +916,24 @@ int lsf_dev_keygen_resume(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]);
    and up to 1,056 checks of records that claim to be the key's): a restart after every such call
    still makes progress. LSF_ERR_STORE, with nothing written after it, if the store shows that the
    key has signed but holds no valid counter record of it (8.2, sub-step 5). On LSF_OK and on an
-   error the seed is wiped from RAM. */
+   error the seed is wiped from RAM; on LSF_ERR_SEQUENCE too (as lsf_dev_sign_step). */
 int lsf_dev_keygen_step(lsf_dev_t *d, uint32_t budget);
-/* 0 to 1000; exact: leaves done of 1,024 (36 pages of 28 and 16), then the last unit's sub-steps,
-   each weighted by its perms. Monotonic within one run. */
+/* 0 to 1000: the units done of the 571,160 of a key generation on an erased store (568,025 perms and
+   209 writes): the begin, the pages done and the leaves of the page in progress, then the last unit's
+   sub-steps, each weighted by its units and by its items done. 1000 when the key is ready; 0 when no
+   key generation is in the store. Monotonic within one run (an abort loses the page in progress, or
+   the last unit's sub-steps). A function of the engine state only; a disturbed progress number gives
+   a value in range, never above 999 before the key is ready. */
 uint32_t lsf_dev_keygen_progress(const lsf_dev_t *d);
 
 /* ---- signing ---- */
 /* Refuses without a ready key (LSF_ERR_NO_KEY; LSF_ERR_STORE when load_error is LSF_LOAD_RING or
    LSF_LOAD_RING_SIGNED), at the lifetime (LSF_ERR_LIFETIME), or if `seed` does not derive the stored
-   P (LSF_ERR_SEED). Otherwise: does what lsf_dev_abort does, keeps the seed in RAM for the
+   P (LSF_ERR_SEED); a refusal changes nothing of an operation in progress (only the step clock
+   g_lsf_perms is reset). Otherwise: does what lsf_dev_abort does, keeps the seed in RAM for the
    operation, derives SK.prf and the randomizer base (2 perms in all) and wipes SK.prf, LSF_MORE.
-   Nothing is approved. No flash access. */
+   Nothing is approved. No flash access. The seed and m are read before anything is wiped: they may
+   point anywhere, also into *d (the same for lsf_dev_keygen_begin and lsf_dev_keygen_resume). */
 int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES], const uint8_t m[LSF_MSG_BYTES]);
 /* One slice (the slice rule), or one of:
      LSF_WAIT  everything that may run before approval is done and the signature is not approved.
@@ -901,7 +941,9 @@ int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES], const u
      LSF_OK    verified, every check passed, approved, tag and counter written and read back:
                the signature can be read. The seed and the working values are wiped from RAM.
      < 0       an error: everything of the operation is wiped (as lsf_dev_abort), nothing was
-               released; flash was not written, except the case of 6.7 row 4. */
+               released; flash was not written, except the case of 6.7 row 4. LSF_ERR_SEQUENCE (no
+               signature in progress as op says) wipes whatever an operation left too, unless it is
+               a released signature that can be read (the same for lsf_dev_keygen_step). */
 int lsf_dev_sign_step(lsf_dev_t *d, uint32_t budget);
 /* Records the user's approval of m: RAM only, no computation, no flash. LSF_OK if a signature is in
    progress, token == LSF_APPROVE_TOKEN and m equals, byte for byte, the m the begin was given: the
@@ -910,25 +952,37 @@ int lsf_dev_sign_step(lsf_dev_t *d, uint32_t budget);
    operation is wiped as by lsf_dev_abort. Valid at any time between the begin and the end of the
    operation. */
 int lsf_dev_sign_approve(lsf_dev_t *d, uint32_t token, const uint8_t m[LSF_MSG_BYTES]);
-/* 0 to 1000, monotonic, 1000 only at LSF_OK; a function of the engine state only (finished FORS
-   leaves, one-time keys and counter searches, each at its expected cost). */
+/* 0 to 1000, monotonic, 1000 only at LSF_OK (op == LSF_OP_SIG_READY and the signature can be read);
+   a function of the engine state only: the walk, the FORS leaves, the counter searches, the leaves of
+   the lower trees, the walk run again, TOP and VERIFY, each at its expected cost (a walk of 256
+   digests, a search of 1,720 counters; 152,724 perms in all). A part that runs longer than expected
+   holds its value until it ends; a part that is not run (the middle tree's second build under a tag)
+   is passed over. 0 when no signature is in progress. */
 uint32_t lsf_dev_sign_progress(const lsf_dev_t *d);
 /* The 5,646 bytes if op == LSF_OP_SIG_READY, the approval word is intact, and the check bits, which
    must be consistent with their complement, hold LSF_CK_APPROVED and LSF_CK_COUNTED; else NULL. */
 const uint8_t *lsf_dev_signature(const lsf_dev_t *d);
 
-/* Erases the key, the subtree, the counter and the tags. Compiled only in TEST builds and natively. */
+/* Erases the key, the subtree, the counter and the tags. Compiled only in TEST builds and in the
+   tests' harnesses (LSF_TEST_HARNESS). */
+#if LSF_TEST_MODE || LSF_TEST_HARNESS
 void lsf_dev_reset(lsf_dev_t *d);
+#endif
 ```
 
 Layout rules for `lsf_dev_t` (`lsf_dev.h:237-270`), because `tests/emu/unicorn_app.py:35-37` reads it by
 offset: `lsf_key_t` keeps its layout (seed 32, P 18, SK.prf 32, root 18: P and the root at offsets 32
 and 82); the fields up to `perms_phase[9]` keep their order (the total at 260, the phases at 264); every
-new field comes after them (the approval word, the key-generation leaf and sub-step numbers) or inside
-`u.s` (the FORS secrets state, its "in progress" flag, the complement of the check bits, the second
-walk's count of misses). `key.seed` is zero outside an operation and `key.prf` outside the two
-derivations of R0. `G_dev` grows from 6,992 bytes to about 7,240 [estimate: 208 + 4 + 4 + 4 + 4 + 12
-and padding].
+new field comes after them or inside `u.s`. After them: the approval word `approved`; `count_n`, the
+complement of `count`, set with it (a counter record is made from `count` only if the two agree, 6.6);
+key generation's progress, in RAM only: `kg_leaf` (the leaf of the page in progress, or of sub-step 1),
+`kg_sub` (the last unit's sub-step), `kg_item` (the item of a run), `kg_flags` (what sub-step 5 found)
+and `kg_check` (sub-step 5's count of items read, then its decision word, 8.2). Inside `u.s`: the FORS
+secrets state `fs` and its "in progress" flag `fors_on`, the complement of the check bits `checks_n`,
+the second walk's count of misses `attempts2`, and `walk2_on` (R_OPEN has derived its base again and
+the second walk goes on). `key.seed` is zero outside an operation and `key.prf` is always zero (SK.prf
+lives only in a local copy inside its two derivations). `G_dev` grows from 6,992 bytes to **7,244**
+with the statistics and 7,204 without (measured natively, `lsf_cli build`; the estimate was 7,240).
 
 ### 6.3 Slices
 
@@ -953,7 +1007,7 @@ cost up to 135 perms and make the perm counts depend on the budgets (N4 3.1).
 | `COUNTER`, `RECHECK` | counters | run | 1 each | `counter`, `counter2`, `x`, `x2` (there today) | limit `min(limit, 4096)` at `lsf_dev.c:768, 797-798` |
 | `TREE`, `TREE2` | a one-time key and the 0 to 5 nodes it completes | whole | 551 to 556 | `u.s.th` (there today) | none |
 | (`LSF_WAIT` here without approval) | | | | | new |
-| `R_OPEN` | SK.prf and R0 derived again (2), then the w digests of the walk again; at the landing the comparison with the first walk and R into the buffer | run | 2 + w: 258 expected | the second walk's R (in `u.s.R`, wiped at its landing) and its count of misses | new |
+| `R_OPEN` | SK.prf and R0 derived again (2: a sub-step of its own, so a call can end between it and the first digest; it passes a limit by at most 1), then the w digests of the walk again, in runs; at the landing the comparison with the first walk and R into the buffer | run | 2 + w: 258 expected | the second walk's R (in `u.s.R`, wiped at its landing), its count of misses `attempts2` and `walk2_on` | new |
 | `TOP` | the top one-time key, the cached leaf, the path | whole | 551 | | approval tested at its head |
 | `VERIFY` | verification (829), tag, gate, the two writes | whole | 832 or 835, and 1 or 2 page writes | | approval tested (6.6) |
 
@@ -964,8 +1018,10 @@ The FORS tree, resumable (static functions of `lsf_dev.c`; WP1):
   the seed: no state is ever copied from one tree or one computation to another (README.md:185-192);
   the fault points keep their places (`fault_absorb_at` before tree 0's call, `fault_secrets_at` before
   its first squeeze, the leaf fault at j = s ^ 1: `lsf_dev.c:627-644`).
-- **run** (limit in perms): first a consistency test that costs nothing: `th.height == LSF_A`,
-  `th.next < 1024` and `fs.left == (1024 - th.next) * 18`, else `LSF_ERR_FAULT` (a disturbed state
+- **run** (limit in perms): first a consistency test that costs nothing, of six conditions:
+  `th.height == LSF_A`, `th.next < 1024`, `fs.left == (1024 - th.next) * 18`, `fs.pos` where the
+  stream stands after `th.next` secrets (`(18 th.next - 1) mod 136 + 1`, 0 at the first), `th.base ==
+  c` (this tree) and `th.target` the leaf this tree opens; else `LSF_ERR_FAULT` (a disturbed state
   never reads a wrong secret into a tree). Then leaves from `th.next` on, each as `lsf_dev.c:637-645`
   does today, until the limit is reached or the tree is complete. The node template is rebuilt at
   the start of each run (`lsf_tpl_init`, no perm: `lsf.c:90-94, 110-120`); the leaf's secret and hash
@@ -1054,7 +1110,7 @@ full disclosure of RAM is outside what this protects.
 **Costs after the change** (arithmetic from N4 1.2; `tests/signer/costs.py` must confirm): every
 signature gains the key derivation at the begin (1), the second derivation (2) and the walk again
 (256 expected): expected **135,066** under a top leaf that has signed, **152,732** at a first use; 77,057
-without the countermeasures (the second walk is one of them). Before approval 133,425 (151,088);
+without the countermeasures (the second walk is one of them; 77,056.5 as `costs.py` prints it). Before approval 133,425 (151,088);
 after approval, when the review outlasted the computation, **1,641 perms expected** (first use 1,644),
 about 0.29 s, and 1 or 2 page writes; a walk of w digests makes it w + 1,385 (w + 1,388 at a first
 use), which is `u.s.attempts` + 1,386 (1,389). N7 measured the same shape without the second walk,
@@ -1128,19 +1184,19 @@ In this order (any failure wipes everything and writes nothing):
 
 | # | where | test |
 |---|---|---|
-| 0 | `lsf_dev_sign_approve(d, token, m)`, at any time after the begin | `token == LSF_APPROVE_TOKEN` and `m` equal to the operation's `u.s.m`, all 36 bytes; then the approval word and `LSF_CK_APPROVED` are set. Otherwise `LSF_ERR_FAULT` and the operation is wiped |
-| 1 | head of `R_OPEN` | `approved == LSF_APPROVED`, else return `LSF_WAIT`. The check bits are consistent, and every bit of the pre-approval set is there: FORS, BOTTOM, COUNTER0 to 2, and MIDDLE if the tag read at the end of the walk was empty |
+| 0 | `lsf_dev_sign_approve(d, token, m)`, at any time after the begin | `token == LSF_APPROVE_TOKEN` and `m` equal to the operation's `u.s.m`, all 36 bytes; then the approval word and `LSF_CK_APPROVED` are set. The word is made from the token, `token ^ (LSF_APPROVE_TOKEN ^ LSF_APPROVED)`, which is `LSF_APPROVED` for the right token: were the test skipped, another token would leave another word. Otherwise `LSF_ERR_FAULT` and the operation is wiped |
+| 1 | head of `R_OPEN`, at each of its runs | `approved == LSF_APPROVED`, else return `LSF_WAIT`; but a word that is not intact while the approval bit is set in either encoding, or once the second walk has begun (`walk2_on`), is a disturbed one: `LSF_ERR_FAULT`. The layer is the top one; the check bits are consistent, and every bit of the pre-approval set is there: FORS, BOTTOM, COUNTER0 to 2, and MIDDLE if the tag read at the end of the walk was empty |
 | 2 | `R_OPEN` | SK.prf derived again from the seed; the P of that derivation equals the stored P, else `LSF_ERR_FAULT`; R0 again; SK.prf wiped. Then the walk again, at most `u.s.attempts` + 1 digests: it must land exactly at the digest of number `u.s.attempts` + 1 (the same w), with the index and the 16 FORS indices of the first walk, else `LSF_ERR_FAULT`. Then `LSF_CK_WALK`, R into the buffer, `u.s.R` wiped. (With `LSF_CM_WALK_RECHECK=0`, tests only: R = R0 + `u.s.attempts`, big-endian, modulo 2^144, as `lsf_rand_next`, `lsf.c:502-509`) |
 | 3 | head of `TOP` | approval word again; the bounds of today (`lsf_dev.c:889-891`); the early stop of today if the RAM copy of the tag disagrees (`lsf_dev.c:895-898`) |
 | 4 | `TOP` | the top one-time key equals the cached leaf (`lsf_dev.c:900-905`): sets `LSF_CK_TOP_LEAF` |
 | 5 | head of `VERIFY` | approval word again |
 | 6 | `VERIFY` | `lsf_verify_top` of the finished signature under (P, root) (`lsf_dev.c:927-929`). An R that is not the one the signature was built for fails here too: its digest gives other indices |
-| 7 | | `count < LSF_LIFETIME` (`lsf_dev.c:930-932`) |
+| 7 | | `count` consistent with its complement `count_n` (it sits in RAM for the whole session; the counter record is made from it), then `count < LSF_LIFETIME` (`lsf_dev.c:930-932`) |
 | 8 | | the tag record read from flash now (`lsf_dev.c:940-943`); damaged: `LSF_ERR_STORE` |
 | 9 | | tag valid: the verifier's top message and the signature's top counter equal the tag (`lsf_dev.c:944-947`). Tag empty: `LSF_CK_MIDDLE` joins the required bits (`:949`) |
-| 10 | **the release gate** | `checks` consistent with `checks_n`, `(checks & need) == need` with `need` = the bits of 0.7.0 (`lsf_dev.c:678-680, 951-953`), `LSF_CK_WALK` **and `LSF_CK_APPROVED`**, and `approved == LSF_APPROVED` |
+| 10 | **the release gate** | `checks` consistent with `checks_n`, `(checks & need) == need` with `need` = the bits of 0.7.0 (`lsf_dev.c:678-680, 951-953`), `LSF_CK_WALK` **and `LSF_CK_APPROVED`**, and `approved == LSF_APPROVED`. (The word's test here cannot be told from those of rows 11 and 12: a word lost after row 5 is refused by them with the same outcome. Its mutant is the gate without the approval *bit*, `slices.py`, "gate") |
 | 11 | first flash write | tag empty: approval word tested again, then the tag written and read back (`tag_write`, `lsf_dev.c:956-958`) |
-| 12 | second flash write | approval word tested again, then the counter record `count + 1` written and read back (`ring_write`, `lsf_dev.c:970-972`). **The read-back that agrees sets `LSF_CK_COUNTED`**, inside the function that compares it; `count++` |
+| 12 | second flash write | approval word tested again, `count` against `count_n` again, then the counter record `count + 1` written and read back (`ring_write`, `lsf_dev.c:970-972`). **The read-back that agrees sets `LSF_CK_COUNTED`**, inside the function that compares it; `count++` (with `count_n`). `ring_write` is the signature's only: the record is built and written by `ring_put`, which has no check bit and which key generation's record of 0 also uses |
 | 13 | | `LSF_CK_COUNTED` is set and the check bits are consistent, else `LSF_ERR_FAULT`. The seed and the working values wiped (the approval word and the check bits stay for row 14); `op = LSF_OP_SIG_READY`; `LSF_OK` |
 | 14 | reading | `lsf_dev_signature()` returns the buffer only if `op == LSF_OP_SIG_READY`, `approved == LSF_APPROVED`, and the check bits, consistent with their complement, hold `LSF_CK_APPROVED` and `LSF_CK_COUNTED` |
 
@@ -1178,8 +1234,13 @@ a first use; the bottom tree and the FORS key computed twice, from secrets deriv
 searches run twice; at key generation the surrogates and the root computed twice, and the counter
 and tags of a key that has signed kept. **Added**: the randomizer walk run twice (item 3 of 6.1), the
 counter record of 0 (item 5), the counted release (item 6). A production build refuses to compile
-(`#error`) unless every `LSF_CM_*` is 1 and `LSF_LIFETIME` is 287,700 (`lsf.h:53-55`); only TEST builds
-and native tests may change them (N4 9.1).
+(`#error`, `lsf_dev.h`, 6.2) unless every `LSF_CM_*` is 1, `LSF_LIFETIME` is 287,700 (`lsf.h:53-55`) and
+the fault injector is out; only TEST builds and the tests' harnesses may change them (N4 9.1). The
+engine cannot tell a device build from a native test by an SDK include, so the harnesses carry the marker
+`LSF_TEST_HARNESS=1` (`tests/signer/run.sh`, `mutants.py`, `unit-tests/engine`) and every build without
+it is a device build: one that forgets the marker gets the strict check. `run.sh` compiles `lsf_dev.c`
+without the marker with each countermeasure off, `LSF_LIFETIME=3` and the injector (each must fail by
+that `#error`) and with its defaults (it must compile, without `lsf_dev_reset`).
 
 ### 6.7 Abort, power cuts, and the tag and counter
 
@@ -1212,8 +1273,9 @@ signature, as in 0.7.0). Hence:
 | the end of each FORS tree | its SHAKE256 state |
 | the start of an operation that may not compute before approval (7.7) | the engine, right after the begin has checked the request |
 | `LSF_OK` | at once: the seed and the working values of the operation. The signature, the approval word and the check bits stay until the signature is discarded |
+| `LSF_ERR_SEQUENCE` from a step (no operation of its kind as `op` and `key_status` say: a wrong call, or a disturbed `op`) | as an error: everything an operation left in RAM, its seed among it, unless it is a released signature that can be read |
 | next SIGN_TX first chunk, SIGN_HASH, GENERATE_KEY, GET_PUBLIC_KEY with P1 = 1, or exit | the released signature |
-| end or abort of key generation | the seed, the page buffer |
+| end or abort of key generation, `lsf_dev_keygen_begin` | the seed, the page buffer, the progress words; the begin also wipes a signature in progress, with the carried state of its FORS tree (which lies beyond the page buffer) |
 | the handler or pump turn that obtained the seed | its local copy and the SLIP-21 node, with `explicit_bzero`, before it returns |
 
 ### 6.8 Header format version 4
@@ -1237,6 +1299,10 @@ Version 2 was app 0.6.0's and version 3 is 0.7.0's (`lsf_dev.c:84-122`). Version
   for the scheme revision and every parameter, and now also for "a ready key has a counter record".
 - What changes meaning with the version: a READY header promises a counter record. That is why an
   unused key of 0.7.0 (no record) must not be loaded as it is.
+- The newer of the two slots is the one whose sequence number is ahead of the other's modulo 2^32 (the
+  difference is in 1 to 2^31 - 1): the number wraps after 2^32 header writes, and a READY header written
+  with the number 0 after one of 0xFFFFFFFF is the newer (`slices.py` tests it from a header numbered
+  0xFFFFFFFE). 0.7.0 compared the numbers as integers.
 
 ### 6.9 Statistics and test hooks
 
@@ -1244,7 +1310,8 @@ Version 2 was app 0.6.0's and version 3 is 0.7.0's (`lsf_dev.c:84-122`). Version
 (`tests/signer/run.sh` passes `-DLSF_STATS=1`; the app's TEST builds get it from `LSF_TEST_MODE`).
 `g_lsf_perms` stays in every build, unexposed: it is the step loop's clock (`lsf_dev.c:990, 1002`).
 `LSF_SLICE` (60,000, `lsf_dev.h:179`) remains as the step of the TEST build's commands only; `LSF_UNIT_MAX`
-and its assertion (`lsf_dev.h:180-181`) go, replaced by the constants of 6.2 with assertions of their own.
+and its assertion (`lsf_dev.h:180-181`) go, replaced by the constants of 6.2 with assertions of their own
+(removed in WP1's fourth step; `main.c` still names it, and does not build anyway until WP3).
 `LSF_GRIND_UNIT` (`lsf_dev.h:182-189`) stays as the cap of one run of the walk, with its test option.
 
 The fault injector (`LSF_FAULT_HOOK`) keeps its 34 points (numbers 1 to 34) at the same logical places
@@ -1260,9 +1327,15 @@ counter unchanged), and three that clear the approval word inside the last sub-s
 that acts between two steps can reach (N6): 39 `LSF_FP_UNAPPROVE_VERIFY` (after the test of row 5:
 the gate must refuse, nothing written), 40 `LSF_FP_UNAPPROVE_GATE` (after the gate: row 11 at a first
 use, row 12 otherwise, must refuse before its write), 41 `LSF_FP_UNAPPROVE_TAG` (after the tag write:
-row 12 must refuse; the tag stays, as in row 4 of 6.7). With every `LSF_CM_*` off, point 35 is
-released, as the other faults of that variant are; points 38 to 41 are refused in every variant
-(the approval and the counted release are not options).
+row 12 must refuse; the tag stays, as in row 4 of 6.7). Point 41 sits after the tag block whether or not
+a tag was written, so that it exists at a later use too (there it has point 40's effect). With every
+`LSF_CM_*` off, point 35 is released, as the other faults of that variant are; point 36 is still refused
+(R is derived again and the verification is not an option), and point 37 does nothing in that build (no
+second walk to skip); points 38 to 41 are refused in every variant (the approval and the counted release
+are not options). The two blocks that arm points 15 to 18 and 24 to 27 in `TREE` and `TREE2` are compiled
+only with the injector (`#if LSF_FAULT_HOOK`), so that the default build's object is the one of the
+sources without any use of the injector (the SDK's clang otherwise kept an empty block that changed one
+`ldrd` into two `ldr`).
 
 ### 6.10 The two fallback switches
 
@@ -1646,7 +1719,8 @@ The consent comes before `lsf_dev_keygen_begin`, which writes a header at once (
    `lsf_dev_keygen_begin()` at the first start of the kinds "new", "replace stored" and "destroy and
    replace", or `lsf_dev_keygen_resume()` for the kind "resume" and for every restart after a lock;
    the local seed is wiped. Then one `lsf_dev_keygen_step(&G_dev, SCHED_SLICE_KEYGEN)`; the text
-   "Generating key n%" is updated every 5% (about every 5 s) from `lsf_dev_keygen_progress()`.
+   "Generating key n%" is updated every 5% (about every 5 s) from `lsf_dev_keygen_progress()` (6.2: the
+   units done of the 571,160 of a key generation, read from the engine state).
 5. `LSF_OK`: answer `0x9000` with P ‖ root, `nbgl_useCaseStatus("Key ready", true, ui_menu_main)`,
    key state refreshed. An error: its status word and "Key generation failed".
 
@@ -1668,18 +1742,26 @@ and the header (7 perms, two writes), as `lsf_dev.c:535-543`. The last unit (`ls
 |---|---|---|---|---|
 | 1 | leaves 1,008 to 1,023 | whole, each | 551 | |
 | 2 | the 1,023 nodes above the leaves; a page sealed and written when it is full | run | 1 a node, 4 a page | 37 |
-| 3 | the last page sealed; the surrogates and the root, then both again, compared (`lsf_dev.c:504-518`) | whole | 4 + 20 | 1 |
-| 4 | the 74 pages read back and checked | run | 4 a page | |
-| 5 | `key_has_signed` (`lsf_dev.c:367-382`): the 32 ring slots, then the 1,024 tag kinds; a check only for a record that claims to be this key's. **If the key has signed and the ring holds no valid record of it: `LSF_ERR_STORE`, and nothing more is written** | run | 0 on an erased store; at most 1,056 | |
-| 6 | only if the key has not signed: the 32 ring pages cleared | run | 0 | 32 |
-| 7 | only then: **the counter record of 0** written and read back | whole | 2 | 1 |
-| 8 | only then: the 64 pages of empty tag records built and written | run | 16 a page | 64 |
+| 3 | the last page sealed; the surrogates and the root, then both again, compared (`lsf_dev.c:504-518`) | whole (39 units) | 4 + 20 | 1 |
+| 4 | the 74 pages read back and checked. A page of leaves (0 to 35) that fails: the header is put back to that page (KEYGEN, "p pages done"; 3 perms and a write) and `LSF_ERR_STORE`, so that the resume computes it, and the pages after it, again (it is written nowhere else; a page of the last unit is written again when the unit is repeated) | run | 4 a page | |
+| 5 | `key_has_signed` (`lsf_dev.c:367-382`): the 32 ring slots, then, **only if no record above 0 was found**, the 1,024 tag kinds until one is a valid tag of the key (as 0.7.0's `key_has_signed` stops); a check only for a record that claims to be this key's. **If the key has signed and the ring holds no valid record of it: `LSF_ERR_STORE`, and nothing more is written.** If it has not signed, the decision is a word of mixed bits, `kg_check`: the count of items read, turned into `LSF_KG_CLEAR` only when it is all 1,056 | run | 0 on an erased store; at most 1,056 | |
+| 6 | only if the key has not signed (`kg_check == LSF_KG_CLEAR`, else `LSF_ERR_FAULT`): the 32 ring pages cleared | run | 0 | 32 |
+| 7 | only then (the same test): **the counter record of 0** written and read back | whole (17 units) | 2 | 1 |
+| 8 | only then (the same test): the 64 pages of empty tag records built and written | run | 16 a page | 64 |
 | 9 | only then: the 1,024 records read back | run | 1 a record | |
-| 10 | the READY header; the counter read from the ring, where a valid record is now certain | whole | 3, and 1 for each record of the key in the ring (1 for a new key) | 1 |
+| 10 | the counter read from the ring, where a valid record is now certain (**a ring without a valid record of the key: `LSF_ERR_STORE`, and no READY header**), then the READY header | whole (50 units: up to 32 record checks, the header, a write) | 3, and 1 for each record of the key in the ring (1 for a new key) | 1 |
 
 In all 12,361 perms and 136 page writes on an erased store (0.7.0: 12,358 and 135); 10,374 perms
 when a key that has signed is made again (N4 section 2 [N4 ran]: sub-steps 6 to 9 are skipped, the
 ring is read). In units, at most 12,361 + 136 x 15 + 1,056 = 15,457. Every sub-step can be repeated.
+A last unit repeated after its sub-step 7 (the record of 0 is then in the ring) costs 1 perm more,
+12,362: the repeated sub-step 5 checks that record (measured at every stop of a key generation in
+steps of 40, 1,140 stops). The record test of sub-step 10 refuses again what sub-step 5 refuses: it
+is a second line (each of the two has a mutant only with the other, 12.1). The slice rule takes a
+leaf of a page as 551 units and a page's 28th leaf as 588 (`LSF_ATOM_KEYGEN`); the sizes of the last
+unit's whole sub-steps are 551, 39, 17 and 50. A step's guard against a sub-step that makes no
+progress compares the five progress words (`kg_pages`, `kg_leaf`, `kg_sub`, `kg_item`, `kg_flags`)
+and the units: sub-step 5 costs nothing on an erased store.
 Power cuts are as in 0.7.0 (README.md:219-244): a cut before the READY header repeats the unit from
 sub-step 1; for a key that has not signed a ring and tags half written are cleared and written
 again (a counter record of 0 is not "has signed": the test of `lsf_dev.c:368` is count different
@@ -1958,6 +2040,17 @@ The details:
   therefore the count **of this installation since the key was last made here**. It understates the
   key's use after a restore or a switch.
 - Two devices restored from one phrase each count on their own.
+- **A fault during key generation can make another key.** The seed is in RAM for the whole key
+  generation (about 100 s) in one copy, and P, the root and the surrogates after sub-step 3 too; the
+  kept subtree is computed once (README.md: "a fault there gives a consistent other key"). One
+  disturbed bit there gives, without an error, a READY key with another public key, under which the
+  device's signatures verify (the independent check found it for 32 of 32 flips of the seed at page
+  35). Such a key does not come back from the recovery phrase: a restore makes the honest key. Not
+  closed in this round: comparing the seed's P and the root again before the READY header (9 perms)
+  would see a fault that lasts to the end, but not one in a page of leaves already written, which only
+  a second computation of the subtree (568,000 perms) would see. The host receives the public key at
+  the end of key generation (8.2, step 5); a wallet can compare it with the one the same recovery
+  phrase gives on another device before it registers it.
 - One key per recovery phrase: when its lifetime is reached, or its counter is lost after it has
   signed (8.2), there is no second key without another phrase or passphrase. The derivation has a
   key index for that (8.3); no command uses it in this round.
@@ -2150,7 +2243,20 @@ their own page.
   header pages zero afterwards; a key generation over it gives the vectors; with the same seed, the
   counter and the tags of the 0.7.0 key are kept. `oldstore.py` also gives a 0.7.0 store of mode
   `'D'` (the 0.7.0 signer built natively without `LSF_TEST_MODE`) to an engine built as the SLIP-21
-  build (`LSF_SEED_STORED=0`): no key, both header pages zero afterwards.
+  build (`LSF_SEED_STORED=0`): no key, both header pages zero afterwards. As built (WP1): each old app's
+  three stores (a key that has signed, a key generation begun over it, a key just made) go through
+  those checks, and a key generation of vector key 1 over each of them gives its key, counter 0 and its
+  first vector signature; every old store goes to the default engine, to the one under ASan+UBSan and
+  qemu and to the `LSF_SEED_STORED=0` engine, and a 0.7.0 `'T'` store to the default one.
+  `speculos_oldstore.sh` is WP5's.
+- **Open, for the user** (found by the checks of WP1): a build that keeps no seed (`'S'`) zeroes the
+  headers of versions 1 to 3 only. Given a valid version-4 header of another mode that holds a seed
+  (`'D'`, `'T'`), it reports `LSF_LOAD_MODE` and writes nothing, so that seed stays in clear until the
+  second header write of a new key generation; a version-3 header with one bit of its magic or of its
+  version byte wrong is not recognised as old and is not zeroed either. On a device an installation
+  erases NVM, so neither case should be reachable there [inference]. Zeroing, in an `'S'` build,
+  every header slot that is not a valid header of its own mode and whose seed field is not zero would
+  close both (one page write); it is not done until decided.
 
 ### 10.4 Wear and torn writes
 
@@ -2235,47 +2341,97 @@ and the largest), `approve [TOKEN [M]]` (the right token and message unless othe
 `abort`, `finish BUDGET`, `sigbuf` (the buffer, also when not released), `storesum` (a hash of the
 store), `opzero` (1 if the buffer, the operation state, the seed, SK.prf and the approval word are
 all zero), `ramfind HEX` (1 if these bytes occur anywhere in `lsf_dev_t`) and `flip NAME` (one bit of
-`approved`, `checks`, `checks_n` or the carried FORS state). New script `tests/signer/slices.py`:
+`approved`, `checks`, `checks_n` or the carried FORS state). As built (WP1) it has more: `sbegin M
+[SEED]` (`self`: the message and seed of the signature in progress, as pointers into `*d`), `sstep
+BUDGET [COUNT [PHASE]]`, `state`, `snap` and `restore` (a copy of the store), `build` (the size of
+`lsf_dev_t`, `LSF_STATS`, `LSF_GRIND_UNIT`, `LSF_SEED_STORED` and the header's mode byte), `signr`,
+`keygenr` (a budget drawn for every step), the optional WHEN of `sign`/`signr` (approve after N steps
+or at `LSF_WAIT`), `wipe`, `kgbegin`, `kgresume`, `kgstep BUDGET [SUB]`, `kgstate`, `kgcut` (a power
+cut at the N-th write), `seed`, `seedcheck`, `storedseed`, `storefind`, `setw` (a counter word),
+`sprog` and `kgprog` (the progress functions, read after every step: lowered, largest before the end,
+value at `LSF_WAIT`), `stackpat`, `stackhits`, `stackplant` (the stack below the harness's calls
+searched right after each step, and its control), and `flip` with `fors`, `left`, `pos`, `next`,
+`height`, `sp`, `approved`, `checks`, `checks_n`, `ckboth` (both encodings), `count`, `op`, `status`,
+`kgleaf`, `kgsub`, `kgitem`, `kgflags`, `kgcheck`. `storesum` is FNV-1a, not a cryptographic hash: a
+sum made with the signer's sponge would move the permutation count the harness reads; `opzero` also
+covers key generation's progress words. Every build of `lsf_cli` defines `LSF_TEST_HARNESS=1` (6.6).
+New script `tests/signer/slices.py`:
 
 | test | passes when |
 |---|---|
-| budgets | budgets 1, 12, 285, 500, 556, 570, 1,700 and a random budget per step each give the vectors byte for byte and the same perm totals, for signing and key generation |
-| slice bound | no step before approval does more than max(budget + 14, 556) units, none after more than max(budget + 14, 865), none of key generation more than max(budget + 30, 588); a key-generation step of budget 16,000 from a page's first leaf does 15,465 units, and one from the start of the last unit at most 15,457 |
+| budgets | budgets 0, 1, 12, 285, 500, 556, 570, 1,700, 60,000, 2^31, 2^32 - 1 and a random budget per step each give the vectors byte for byte and the same perm totals, in total and in each of the nine phases, at a first and at a later signature, approved before the first step, at a step drawn and at `LSF_WAIT`; every budget from 1 to 5,000 (`--sweep`); outside `--quick`, each of the 12 vector signatures at the fixed budgets and at one drawn budget per step. Key generation: budgets 0, 1, 12, 285, 500, 556, 570, 588, 1,105, 1,150, 1,700, 15,465, 16,000, 60,000, one step, and drawn budgets give vector key 0 (`--quick`: 570, 1,105 and 16,000, where the sizes 39 and 588 of the rule decide a step); keys 1 and 2 at 570 |
+| slice bound | no step before approval does more than max(budget + 14, 556) units, none after more than max(budget + 14, 865), none of key generation more than max(budget + 30, 588); the number of steps and the largest of each class are those of a model of the rule written from the reference's walk and counters (and from 8.2 for key generation); a key-generation step of budget 16,000 from a page's first leaf does 15,465 units, and one from the start of the last unit at most 15,457 |
 | wait | without approval the steps end in `LSF_WAIT`, never `LSF_OK`; `lsf_dev_signature` is NULL |
 | held back | at `LSF_WAIT` bytes 0 to 17 and 4,674 to 5,645 of the buffer are zero, R is nowhere in `lsf_dev_t` (`ramfind`), and the rest of the buffer equals the vector |
 | no write | the store is unchanged between the begin and `LSF_WAIT`, and after an abort |
 | abort | after `abort` in each phase, also in the middle of a FORS tree, `opzero` is 1; the same message then signs to the vector |
 | approval timing | approval before the first step, at a random step and at `LSF_WAIT` give the same bytes |
-| gate | with the approval word, the approval bit, `checks` or `checks_n` disturbed one at a time at `LSF_WAIT`, no signature is released and no flash is written; with the approval word or `LSF_CK_COUNTED` disturbed after `LSF_OK`, `lsf_dev_signature` is NULL |
+| gate | with the approval word, the approval bit, `checks` or `checks_n` disturbed one at a time at `LSF_WAIT`, no signature is released and no flash is written; each bit the gate asks for taken out of both encodings where only the gate is left to ask for it (FORS, BOTTOM, MIDDLE at a first use and COUNTER0 to 2 before `TOP`; `TOP_LEAF` and `WALK` before `VERIFY`; `APPROVED`): refused; with the approval word or `LSF_CK_COUNTED` disturbed after `LSF_OK`, `lsf_dev_signature` is NULL |
 | approve | `lsf_dev_sign_approve` with another token, or with an m that differs in one bit: `LSF_ERR_FAULT`, `opzero` is 1, no flash written; with no signature in progress: `LSF_ERR_SEQUENCE` |
-| carried state | one bit of the carried FORS state flipped in the first or in the second computation: refused (`LSF_ERR_FAULT`), nothing released |
-| seed | a wrong seed is refused at begin (`LSF_ERR_SEED`); with `LSF_SEED_STORED=0` the store never contains the seed or SK.prf (searched byte-wise), and SK.prf is not in `lsf_dev_t` between the begin and `R_OPEN` |
-| key generation | budgets as above give the vector keys; a restart after every step of 16,000 (`lsf_dev_init` then `lsf_dev_keygen_resume`) too; the counter record of 0 is there; making again a key that has signed keeps its ring and tags byte for byte |
+| carried state | one bit of the carried FORS state flipped in the first or in the second computation: refused (`LSF_ERR_FAULT`), nothing released; `lsf_dev_keygen_begin` over a signature stopped inside a FORS tree wipes it |
+| seed | a wrong seed is refused at begin (`LSF_ERR_SEED`); with `LSF_SEED_STORED=0` the store never contains the seed or SK.prf, and in a build that keeps the seed it is only in the headers' seed fields (every 8-byte window of both searched in the whole store); SK.prf is not in `lsf_dev_t` between the begin and `R_OPEN`; the header's mode byte is the build's (`'T'`, `'D'`, `'S'`) |
+| sequence | `LSF_ERR_SEQUENCE` from a step whose `op` or `key_status` is disturbed wipes the operation and its seed; a begin given pointers into `*d` (the message and the seed in progress) signs that message |
+| stack | right after each step, the 16 KB below the harness's calls hold no 8 bytes of any randomizer of the walk (in the walk and in the walk run again, steps of 1) nor of the first 64 secrets of FORS tree 0 (steps of 137); the control, bytes the harness leaves there, is found. (x86-64 and qemu's Thumb-2 frames; not under ASan, whose frames are larger than the 3,072 bytes the scrub covers: a randomizer is left 3.8 KB down there. The device's frames are read from the `.su` files) |
+| progress | `lsf_dev_sign_progress` never lower after a step, below 1,000 until `LSF_OK`, 1,000 at it, the same value at `LSF_WAIT` for every budget; `lsf_dev_keygen_progress` likewise, and after each page the value this test computes from the units |
+| key generation | budgets as above give the vector keys; a restart after every step of 16,000 (`lsf_dev_init` then `lsf_dev_keygen_resume`) too; the counter record of 0 is there; making again a key that has signed keeps its ring and tags byte for byte; a power cut at every write (lost, landed or torn) resumes to the same store; a write of a page of leaves, of a page of nodes or of a tag page lost or with one bit wrong ends in `LSF_ERR_STORE` with no READY header and resumes to the key; a stored page of leaves damaged after the 36 pages puts the header back to that page and resumes to the key; a header numbered 0xFFFFFFFE resumes to a READY header numbered 0 that the store read again takes; one bit of the progress words of a key that has signed (sub-step 5 made 6 or 7, its item made 1,024, sub-step 4 made 8, the decision word) never writes over its ring and tags |
 | counter lost | the ring erased and no tag: `LSF_LOAD_RING`, and a key generation gives the key a record of 0. The ring erased with a tag present: `LSF_LOAD_RING_SIGNED`, `sign` refused, and a key generation ends with `LSF_ERR_STORE` at sub-step 5 with the ring, the tags and both header slots as they were at the start of that sub-step (no READY header) |
 
-New mutants (31 in all), each of which must make the named test fail: R copied into the buffer where
-the walk ends (`slices`, "held back"); `R_OPEN` taking a kept copy of the first walk's R instead of
-walking again (`faults`, point 34); the walk not run again, R0 + `u.s.attempts` taken and the check
-bit set (`faults`, point 35); the gate of row 10 without the approval (`faults`, point 39); row 11
-without its approval test (`faults`, point 40 at a first use: the store must be unchanged); row 12
-without its approval test (`faults`, point 41, and point 40 at a later use: the counter must be
-unchanged); rows 13 and 14 without `LSF_CK_COUNTED` (`faults`, point 38); `lsf_dev_sign_approve`
-without its test of the token and of m (`slices`, "approve"); an abort that leaves the carried FORS
-state (`slices`, "abort"); no record read as 0 (`check`, the erased ring). `mutants.py` gains the test
-kind `slices`. The first design had one mutant "the gate without the approval"; it could survive,
-because the tests on either side of the gate stop a signature too (N6): hence one mutant per test,
-each with the fault point that only that test stops.
+New mutants, each of which must make the named test fail: R copied into the buffer where the walk ends
+(`slices`, "held back"); `R_OPEN` taking a kept copy of the first walk's R instead of walking again
+(`faults`, point 34); the walk not run again, R0 + `u.s.attempts` taken and the check bit set
+(`faults`, point 35); the gate without the approval bit (`slices`, "gate": the approval bit taken out
+of both encodings; a word lost after row 5 is refused by rows 11 and 12 with the same outcome, so the
+word's test at the gate has no mutant of its own, 6.6); row 11 without its approval test (`faults`,
+point 40 at a first use: the store must be unchanged); row 12 without its approval test (`faults`,
+point 41, and point 40 at a later use: the counter must be unchanged); rows 13 and 14 without
+`LSF_CK_COUNTED` (`faults`, point 38); `lsf_dev_sign_approve` without its test of the token and of m
+(`slices`, "approve"); an abort that leaves the carried FORS state (`slices`, "abort"); no record read
+as 0 (`check`, the erased ring). `mutants.py` gains the test kinds `slices`, `faults-sliced`
+(`faults.py --budget 137`: every fault again in a signature made in steps) and `slices-noseed`
+(`slices.py --quick` on the `LSF_SEED_STORED=0` build). The first design had one mutant "the gate
+without the approval"; it could survive, because the tests on either side of the gate stop a
+signature too (N6): hence one mutant per test, each with the disturbance that only that test stops.
+
+**As built (WP1): 89 mutants** (21 of 0.7.0, the 10 above, and 58 more, each failing a check about
+what it takes out): the bounds of every run of the slice rule (the walk, the walk run again, FORS
+leaves, counters and their second runs, the nodes and tag pages of key generation) and its fit test
+(signing and key generation, the sizes 588 and 39 of key generation); the carried FORS state derived
+again, not tested, left by an error, a begin or an abort; R not wiped at the landing; `R_OPEN` without
+its approval test or its check bits; `TOP` and `VERIFY` without theirs; the signature readable
+without the approval; the check bits in one encoding; `LSF_OK` leaving the working values; each bit of
+the gate (bottom, middle, counter 0 to 2, top leaf); the counter in one encoding; a lower tree's leaf
+not taken, a sub-step without progress, a lost approval word that waits; the begin without its seed
+check, the wipes leaving the seed, `LSF_OK` leaving the seed, SK.prf kept by the begin, the seed
+loaded by `lsf_dev_init`, old headers not zeroed, the resume without its seed check, the seed stored
+in every build, the end of key generation leaving the seed (and only the seed); key generation without
+the record of 0, the tags not scanned at load, sub-step 5's refusal late (the record test before the
+READY header refuses a sub-step later) and both refusals missing, the progress words not wiped, the
+header written before its page, the pages and the tag records not read back, a bad page of leaves not
+redone, the decision word of sub-step 5 not asked for; `lsf_dev_keygen_begin` keeping the operation;
+no stack scrub; `LSF_ERR_SEQUENCE` leaving the operation; the header's sequence number compared as an
+integer; a begin that wipes before it copies its message.
+
+`tests/signer/run.sh` as built also runs: the engine compiled as a device build (no
+`LSF_TEST_HARNESS`): it compiles with its defaults and has no `lsf_dev_reset`, and with each
+countermeasure off, `LSF_LIFETIME=3` or the injector it stops at the `#error` of 6.6; a build without
+`LSF_STATS` (`slices.py --quick`); `LSF_SEED_STORED=0` (`check.py --quick`, `slices.py --quick`, the
+old stores); `LSF_TEST_MODE=1` (header mode `'T'`: `check.py --quick`, `slices.py --quick`);
+`slices.py --quick` under ASan+UBSan, with `LSF_GRIND_UNIT=8`, in each fault variant (the off
+variant built with `-DLSF_CM_WALK_RECHECK=0` too) and under qemu; `faults.py --budget 137` natively and
+under ASan+UBSan; `keccak_rc.py`; `keccak.c` compiled for Thumb-2 with every warning an error.
 
 `tests/signer/costs.py` gives the new totals (sections 6.4 and 8.1).
 
 ### 12.2 Unit tests (`unit-tests/`, cmocka; WP2, WP1, WP3)
 
-Host build, `-Wall -Wextra -Werror -g -O0 --coverage -fsanitize=address,undefined`.
+Host build, `-Wall -Wextra -Werror -g -O0 --coverage -fsanitize=address,undefined -fno-sanitize-recover=all
+-fno-omit-frame-pointer` (without `-fno-sanitize-recover=all` UBSan prints its report and the test still
+passes). The engine's tests define `LSF_TEST_HARNESS=1` (6.6).
 
 | directory | owner | what |
 |---|---|---|
 | `unit-tests/tx/` | WP2 | `transaction_deserialize`: every field, each boundary (memo 0, 1, 455, 456; total 55, 510, 511), wrong version, non-printable memo, short and trailing bytes; the formatters; split reception: order, repeated and skipped index, bad P2, empty chunk, overflow, reset by chunk 0 |
-| `unit-tests/engine/` | WP1 | the slice rule (runs stop at their limit, a whole sub-step does not start when it does not fit, **a `done` above the budget gives the limit 1 and never a wrapped value**); abort and wipe; the gate helpers and the two encodings of the check bits; the FORS state's consistency test |
+| `unit-tests/engine/` | WP1 | the slice rule (runs stop at their limit, a whole sub-step does not start when it does not fit, **a `done` above the budget gives the limit 1 and never a wrapped value**); abort and wipe; the gate helpers and the two encodings of the check bits; the FORS state's consistency test; as built also the approval and `R_OPEN`, the seed, key generation's sub-steps and their disturbed progress words, sub-step 5's decision word, the headers' sequence numbers, and both progress functions (monotonic, in range under disturbed words) |
 | `unit-tests/app/` | WP3 | the dispatcher (every INS: bad CLA, INS, P1, P2, Lc); `op` with a fake engine and fake I/O and NBGL: each transition of 6.5 and 7.2, the latched failure, reject at each state; **the choice word**: a word that is neither constant is a rejection, and the token and m handed to the fake engine are the stored ones; **the lock**: no slice, no begin and no release while the fake says "locked", the engine aborted and the request kept, the signature begun again and the key generation resumed after the unlock; **the credit**: the third start in a row computes no slice until an approval completes, and a released signature restores it; **the unexpected packet**: from no state does it lead to home without the user's choice or approval; `rx_kind`: an event, each of the three APDU types, any other type (answered `0x6901`, not parsed); `app_exit` wipes, also when reached from the exception path; the seed derivation of 8.3 (`seed_kdf`, stage 1's last step) against the known answer of 8.3: the SLIP-21 key k of Speculos' default recovery phrase in, SK.seed out, both produced by `unit-tests/app/seed_kat.py` (Python's `hashlib` and `hmac` and the Keccak-256 of `tests/signer/ref.py`, no code of `seed.c`; it prints the two values, which are written in the test and must equal those of 8.3); `seed_get()` with a fake derivation call: the path words, `path_len` 12, the curve and mode arguments, `out64` wiped, and every failure of the call giving `false` and a zeroed seed; m derivation against a known answer; every cell of the table of 4.2; SIGN_HASH's two refusals; the GENERATE_KEY table with every key state; the home text of every key state; the settings record (erased, torn, other version) |
 
 WP0 writes the top-level `unit-tests/CMakeLists.txt`, which adds each sub-directory that exists; each
@@ -2479,11 +2635,16 @@ record it passes.
 Our own `.clang-format`: the boilerplate's file (`BP .clang-format`) with `ColumnLimit: 120`,
 `BinPackArguments: true`, `BinPackParameters: true`, `AlignConsecutiveDeclarations: true`, tuned by
 WP0 to need the fewest changes in the existing files (195 diagnostics at 0.7.0 with these four
-changes, 1,232 with the boilerplate's own file, section 0 [ran]). WP0 then reformats `ledger-app/src`
+changes, 1,232 with the boilerplate's own file, section 0 [ran]). WP0 added three settings:
+`BreakBeforeBinaryOperators: NonAssignment` (the existing style), `AllowShortFunctionsOnASingleLine:
+Empty`, and `Macros: LSF_STATIC_ASSERT(c, n)=_Static_assert(c, n)` (so that `LSF_K * LSF_A` in an
+assertion is not formatted as a pointer declaration): 167 diagnostics at 0.7.0. `AlignTrailingComments:
+Leave` needs fewer changes but breaks the alignment of the trailing comments in `lsf_dev.h`'s structs. WP0 then reformats `ledger-app/src`
 once, with nothing else in that change, and shows that `ledger-app/build/nanos2/bin/app.hex` is byte
 for byte the same before and after for both builds; `.git-blame-ignore-revs` then names that commit.
 Because `tests/signer/mutants.py` finds its places by exact source text, the same change updates the
-anchors the reformat moves, and `tests/signer/run.sh` with the mutants must pass after it.
+anchors the reformat moves, if any (it moved none: all 21 texts still occurred once), and
+`tests/signer/run.sh` with the mutants must pass after it.
 
 ### 13.4 Only verifiable on GitHub
 
@@ -2605,7 +2766,9 @@ and WP5's suites bring the built app back.
 - **Owns**: `.clang-format`; `.git-blame-ignore-revs`; `.yamllint.yml`; `ledger_app.toml` (root;
   deletes `ledger-app/ledger_app.toml`); `CHANGELOG.md`; `.gitignore`; `scripts/in-rootfs-overlay.sh`,
   `scripts/setup-overlay.sh`; `scripts/build.sh` (two changes only: the overlay wrapper, and
-  `LSF_OUT_DIR` in place of `dist/` when set); `unit-tests/CMakeLists.txt`; the one-time reformat of
+  `LSF_OUT_DIR` in place of `dist/` when set; with what they need: `LSF_OVERLAY`, `-e
+  PYTHONDONTWRITEBYTECODE=1`, and budget files that name the ELF without a machine path when
+  `LSF_OUT_DIR` is outside the repository); `unit-tests/CMakeLists.txt`; the one-time reformat of
   `ledger-app/src/**`, and in `tests/signer/mutants.py` the anchors that the reformat moves; in
   `ledger-app/Makefile` one line, `$(shell mkdir -p glyphs)` before the SDK's include (3.4). It
   changes nothing else in the Makefile or the sources: the app it leaves is 0.7.0, reformatted, and
@@ -2645,15 +2808,21 @@ and WP5's suites bring the built app back.
      flips. 568,025 perms, 209 page writes.
   5. The first Keccak version out of the device's sources (3.2): `keccak_rc.S` with the table byte
      for byte, `keccak_v2_thumb2.S` untouched.
-- **Acceptance**: `tests/signer/run.sh` with the qemu part: all PASS, vectors unchanged, 31 mutants
-  each failing its test; `tests/signer/slices.py`: every row of 12.1; `costs.py` prints the totals of
+
+  None of the five named `lsf_dev_sign_progress`, `lsf_dev_keygen_progress` (6.2) and the production
+  `#error` (6.6); they were done at the end of WP1, after its checks, with the marker
+  `LSF_TEST_HARNESS` and `lsf_dev_reset` in TEST and harness builds only. Step 2 (the approval) is
+  where sign progress belongs, step 4 (key generation) keygen progress.
+- **Acceptance**: `tests/signer/run.sh` with the qemu part: all PASS, vectors unchanged, the mutants
+  (31 named here; 89 as built, 12.1) each failing its test; `tests/signer/slices.py`: every row of 12.1; `costs.py` prints the totals of
   6.4 and 8.1 (or the report says why not); unit tests of `engine` pass under ASan and UBSan; no SDK
   include in `src/crypto` (`grep -n '#include "os\|cx\.h\|nbgl' ledger-app/src/crypto/*` is empty);
   **scan-build on the engine**: the app does not link in this interval, so the check runs in a
   scratch copy of the tree in which `ledger-app/src/main.c` is replaced by
   `tests/signer/scan_stub.c` (owned by this package: about 20 lines that call each entry of 6.2
-  once and give the two store functions; never part of a device build); `make ENABLE_SDK_WERROR=1
-  scan-build` for `nanos2` there must end with "No bugs found".
+  once, `lsf_dev_reset` in the TEST build only, and give the two store functions; never part of a
+  device build); `make ENABLE_SDK_WERROR=1 scan-build` for `nanos2` there must end with "No bugs found",
+  in the default and in the TEST build.
 
 ### WP2. Transaction library, unit tests, fuzzing (after WP0; parallel with WP1)
 
@@ -2692,8 +2861,9 @@ and WP5's suites bring the built app back.
 - **Contract**: sections 3.4, 4, 5.2 to 5.4, 6.5, 7, 8.2 to 8.4, 9, 10. `doc/APDU.md` documents both
   command sets, CLA `0xE0` and the test set under `0xE1`.
 - **Acceptance**: `scripts/build.sh`, `scripts/build.sh fault` and `scripts/build.sh lifetime3`
-  succeed; the default ELF contains neither `g_lsf_fault` nor `lsf_test_dispatch`, and no symbol
-  with `u2f` in its name; `make ENABLE_SDK_WERROR=1 scan-build` for `nanos2` ends with "No bugs
+  succeed; the default ELF contains neither `g_lsf_fault`, `lsf_test_dispatch` nor `lsf_dev_reset`,
+  and no symbol with `u2f` in its name; no device build defines `LSF_TEST_HARNESS` (the TEST,
+  `fault` and `lifetime3` builds pass the `#error` of 6.6 as TEST builds); `make ENABLE_SDK_WERROR=1 scan-build` for `nanos2` ends with "No bugs
   found" for the default and the TEST build; unit tests of `app` pass, every row of 12.2;
   `scripts/elf-budget.py` and `scripts/stack-estimate.py` within section 11; smoke runs under
   Speculos with the REST API: the default build shows its home screen and GET_VERSION answers
@@ -2857,3 +3027,33 @@ Taken in another form or not taken:
 | Give the flash-seed build a label of its own, for example `LEANSPHINCS-FLASH` (derivation, 4) | It takes `LEANSPHINCS-TEST`, the label TEST and FAULT builds already declare (3.4). The point is that it must not hold `LEANSPHINCS`, which both labels meet; a third label would be a third database record to explain, for a build that derives no node at all |
 | Rename "the SLIP-21 build" everywhere to "the recovery-phrase build" (consistency, 5) | One definition in 8.3 instead ("Name."): the name is right for mechanism A, the design's choice, and a rename across 3.4, 6.8, 8.2 and 10.3 would touch many lines for a mechanism (C) that is not built in this round |
 | Make "about 100 s" (8.5) and "about 2 minutes" (consent, 9.4) the same (consistency, 6) | Both kept, and 8.5 says why: 100 s is the model's figure (8.1) and the screen rounds it up, so that a user is not told less time than it may take on a slower run |
+
+**Changes made to match the implementation of WP0 and WP1 (2026-12-10).** The packages declared where
+they had to depart from this document, and four independent checks of the result found more. Where the
+code was right, the text above now says what it does; where it was not, the code was changed (marked
+"code"). One line each:
+
+| where | what the text now says | why |
+|---|---|---|
+| 2.4, 15 WP0 | `LSF_OVERLAY` selects the writable layer; `build.sh`'s changes include `PYTHONDONTWRITEBYTECODE` and machine-free budget files | parallel packages each need a layer; `LSF_OUT_DIR` outside the repository needs the budget files' paths |
+| 3.2 | what left with `keccak_thumb2.S` (`KECCAK_PERM=1`, three dead functions), `.type`/`.size` in `keccak_rc.S`, the four other users of the file and their owners | only that file implemented or used them; the table's bytes are unchanged |
+| 6.2 slice rule | "the first sub-step of the call" is `done == 0`; "its size" is the largest of its kind, with the sizes of key generation (551, 588, 39, 17, 50); a sub-step without progress is refused | the model of 7.3 and the bound need the largest; key generation's sub-step 5 can cost 0 units; a disturbed state could loop for ever (found by the mid-way check) |
+| 6.2 `LSF_RUN_OVER` | its largest item is 14 (13 measured) | the bound is the largest item, not one less |
+| 6.2 layout | `count_n`, `kg_leaf`, `kg_sub`, `kg_item`, `kg_flags`, `kg_check`, `walk2_on`; 7,244 bytes (7,204 without statistics) | the counter in two encodings, key generation's progress in RAM, sub-step 5's decision word (code), R_OPEN's own sub-step |
+| 6.2 progress functions | their definitions as built: units, expected costs (a walk of 256, a search of 1,720), 1,000 when ready or at `LSF_OK`, clamped under disturbed words (code) | no step of 15 had them: done at the end of WP1, before WP3 needs them |
+| 6.2 `lsf_dev_seed_check`, `lsf_dev_stored_seed`, `lsf_dev_keygen_resume`, refused begin | "no header" defined; the stored seed read again (3 perms); the resume's perm outside `perms_total`; a refusal resets only the step clock | `lsf_dev_init` keeps no secret; the statistics stay those of key generation |
+| 6.2, 6.7 `LSF_ERR_SEQUENCE` | a step's `LSF_ERR_SEQUENCE` wipes what an operation left, unless a released signature can be read (code) | a disturbed `op` or `key_status` left the seed in RAM until the next abort or begin |
+| 6.2 begins | the seed and m may point into `*d`: copied before the wipe (code) | a begin given the message in progress signed 36 zero bytes (closed, but wrong) |
+| 6.2, 6.6 `#error`, `LSF_TEST_HARNESS`, `lsf_dev_reset` | the harnesses carry the marker; every other non-TEST build gets the `#error`; `lsf_dev_reset` only in TEST and harness builds (code) | the engine cannot tell a device from a native test without an SDK include; a marker on the tests' side fails closed |
+| 6.3 | the consistency test has six conditions; `R_OPEN`'s derivation is a sub-step of its own | three more conditions cost nothing and are stricter; a call can end between the derivation and the first digest |
+| 6.6 rows 0, 1, 7, 10, 12 | the word made from the token; a lost word with the approval bit set, or once the second walk began, is `LSF_ERR_FAULT`; `count_n`; the gate's word test covered by rows 11 and 12; `ring_put` and `ring_write` | a skipped comparison leaves another word; a lost word waited for good (mid-way check); one bit of `count` could write another record (mid-way check); the gate's word test has no observable effect of its own |
+| 6.8 | sequence numbers compared modulo 2^32 (code) | a header numbered 0xFFFFFFFE made the READY header lose to the older one at every restart |
+| 6.9 | point 41 after the tag block; the off variant's points 36 and 37; the injector's blocks in `TREE`, `TREE2` only with the hook (code) | point 41 exists without a tag; the default object is now that of the sources without the injector |
+| 8.2 sub-steps 4, 5, 10 | a bad page of leaves puts the header back (code); the short-circuit of 0.7.0; the decision word (code); the counter read before the READY header, refused without a record; the sizes; +1 perm when repeated after sub-step 7; the progress guard | a bad stored page made every resume fail; one bit of a progress word could clear the counter or the tags of a key that has signed; no READY header without a record; measured |
+| 8.5 | a fault during key generation can make another key, not the recovery phrase's | the seed and the subtree are in RAM once for 100 s; a check before the READY header would not see a fault in a page already written |
+| 10.3 | the old stores as tested; a version-4 header of another mode, or a damaged version-3 one, is left in place by an `'S'` build: open | for the user to decide (not reachable on a device if installing erases NVM) |
+| 12.1 | the `lsf_cli` commands, the test kinds, the rows and the 89 mutants as built; the gate's approval as a `slices` mutant; the stages `run.sh` adds | the checks asked for the gate bit by bit, the read-backs, the wipes, the stack, the budgets of every vector, the T build, the 8-byte windows |
+| 12.2 | `-fno-sanitize-recover=all -fno-omit-frame-pointer`; what `unit-tests/engine` covers | without the first a UBSan report does not fail the test |
+| 13.3 | the three settings WP0 added; the reformat moved no anchor | the existing style; `a * b` in an assertion |
+| 15 WP1 | the progress functions and the `#error` assigned; the mutants and scan-build as built | they were in none of the five steps |
+| 15 WP3 | `lsf_dev_reset` absent from the default ELF; no device build defines `LSF_TEST_HARNESS` | the marker is the tests' |
