@@ -1,6 +1,6 @@
 // Unit tests of transaction_deserialize (doc/DESIGN.md 5.1, 12.2): every field, each boundary (memo 0, 1, 455,
-// 456; total 55, 510, 511), wrong version, non-printable memo, short and trailing bytes. Each payload is copied
-// into a heap block of exactly its length, so that ASan reports any read past it.
+// 456; total 55, 510, 511), wrong version, non-printable memo, the memo's spaces, short and trailing bytes. Each
+// payload is copied into a heap block of exactly its length, so that ASan reports any read past it.
 
 #include <setjmp.h>
 #include <stdarg.h>
@@ -236,18 +236,24 @@ static void test_memo_bytes(void **state) {
     (void) state;
     for (unsigned b = 0; b <= 0xFFu; b++) {
         bool printable = b >= 0x20u && b <= 0x7Eu;
-        // at the first, a middle and the last memo byte
+        // at the first, a middle and the last memo byte; a space only between two other bytes
         for (size_t at = TX_FIXED_LEN; at < len; at += 2u) {
+            bool    edge = at == TX_FIXED_LEN || at == len - 1u;
             uint8_t keep = raw[at];
             raw[at] = (uint8_t) b;
-            assert_int_equal(parse(raw, len, &tx), printable ? PARSING_OK : MEMO_ENCODING_ERROR);
+            assert_int_equal(parse(raw, len, &tx),
+                             printable && !(b == 0x20u && edge) ? PARSING_OK : MEMO_ENCODING_ERROR);
             raw[at] = keep;
         }
     }
-    // the two ends of the printable range, a memo of each byte allowed
+    // the two ends of the printable range, a memo of each byte allowed; a memo of one space is refused
     for (unsigned b = 0x20u; b <= 0x7Eu; b++) {
         len = build(raw, 1, 1, 0);
         raw[len++] = (uint8_t) b;
+        if (b == 0x20u) {
+            assert_int_equal(parse(raw, len, NULL), MEMO_ENCODING_ERROR);
+            continue;
+        }
         assert_int_equal(parse(raw, len, &tx), PARSING_OK);
         assert_int_equal(tx.memo[0], b);
     }
@@ -255,6 +261,81 @@ static void test_memo_bytes(void **state) {
     len = build(raw, 1, 455, 455);
     raw[len - 1u] = 0x00;
     assert_int_equal(parse(raw, len, NULL), MEMO_ENCODING_ERROR);
+}
+
+// ---- The memo's spaces: none first, none last, no two in a row, a line break possible every 11 bytes ----
+
+// A payload whose memo is `memo`.
+static size_t with_memo(uint8_t *raw, const char *memo) {
+    size_t n = strlen(memo);
+    size_t len = build(raw, 1, (uint16_t) n, 0);
+    memcpy(raw + len, memo, n);
+    return len + n;
+}
+
+static void test_memo_spaces(void **state) {
+    static const char *const accepted[] = {
+        "a b",
+        "rent for December",
+        "a b c d e f",               // 11 bytes: one line, no break needed
+        "a b c d e fg",              // 12 bytes: the break between f and g
+        "ab c d e f g",              // the break between a and b
+        "a b c d e fg h i j k l",    // 11 bytes on each side of the two neighbours
+        "ab c d e f gh i j k l mn",  // a break at least every 11 bytes
+        "x y z word a b c d ef",     // ten bytes that alternate after "word", then two neighbours
+    };
+    static const char *const refused[] = {
+        " ",
+        "  ",
+        " a",
+        "a ",
+        " a ",
+        "a  b",
+        "ab  cd",
+        "word  word",
+        "a b c d e f ",                  // 12 bytes that alternate (and a last space)
+        "a b c d e f g",                 // 13 bytes: no place for a line break in the first 12
+        "ab c d e f g h",                // the 12 bytes from b on
+        "a b c d e f gh",                // the first 12
+        "words then x = 1 + 2 + 3 + 4",  // far from the start
+        "x = 1 + 2 + 3",
+    };
+    uint8_t       raw[MAX_TX_LEN + 16];
+    transaction_t tx;
+    size_t        len;
+    (void) state;
+    for (size_t i = 0; i < sizeof(accepted) / sizeof(accepted[0]); i++) {
+        len = with_memo(raw, accepted[i]);
+        assert_int_equal(parse(raw, len, &tx), PARSING_OK);
+        assert_int_equal(tx.memo_len, strlen(accepted[i]));
+        assert_memory_equal(tx.memo, accepted[i], tx.memo_len);
+    }
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        len = with_memo(raw, refused[i]);
+        assert_int_equal(parse(raw, len, NULL), MEMO_ENCODING_ERROR);
+    }
+    // the largest memo: a space at its first byte, at its last, two in its middle; one in its middle is accepted
+    len = build(raw, 1, 455, 455);
+    raw[TX_FIXED_LEN + 200u] = ' ';
+    assert_int_equal(parse(raw, len, NULL), PARSING_OK);
+    raw[TX_FIXED_LEN + 201u] = ' ';
+    assert_int_equal(parse(raw, len, NULL), MEMO_ENCODING_ERROR);
+    len = build(raw, 1, 455, 455);
+    raw[TX_FIXED_LEN] = ' ';
+    assert_int_equal(parse(raw, len, NULL), MEMO_ENCODING_ERROR);
+    len = build(raw, 1, 455, 455);
+    raw[len - 1u] = ' ';
+    assert_int_equal(parse(raw, len, NULL), MEMO_ENCODING_ERROR);
+    // twelve alternating bytes at every place of the largest memo, and eleven (accepted)
+    for (size_t at = 1; at + 13u <= 455u; at += 7u) {
+        len = build(raw, 1, 455, 455);
+        for (size_t i = 0; i < 12u; i += 2u) {
+            raw[TX_FIXED_LEN + at + i] = ' ';  // " x x x x x x" between two letters
+        }
+        assert_int_equal(parse(raw, len, NULL), MEMO_ENCODING_ERROR);
+        raw[TX_FIXED_LEN + at + 10u] = 'q';  // " x x x x xqx": ten alternating bytes, then two neighbours
+        assert_int_equal(parse(raw, len, NULL), PARSING_OK);
+    }
 }
 
 // ---- Short and trailing bytes ----
@@ -378,6 +459,7 @@ int main(void) {
         cmocka_unit_test(test_every_memo_length),
         cmocka_unit_test(test_wrong_version),
         cmocka_unit_test(test_memo_bytes),
+        cmocka_unit_test(test_memo_spaces),
         cmocka_unit_test(test_short),
         cmocka_unit_test(test_trailing),
         cmocka_unit_test(test_arguments),

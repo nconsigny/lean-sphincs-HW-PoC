@@ -2,11 +2,13 @@
 // success, every formatter. Beyond the sanitizers it checks what the parser promises, and stops (abort) at the
 // first broken promise:
 //   - a success is a payload of 55 to 510 bytes, consumed exactly, whose fields serialize back to the same bytes
-//     (one encoding), and whose memo is printable;
+//     (one encoding), and whose memo keeps the memo's rule of 5.1 (written here on its own);
 //   - a failure leaves the transaction all zero;
 //   - each formatter succeeds with its *_STR_LEN destination and with one of exactly its text's length plus one,
 //     fails with an empty string one byte short, and the amount's digits are those of the SDK's
-//     format_fpu64_trimmed.
+//     format_fpu64_trimmed;
+//   - the memo's pages (9.5) hold the memo's bytes in order and nothing else but one '\n' or NUL after each line;
+//     a line is 1 to 11 characters and neither starts nor ends with a space; a page is at most 3 lines.
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -71,6 +73,86 @@ static bool                 f_memo(const void *arg, char *dst, size_t dst_len) {
     return tx_format_memo(g_tx->memo, g_tx->memo_len, dst, dst_len);
 }
 
+// The memo's rule (5.1), written apart from utils.c: printable; no space first or last; no two spaces in a row;
+// no 12 bytes in a row without two neighbours that are both not spaces.
+static bool memo_rule(const uint8_t *memo, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        if (memo[i] < 0x20u || memo[i] > 0x7Eu) {
+            return false;
+        }
+    }
+    if (len == 0u) {
+        return true;
+    }
+    if (memo[0] == ' ' || memo[len - 1u] == ' ') {
+        return false;
+    }
+    for (size_t i = 0; i + 1u < len; i++) {
+        if (memo[i] == ' ' && memo[i + 1u] == ' ') {
+            return false;
+        }
+    }
+    for (size_t at = 0; at + 12u <= len; at++) {
+        bool place = false;
+        for (size_t i = at; i + 1u < at + 12u; i++) {
+            place = place || (memo[i] != ' ' && memo[i + 1u] != ' ');
+        }
+        if (!place) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The pages of a memo that keeps the rule: with TX_MEMO_PAGES_LEN bytes, then in heap blocks of exactly the size
+// used (true, the same bytes) and of one byte less (false, an empty string, no page).
+static void check_memo_pages(const uint8_t *memo, size_t len) {
+    char   text[TX_MEMO_PAGES_LEN];
+    char  *dst;
+    size_t pages = 99, again = 99, at = 0, used = 0, lines = 0, in_page = 0, seen = 0;
+
+    CHECK(tx_format_memo_pages(memo, len, text, sizeof(text), &pages));
+    while (at < len) {
+        size_t n = 0;
+        while (used + n < sizeof(text) && text[used + n] != '\n' && text[used + n] != '\0') {
+            n++;
+        }
+        CHECK(used + n < sizeof(text));
+        CHECK(n >= 1u && n <= TX_MEMO_LINE_LEN && at + n <= len);
+        CHECK(memcmp(text + used, memo + at, n) == 0);
+        CHECK(text[used] != ' ' && text[used + n - 1u] != ' ');
+        CHECK(at + n == len || (len - at > TX_MEMO_LINE_LEN && memo[at + n] != ' '));
+        at += n;
+        lines++;
+        in_page++;
+        if (text[used + n] == '\0') {
+            CHECK(in_page == TX_MEMO_PAGE_LINES || at == len);
+            in_page = 0;
+            seen++;
+        } else {
+            CHECK(in_page < TX_MEMO_PAGE_LINES && at < len);
+        }
+        used += n + 1u;
+    }
+    CHECK(seen == pages && pages <= TX_MEMO_MAX_PAGES && lines <= TX_MEMO_MAX_LINES);
+    CHECK(pages == (lines + TX_MEMO_PAGE_LINES - 1u) / TX_MEMO_PAGE_LINES);
+    if (len == 0u) {
+        CHECK(pages == 0u && text[0] == '\0');
+        used = 1;
+    }
+    dst = malloc(used);
+    CHECK(dst != NULL);
+    CHECK(tx_format_memo_pages(memo, len, dst, used, &again) && again == pages);
+    CHECK(memcmp(dst, text, used) == 0);
+    free(dst);
+    dst = malloc(used);
+    CHECK(dst != NULL);
+    dst[0] = 'Q';
+    CHECK(!tx_format_memo_pages(memo, len, dst, used - 1u, &again) && again == 0u);
+    CHECK(used == 1u || dst[0] == '\0');
+    free(dst);
+}
+
 static void check_amount(uint64_t v) {
     char text[TX_AMOUNT_STR_LEN], sdk[64];
     check_sizes(f_amount, &v, sizeof(text), text);
@@ -108,9 +190,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         CHECK(size == TX_FIXED_LEN + tx.memo_len);
         CHECK(tx.to == data + 17);
         CHECK(tx.memo_len == 0u ? tx.memo == NULL : tx.memo == data + TX_FIXED_LEN);
-        for (size_t i = TX_FIXED_LEN; i < size; i++) {
-            CHECK(data[i] >= 0x20u && data[i] <= 0x7Eu);  // the memo rule, checked here on its own
-        }
+        CHECK(memo_rule(data + TX_FIXED_LEN, size - TX_FIXED_LEN));  // the memo's rule, checked here on its own
         // one encoding: the fields give back the bytes
         again[0] = tx.version;
         put_u64(again + 1, tx.chain_id);
@@ -135,6 +215,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         check_sizes(f_memo, NULL, TX_MEMO_STR_LEN, text);
         CHECK(strlen(text) == tx.memo_len);
         CHECK(tx.memo_len == 0u || memcmp(text, tx.memo, tx.memo_len) == 0);
+        check_memo_pages(tx.memo, tx.memo_len);
     }
     // the formatters on any value, whether or not the bytes parsed
     if (size >= 8u) {
@@ -150,17 +231,27 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         check_sizes(f_address, data, sizeof(text), text);
     }
     {
-        // the memo formatter on any bytes: accepted exactly when printable and at most 455
+        // the memo formatters on any bytes: accepted exactly when the bytes keep the memo's rule and are at most 455
         size_t len = size > TX_MAX_MEMO_LEN + 1u ? TX_MAX_MEMO_LEN + 1u : size;
         char   text[TX_MEMO_STR_LEN + 1];
         bool   ok = tx_format_memo(data, len, text, sizeof(text));
         bool   printable = true;
+        bool   valid = memo_rule(data, len);
         for (size_t i = 0; i < len; i++) {
             printable = printable && data[i] >= 0x20u && data[i] <= 0x7Eu;
         }
-        CHECK(ok == (len <= TX_MAX_MEMO_LEN && printable));
+        CHECK(ok == (len <= TX_MAX_MEMO_LEN && valid));
         CHECK(tx_memo_is_printable(data, len) == printable);
+        CHECK(tx_memo_is_valid(data, len) == valid);
         CHECK(ok ? (strlen(text) == len && (len == 0u || memcmp(text, data, len) == 0)) : text[0] == '\0');
+        if (ok) {
+            check_memo_pages(data, len);
+        } else {
+            char   paged[TX_MEMO_PAGES_LEN + 8];
+            size_t pages = 99;
+            paged[0] = 'Q';
+            CHECK(!tx_format_memo_pages(data, len, paged, sizeof(paged), &pages) && pages == 0u && paged[0] == '\0');
+        }
     }
     return 0;
 }

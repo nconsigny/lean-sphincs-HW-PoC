@@ -83,6 +83,26 @@ static void test_accepted(void **state) {
             assert_string_equal(nonce, c->nonce_text);
             assert_true(tx_format_memo(tx.memo, tx.memo_len, memo, sizeof(memo)));
             assert_string_equal(memo, c->memo_text);
+            // the memo's pages on the review: as many as the case says, each its text
+            {
+                char        paged[TX_MEMO_PAGES_LEN];
+                size_t      pages = 99, joined = 0;
+                const char *page = paged;
+                assert_true(tx_format_memo_pages(tx.memo, tx.memo_len, paged, sizeof(paged), &pages));
+                assert_int_equal(pages, c->memo_pages);
+                for (size_t k = 0; k < pages; k++) {
+                    assert_string_equal(page, c->memo_page[k]);
+                    // without its line breaks, the page is the next bytes of the memo
+                    for (const char *ch = page; *ch != '\0'; ch++) {
+                        if (*ch != '\n') {
+                            assert_int_equal(*ch, c->memo_text[joined]);
+                            joined++;
+                        }
+                    }
+                    page += strlen(page) + 1u;
+                }
+                assert_int_equal(joined, c->memo_len);
+            }
 
             message_of(T, len, m);
             assert_memory_equal(m, c->m, sizeof(m));

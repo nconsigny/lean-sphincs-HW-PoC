@@ -1,4 +1,4 @@
-// The formatters of the transaction review and the memo's byte rule (doc/DESIGN.md 5.1, 9.5). Portable: no SDK
+// The formatters of the transaction review and the memo's rule (doc/DESIGN.md 5.1, 9.5). Portable: no SDK
 // header. Each formatter computes the length it needs first and writes only when the destination holds it.
 
 #include <stdbool.h>  // bool
@@ -11,6 +11,7 @@
 #define TX_UNIT_SUFFIX     " LSX"
 #define TX_UNIT_SUFFIX_LEN 4u
 #define U64_DIGITS_MAX     20u
+#define SPACE              0x20u
 
 TX_STATIC_ASSERT(TX_DECIMALS == 9u, tx_format_amount_divides_by_10_to_the_9);
 
@@ -52,6 +53,49 @@ bool tx_memo_is_printable(const uint8_t *memo, size_t len) {
         }
     }
     return true;
+}
+
+bool tx_memo_is_valid(const uint8_t *memo, size_t len) {
+    size_t no_break = 0;  // neighbours in a row, up to here, with a space among the two
+
+    if (!tx_memo_is_printable(memo, len)) {
+        return false;
+    }
+    if (len == 0u) {
+        return true;
+    }
+    if (memo[0] == SPACE || memo[len - 1u] == SPACE) {
+        return false;
+    }
+    for (size_t i = 1; i < len; i++) {
+        if (memo[i - 1u] != SPACE && memo[i] != SPACE) {
+            no_break = 0;  // a line can be broken between these two
+            continue;
+        }
+        if (memo[i - 1u] == SPACE && memo[i] == SPACE) {
+            return false;
+        }
+        no_break++;
+        if (no_break >= TX_MEMO_LINE_LEN) {
+            return false;  // TX_MEMO_LINE_LEN + 1 bytes with no place for a line break
+        }
+    }
+    return true;
+}
+
+// The end of the line of the review that starts at byte s of a valid memo: the memo's end when at most
+// TX_MEMO_LINE_LEN bytes are left, else the largest p, at most TX_MEMO_LINE_LEN bytes on, with neither memo[p - 1]
+// nor memo[p] a space. 0 if there is none (not reached for a memo that tx_memo_is_valid accepts).
+static size_t memo_line_end(const uint8_t *memo, size_t len, size_t s) {
+    if (len - s <= TX_MEMO_LINE_LEN) {
+        return len;
+    }
+    for (size_t p = s + TX_MEMO_LINE_LEN; p > s; p--) {
+        if (memo[p - 1u] != SPACE && memo[p] != SPACE) {
+            return p;
+        }
+    }
+    return 0;
 }
 
 bool tx_format_u64(uint64_t v, char *dst, size_t dst_len) {
@@ -127,12 +171,50 @@ bool tx_format_memo(const uint8_t *memo, size_t len, char *dst, size_t dst_len) 
     if (dst == NULL) {
         return false;
     }
-    if (len > TX_MAX_MEMO_LEN || dst_len < len + 1u || !tx_memo_is_printable(memo, len)) {
+    if (len > TX_MAX_MEMO_LEN || dst_len < len + 1u || !tx_memo_is_valid(memo, len)) {
         return fail(dst, dst_len);
     }
     if (len != 0u) {
         memcpy(dst, memo, len);
     }
     dst[len] = '\0';
+    return true;
+}
+
+bool tx_format_memo_pages(const uint8_t *memo, size_t len, char *dst, size_t dst_len, size_t *pages) {
+    size_t lines = 0, pos = 0, end = 0;
+
+    if (pages != NULL) {
+        *pages = 0;
+    }
+    if (dst == NULL) {
+        return false;
+    }
+    if (pages == NULL || len > TX_MAX_MEMO_LEN || !tx_memo_is_valid(memo, len)) {
+        return fail(dst, dst_len);
+    }
+    // the lines, counted first: the bytes needed are the memo's and one after each line
+    for (size_t s = 0; s < len; s = end) {
+        end = memo_line_end(memo, len, s);
+        if (end <= s) {
+            return fail(dst, dst_len);
+        }
+        lines++;
+    }
+    if (dst_len < len + (lines != 0u ? lines : 1u)) {
+        return fail(dst, dst_len);
+    }
+    dst[0] = '\0';
+    lines = 0;
+    for (size_t s = 0; s < len; s = end) {
+        end = memo_line_end(memo, len, s);
+        memcpy(dst + pos, memo + s, end - s);
+        pos += end - s;
+        lines++;
+        // the last line of a page, or of the memo, ends its string
+        dst[pos] = (end == len || lines % TX_MEMO_PAGE_LINES == 0u) ? '\0' : '\n';
+        pos++;
+    }
+    *pages = (lines + TX_MEMO_PAGE_LINES - 1u) / TX_MEMO_PAGE_LINES;
     return true;
 }

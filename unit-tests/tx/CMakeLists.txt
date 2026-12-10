@@ -40,9 +40,10 @@ lsf_unit_test(
     SOURCES test_tx_utils.c ${LSF_APP_SRC}/transaction/utils.c ${BOLOS_SDK}/lib_standard_app/format.c
     INCLUDES ${LSF_TX_INCLUDES}
 )
+# test_reassembly.c includes reassembly.c itself, to check every byte of its static state after an error.
 lsf_unit_test(
     NAME test_reassembly
-    SOURCES test_reassembly.c ${LSF_APP_SRC}/apdu/reassembly.c
+    SOURCES test_reassembly.c
     INCLUDES ${LSF_TX_INCLUDES}
 )
 # The cases of doc/TRANSACTION.md, through the reception, the parser and the formatters; m checked with the

@@ -11,7 +11,8 @@
 //   37      8      value           in units of 10^-9 LSX
 //   45      8      max fee         same unit
 //   53      2      memo length L   0 to 455
-//   55      L      memo            every byte 0x20 to 0x7E
+//   55      L      memo            every byte 0x20 to 0x7E; no space first, last or after a space; no
+//                                  twelve bytes in a row that alternate one character and one space
 //
 // Portable: no SDK header, so that the unit tests and the fuzz targets build it for the host.
 
@@ -49,7 +50,7 @@ typedef enum {
     FEE_PARSING_ERROR = -7,       // short max fee
     MEMO_LENGTH_ERROR = -8,       // short memo length, or a memo length over 455
     MEMO_PARSING_ERROR = -9,      // fewer memo bytes than the memo length says
-    MEMO_ENCODING_ERROR = -10,    // a memo byte outside 0x20 to 0x7E
+    MEMO_ENCODING_ERROR = -10,    // a memo that breaks the memo's rule (a byte outside 0x20 to 0x7E, a space...)
     WRONG_LENGTH_ERROR = -11,     // more than MAX_TX_LEN bytes, or bytes after the memo
     ARGUMENT_ERROR = -12          // a NULL pointer, or a buffer whose offset is past its size
 } parser_status_e;
@@ -63,7 +64,7 @@ typedef struct {
     uint64_t       value;     // units of 10^-9 LSX
     uint64_t       max_fee;   // units of 10^-9 LSX
     const uint8_t *to;        // TX_ADDRESS_LEN bytes
-    const uint8_t *memo;      // memo_len bytes, each 0x20 to 0x7E; NULL when memo_len is 0
+    const uint8_t *memo;      // memo_len bytes that keep the memo's rule; NULL when memo_len is 0
     uint16_t       memo_len;  // 0 to TX_MAX_MEMO_LEN
     uint8_t        version;   // TX_VERSION
 } transaction_t;

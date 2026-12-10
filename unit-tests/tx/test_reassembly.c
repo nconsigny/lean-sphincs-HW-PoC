@@ -1,6 +1,9 @@
 // Unit tests of the split reception (doc/DESIGN.md 4.4 rule 1, 12.2): order, repeated and skipped index, bad P2,
 // empty chunk, overflow, reset by chunk 0, the 255-chunk limit, another INS, and the wipe on every error. Each
 // chunk is passed from a heap block of exactly its length, so that ASan reports any read past it.
+//
+// reassembly.c is compiled into this file (the #include below), so that the tests see its static state: "wiped"
+// is checked on every byte of it, the buffer included.
 
 #include <setjmp.h>
 #include <stdarg.h>
@@ -12,6 +15,8 @@
 #include <cmocka.h>
 
 #include "reassembly.h"
+
+#include "reassembly.c"  // not a separate object here: G_rx is static
 
 #define INS_TX   0x06u
 #define INS_HASH 0x07u
@@ -54,8 +59,11 @@ static int setup(void **state) {
     return 0;
 }
 
-// The reception is wiped: nothing in progress for either INS, and a chunk 1 is refused.
+// The reception is wiped: every byte of its state is zero (the buffer, the length, the INS, the next index, the
+// flag), nothing is in progress for either INS, and a chunk 1 is refused.
 static void assert_wiped(void) {
+    static const uint8_t zero[sizeof(G_rx)];
+    assert_memory_equal(&G_rx, zero, sizeof(G_rx));  // first: the refused chunk below wipes by itself
     assert_false(rx_active(INS_TX));
     assert_false(rx_active(INS_HASH));
     assert_int_equal(push(INS_TX, 1, LAST, g_bytes, 1), RX_ERR_P1P2);

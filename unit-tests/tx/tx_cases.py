@@ -83,18 +83,62 @@ def address(to):
     return "0x" + bytes(to).hex()
 
 
+LINE_LEN = 11    # characters of a line of the memo on the review, at most
+PAGE_LINES = 3   # lines of a page
+
+
+def memo_valid(memo):
+    """The memo's rule (5.1): printable ASCII, no space first or last, no two spaces in a row, and no twelve bytes
+    in a row without two neighbours that are both not spaces (a line could not be broken there)."""
+    if any(b < 0x20 or b > 0x7E for b in memo):
+        return False
+    text = bytes(memo).decode("ascii")
+    if text.startswith(" ") or text.endswith(" ") or "  " in text:
+        return False
+    for at in range(len(text) - LINE_LEN):
+        window = text[at:at + LINE_LEN + 1]
+        if not any(window[i] != " " and window[i + 1] != " " for i in range(LINE_LEN)):
+            return False
+    return True
+
+
+def memo_lines(memo):
+    """The lines of the memo on the review (9.5): each the longest of at most LINE_LEN characters that ends at the
+    memo's end or between two characters that are not spaces. Nothing is added or dropped."""
+    text = bytes(memo).decode("ascii")
+    lines = []
+    while len(text) > LINE_LEN:
+        cut = max(p for p in range(1, LINE_LEN + 1) if text[p - 1] != " " and text[p] != " ")
+        lines.append(text[:cut])
+        text = text[cut:]
+    if text:
+        lines.append(text)
+    assert "".join(lines).encode() == bytes(memo)
+    assert all(1 <= len(line) <= LINE_LEN and line[0] != " " and line[-1] != " " for line in lines)
+    return lines
+
+
+def memo_pages(memo):
+    """The pairs of the memo: one for each page of PAGE_LINES lines, "Memo" or "Memo (i/n)"."""
+    lines = memo_lines(memo)
+    pages = ["\n".join(lines[at:at + PAGE_LINES]) for at in range(0, len(lines), PAGE_LINES)]
+    if len(pages) == 1:
+        return [("Memo", pages[0])]
+    return [("Memo (%d/%d)" % (i + 1, len(pages)), page) for i, page in enumerate(pages)]
+
+
 def review(chain_id, nonce, to, value, max_fee, memo):
-    """The pairs of the review in their order (9.5); the memo only when it is not empty."""
+    """The pairs of the review in their order (9.5); the memo, one pair a page, only when it is not empty."""
     pairs = [("Amount", amount(value)), ("To", address(to)), ("Max fees", amount(max_fee)),
              ("Chain ID", str(chain_id)), ("Nonce", str(nonce))]
-    if memo:
-        pairs.append(("Memo", bytes(memo).decode("ascii")))
-    return pairs
+    return pairs + memo_pages(memo)
 
 
 # ---- The cases ----
 
-PRINTABLE = bytes(range(0x20, 0x7F))  # every memo byte the format allows, 95 of them
+# every memo byte the format allows, 95 of them; the space between two others, where the format allows it
+PRINTABLE = b"!" + b" " + bytes(range(0x22, 0x7F))
+assert sorted(PRINTABLE) == list(range(0x20, 0x7F))
 
 ACCEPTED = [
     # name, chain id, nonce, to, value, max fee, memo
@@ -107,6 +151,9 @@ ACCEPTED = [
      (b"leanSPHINCS demo memo, " * 20)[:MAX_MEMO_LEN]),
     ("whole_and_tiny", 10, 1, bytes.fromhex("0123456789abcdef0123456789abcdef01234567"), 100_000_000_000,
      1_000_000, b"rent for December"),
+    # line breaks that step back from a space; a short line before eleven bytes that alternate
+    ("spaces_near_line_ends", 5, 9, bytes(range(0x40, 0x54)), 2_500_000_000, 30_000,
+     b"abcdefghij klmnopqrst uv w x y z ab c"),
 ]
 
 GOOD = serialize(1, 0, bytes(range(0x10, 0x24)), 1_000_000_000, 21_000, b"ok")
@@ -126,6 +173,14 @@ REJECTED = [
      "memo byte 0x1F"),
     ("memo_byte_7f", serialize(1, 0, bytes(20), 0, 0, b"\x7fa"), "MEMO_ENCODING_ERROR", 0x6A80,
      "memo byte 0x7F"),
+    ("memo_first_space", serialize(1, 0, bytes(20), 0, 0, b" a"), "MEMO_ENCODING_ERROR", 0x6A80,
+     "the memo starts with a space"),
+    ("memo_last_space", serialize(1, 0, bytes(20), 0, 0, b"a "), "MEMO_ENCODING_ERROR", 0x6A80,
+     "the memo ends with a space"),
+    ("memo_two_spaces", serialize(1, 0, bytes(20), 0, 0, b"a  b"), "MEMO_ENCODING_ERROR", 0x6A80,
+     "two spaces in a row"),
+    ("memo_no_line_break", serialize(1, 0, bytes(20), 0, 0, b"x = 1 + 2 + 3"), "MEMO_ENCODING_ERROR", 0x6A80,
+     "twelve bytes in a row that alternate one character and one space: no place for a line break"),
     ("trailing_byte", GOOD + b"\x00", "WRONG_LENGTH_ERROR", 0x6A80, "one byte after the memo"),
     ("total_511", serialize(1, 0, bytes(20), 0, 0, b"x" * 456), "WRONG_LENGTH_ERROR", 0x6A87,
      "511 bytes: the reception refuses them before the parser (0x6A87); the parser alone refuses them too"),
@@ -135,13 +190,17 @@ REJECTED = [
 def accepted_cases():
     out = []
     for name, chain_id, nonce, to, value, max_fee, memo in ACCEPTED:
-        assert len(memo) <= MAX_MEMO_LEN and all(0x20 <= b <= 0x7E for b in memo)
+        assert len(memo) <= MAX_MEMO_LEN and memo_valid(memo)
         T = serialize(chain_id, nonce, to, value, max_fee, memo)
         assert FIXED_LEN <= len(T) <= MAX_TX_LEN
         out.append(dict(name=name, T=T, m=message(T), chain_id=chain_id, nonce=nonce, to=to, value=value,
                         max_fee=max_fee, memo=memo, pairs=review(chain_id, nonce, to, value, max_fee, memo)))
     lengths = sorted(len(c["T"]) for c in out)
     assert lengths[0] == FIXED_LEN and lengths[-1] == MAX_TX_LEN  # the two ends of the accepted lengths
+    # each refused memo is refused by the rule as this script states it, and by nothing else
+    for name, data, status, _sw, _why in REJECTED:
+        if status == "MEMO_ENCODING_ERROR":
+            assert len(data) == FIXED_LEN + int.from_bytes(data[53:55], "big") and not memo_valid(data[FIXED_LEN:]), name
     return out
 
 
@@ -159,6 +218,8 @@ def c_string(text):
     for ch in text:
         if ch in "\\\"":
             out += "\\" + ch
+        elif ch == "\n":
+            out += "\\n"
         elif ch == "?":
             out += "\\?"  # no trigraph
         else:
@@ -183,6 +244,8 @@ def header(cases):
            "    uint8_t        to[20];",
            "    size_t         memo_len;",
            "    const char    *amount, *address, *max_fees, *chain_id_text, *nonce_text, *memo_text;",
+           "    size_t         memo_pages;                     // the pairs of the memo on the review: one a page",
+           "    const char *const *memo_item, *const *memo_page;  // \"Memo\" or \"Memo (i/n)\"; the page's lines",
            "} tx_case_t;",
            "",
            "typedef struct {",
@@ -199,6 +262,12 @@ def header(cases):
     for name, data, _status, _sw, _why in REJECTED:
         out += ["static const uint8_t TX_REJECTED_%s[%d] = {" % (name.upper(), max(len(data), 1)),
                 c_bytes(data), "};", ""]
+    for c in cases:
+        memo = [(tag, value) for tag, value in c["pairs"] if tag.startswith("Memo")]
+        for what, column in (("ITEMS", 0), ("PAGES", 1)):
+            out.append("static const char *const TX_CASE_%s_MEMO_%s[%d] = {" % (c["name"].upper(), what, max(len(memo), 1)))
+            out += ["    %s," % c_string(pair[column]) for pair in memo] or ["    NULL, /* no memo */"]
+            out += ["};", ""]
     out.append("static const tx_case_t TX_CASES[%d] = {" % len(cases))
     for c in cases:
         p = dict(c["pairs"])
@@ -214,6 +283,8 @@ def header(cases):
                 "        %s," % c_string(p["Chain ID"]),
                 "        %s," % c_string(p["Nonce"]),
                 "        %s," % c_string(c["memo"].decode("ascii")),
+                "        %d, TX_CASE_%s_MEMO_ITEMS, TX_CASE_%s_MEMO_PAGES," % (
+                    sum(1 for tag in p if tag.startswith("Memo")), c["name"].upper(), c["name"].upper()),
                 "    },"]
     out += ["};", "", "static const tx_rejected_t TX_REJECTED[%d] = {" % len(REJECTED)]
     for name, data, status, sw, _why in REJECTED:
@@ -233,9 +304,10 @@ def doc_section(cases):
     out.append("### 6.1 Accepted transactions")
     out.append("")
     out.append("Bytes in hexadecimal, 32 to a line. m is 36 bytes: Keccak-256 of the bytes, then `4c535401`. The "
-               "review is the list of pairs that `nbgl_useCaseReview` receives, in its order (doc/DESIGN.md 9.5); "
-               "on the device a long value runs over several pages, and the review ends with \"Sign transaction\" "
-               "and \"Reject transaction\".")
+               "review is the list of pairs that `nbgl_useCaseReview` receives, in its order (doc/DESIGN.md 9.5). "
+               "The memo is one pair for each of its pages, given here with the page's lines under its title, as "
+               "the device cuts them (section 4); the destination is one pair, which the device shows on three "
+               "lines. The review ends with \"Sign transaction\" and \"Reject transaction\".")
     out.append("")
     for i, c in enumerate(cases, 1):
         out.append("#### Case %d: `%s` (%d bytes, memo of %d)" % (i, c["name"], len(c["T"]), len(c["memo"])))
@@ -250,7 +322,11 @@ def doc_section(cases):
         out.append("Review transaction")
         out.append("to send LSX")
         for tag, value in c["pairs"]:
-            out.append("%-9s %s" % (tag, value))
+            if tag.startswith("Memo"):
+                out.append(tag)
+                out += ["          " + line for line in value.split("\n")]
+            else:
+                out.append("%-9s %s" % (tag, value))
         out.append("Sign transaction")
         out.append("```")
         out.append("")

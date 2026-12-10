@@ -53,7 +53,7 @@ static parser_status_e parse(buffer_t *buf, transaction_t *tx) {
     if (!buffer_seek_cur(buf, tx->memo_len)) {
         return MEMO_PARSING_ERROR;
     }
-    if (!tx_memo_is_printable(tx->memo, tx->memo_len)) {
+    if (!tx_memo_is_valid(tx->memo, tx->memo_len)) {
         return MEMO_ENCODING_ERROR;
     }
     // consumed exactly

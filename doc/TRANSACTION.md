@@ -28,13 +28,21 @@ one byte string.
 | 37 | 8 | value | in units of 10^-9 LSX, the unit of this demonstration format |
 | 45 | 8 | max fee | same unit |
 | 53 | 2 | memo length L | 0 to 455 |
-| 55 | L | memo | every byte 0x20 to 0x7E |
+| 55 | L | memo | every byte 0x20 to 0x7E, and the rule of the spaces below |
 
 - The total length is 55 + L, from 55 to `MAX_TX_LEN` = 510 bytes.
 - The parser accepts a payload only if it is consumed exactly: a byte after the memo is an error, as is a
   missing one.
 - The memo is printable ASCII only: a byte under `0x20` or over `0x7E` (a control character, DEL, anything
   that is not ASCII) is an error, so what the device shows is every byte of it.
+- **The memo's spaces.** A space draws nothing, so a space is accepted only where the screen shows it as a
+  gap between two characters of one line. The memo must not start with a space, must not end with one, and
+  must not hold two spaces in a row. And it must be possible to break it into lines of at most 11 bytes
+  without a space at the start or at the end of a line (section 4): the memo must not hold 12 bytes in a row
+  among which no two neighbours are both not spaces. With the first three conditions this is the same as: no
+  13 bytes in a row that alternate one character and one space, such as `a b c d e f g` or `x = 1 + 2 + 3`
+  (`a b c d e fg` is accepted). A memo that breaks any of these is an error (`MEMO_ENCODING_ERROR`). With
+  this rule two different memos never have the same lines on the device.
 
 The parser is `transaction_deserialize()` in `ledger-app/src/transaction/deserialize.c`. Its results, in the
 order it checks them:
@@ -47,7 +55,7 @@ order it checks them:
 | `CHAIN_ID_PARSING_ERROR`, `NONCE_PARSING_ERROR`, `TO_PARSING_ERROR`, `VALUE_PARSING_ERROR`, `FEE_PARSING_ERROR` | the payload ends inside that field |
 | `MEMO_LENGTH_ERROR` | the payload ends inside the memo length, or L is over 455 |
 | `MEMO_PARSING_ERROR` | fewer than L bytes after the memo length |
-| `MEMO_ENCODING_ERROR` | a memo byte outside `0x20` to `0x7E` |
+| `MEMO_ENCODING_ERROR` | a memo byte outside `0x20` to `0x7E`; a space first, last or after a space; 12 bytes in a row with no place for a line break |
 | `WRONG_LENGTH_ERROR` | bytes after the memo |
 | `PARSING_OK` | the transaction is valid |
 
@@ -107,19 +115,35 @@ pairs in this order:
 | Max fees | the max fee, as the amount |
 | Chain ID | decimal |
 | Nonce | decimal |
-| Memo | the memo's text; only when L is not 0 |
+| Memo, or Memo (1/n) to Memo (n/n) | the memo's text, one pair for each page; only when L is not 0 |
 
 Every field of the payload is shown, or is a constant (the version): nothing signed is hidden. The review ends
 with "Sign transaction" and "Reject transaction". The formatters are in
 `ledger-app/src/transaction/utils.c`; each returns false rather than truncate when its destination is too
 small.
 
+**The memo's pages.** The device cuts the memo into lines and pages itself (`tx_format_memo_pages`), so that
+nothing is left to the display library's own line breaking and paging:
+
+- a line is at most 11 characters: 11 of the widest character of the Nano's text font (10 pixels) fit the
+  114 pixels of a line, so a line is never wrapped again by the screen;
+- a line is the longest one that ends at the memo's end or between two characters that are not spaces. A
+  line therefore never starts or ends with a space, and **a line break is never a space**: the lines, read
+  one after another with nothing between them, are the memo byte for byte. `rent for December` is shown as
+  `rent for De` and `cember`;
+- a page is three lines; the last page may have fewer. One page is titled "Memo", several are titled
+  "Memo (1/n)" to "Memo (n/n)". A memo without a space takes 14 pages at most (42 lines for 455 bytes); the
+  worst case is 25 pages (75 lines: `ab c d e f g` over and over).
+
+The other values hold no space: the destination and the amounts are one pair each, and the screen breaks the
+42 characters of the destination into three lines by itself.
+
 ## 5. Limits
 
 | | |
 |---|---|
 | payload | 55 to 510 bytes |
-| memo | 0 to 455 printable ASCII bytes |
+| memo | 0 to 455 printable ASCII bytes that keep the rule of the spaces; on the device 1 to 25 pages of 3 lines of 11 characters |
 | amount text | at most "18446744073.709551615 LSX", 25 characters |
 | chunks | at most 255; each at most 255 bytes (one APDU) |
 
@@ -136,7 +160,7 @@ them is out of date; the unit tests run it.
 
 ### 6.1 Accepted transactions
 
-Bytes in hexadecimal, 32 to a line. m is 36 bytes: Keccak-256 of the bytes, then `4c535401`. The review is the list of pairs that `nbgl_useCaseReview` receives, in its order (doc/DESIGN.md 9.5); on the device a long value runs over several pages, and the review ends with "Sign transaction" and "Reject transaction".
+Bytes in hexadecimal, 32 to a line. m is 36 bytes: Keccak-256 of the bytes, then `4c535401`. The review is the list of pairs that `nbgl_useCaseReview` receives, in its order (doc/DESIGN.md 9.5). The memo is one pair for each of its pages, given here with the page's lines under its title, as the device cuts them (section 4); the destination is one pair, which the device shows on three lines. The review ends with "Sign transaction" and "Reject transaction".
 
 #### Case 1: `minimal` (55 bytes, memo of 0)
 
@@ -175,7 +199,8 @@ To        0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef
 Max fees  0.000000001 LSX
 Chain ID  11155111
 Nonce     7
-Memo      A
+Memo
+          A
 Sign transaction
 ```
 
@@ -196,7 +221,8 @@ To        0x0000000000000000000000000000000000000000
 Max fees  0 LSX
 Chain ID  0
 Nonce     0
-Memo      0
+Memo
+          0
 Sign transaction
 ```
 
@@ -217,7 +243,8 @@ To        0xffffffffffffffffffffffffffffffffffffffff
 Max fees  18446744073.709551615 LSX
 Chain ID  18446744073709551615
 Nonce     18446744073709551615
-Memo      ~
+Memo
+          ~
 Sign transaction
 ```
 
@@ -225,13 +252,13 @@ Sign transaction
 
 ```text
 010000000000004268000000000000002aecedeeeff0f1f2f3f4f5f6f7f8f9fa
-fbfcfdfeff0000001cbe991a14000000174876e800005f202122232425262728
+fbfcfdfeff0000001cbe991a14000000174876e800005f212022232425262728
 292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748
 494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768
 696a6b6c6d6e6f707172737475767778797a7b7c7d7e
 ```
 
-m = `0f4f43a00447154440fa2aebdf7f4f308d6790a588f9b7162e7eeea56b87991b` `4c535401`
+m = `9b824cb1a1077015d16df6430e23429a5daa88b032362c17053af7ba8c401180` `4c535401`
 
 ```text
 Review transaction
@@ -241,7 +268,18 @@ To        0xecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff
 Max fees  100 LSX
 Chain ID  17000
 Nonce     42
-Memo       !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~
+Memo (1/3)
+          ! "#$%&'()*
+          +,-./012345
+          6789:;<=>?@
+Memo (2/3)
+          ABCDEFGHIJK
+          LMNOPQRSTUV
+          WXYZ[\]^_`a
+Memo (3/3)
+          bcdefghijkl
+          mnopqrstuvw
+          xyz{|}~
 Sign transaction
 ```
 
@@ -276,7 +314,64 @@ To        0x808182838485868788898a8b8c8d8e8f90919293
 Max fees  0.999999999 LSX
 Chain ID  9223372036854775808
 Nonce     4294967296
-Memo      leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo memo, leanSPHINCS demo m
+Memo (1/15)
+          leanSPHINC
+          S demo memo
+          , leanSPHIN
+Memo (2/15)
+          CS demo mem
+          o, leanSPHI
+          NCS demo me
+Memo (3/15)
+          mo, leanSPH
+          INCS demo m
+          emo, leanSP
+Memo (4/15)
+          HINCS dem
+          o memo, lea
+          nSPHINCS de
+Memo (5/15)
+          mo memo, le
+          anSPHINCS d
+          emo memo, l
+Memo (6/15)
+          eanSPHINC
+          S demo memo
+          , leanSPHIN
+Memo (7/15)
+          CS demo mem
+          o, leanSPHI
+          NCS demo me
+Memo (8/15)
+          mo, leanSPH
+          INCS demo m
+          emo, leanSP
+Memo (9/15)
+          HINCS dem
+          o memo, lea
+          nSPHINCS de
+Memo (10/15)
+          mo memo, le
+          anSPHINCS d
+          emo memo, l
+Memo (11/15)
+          eanSPHINC
+          S demo memo
+          , leanSPHIN
+Memo (12/15)
+          CS demo mem
+          o, leanSPHI
+          NCS demo me
+Memo (13/15)
+          mo, leanSPH
+          INCS demo m
+          emo, leanSP
+Memo (14/15)
+          HINCS dem
+          o memo, lea
+          nSPHINCS de
+Memo (15/15)
+          mo m
 Sign transaction
 ```
 
@@ -298,7 +393,37 @@ To        0x0123456789abcdef0123456789abcdef01234567
 Max fees  0.001 LSX
 Chain ID  10
 Nonce     1
-Memo      rent for December
+Memo
+          rent for De
+          cember
+Sign transaction
+```
+
+#### Case 8: `spaces_near_line_ends` (92 bytes, memo of 37)
+
+```text
+0100000000000000050000000000000009404142434445464748494a4b4c4d4e
+4f50515253000000009502f90000000000000075300025616263646566676869
+6a206b6c6d6e6f7071727374207576207720782079207a2061622063
+```
+
+m = `b44bf64d9d2e633166bd372ef6351d0bf4b35e64023fcbdef75d713ffe05dc1d` `4c535401`
+
+```text
+Review transaction
+to send LSX
+Amount    2.5 LSX
+To        0x404142434445464748494a4b4c4d4e4f50515253
+Max fees  0.00003 LSX
+Chain ID  5
+Nonce     9
+Memo (1/2)
+          abcdefghi
+          j klmnopqrs
+          t u
+Memo (2/2)
+          v w x y z a
+          b c
 Sign transaction
 ```
 
@@ -317,6 +442,10 @@ Sign transaction
 | `short_memo` | `0100000000000000010000000000000000101112131415161718191a1b1c1d1e1f20212223000000003b9aca00000000000000520800026f` | 56 | `MEMO_PARSING_ERROR` | `0x6A80` | memo length 2, one memo byte |
 | `memo_byte_1f` | `01000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002611f` | 57 | `MEMO_ENCODING_ERROR` | `0x6A80` | memo byte 0x1F |
 | `memo_byte_7f` | `010000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000027f61` | 57 | `MEMO_ENCODING_ERROR` | `0x6A80` | memo byte 0x7F |
+| `memo_first_space` | `010000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000022061` | 57 | `MEMO_ENCODING_ERROR` | `0x6A80` | the memo starts with a space |
+| `memo_last_space` | `010000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000026120` | 57 | `MEMO_ENCODING_ERROR` | `0x6A80` | the memo ends with a space |
+| `memo_two_spaces` | `0100000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000461202062` | 59 | `MEMO_ENCODING_ERROR` | `0x6A80` | two spaces in a row |
+| `memo_no_line_break` | `010000000000`...`202b2033` | 68 | `MEMO_ENCODING_ERROR` | `0x6A80` | twelve bytes in a row that alternate one character and one space: no place for a line break |
 | `trailing_byte` | `0100000000000000010000000000000000101112131415161718191a1b1c1d1e1f20212223000000003b9aca00000000000000520800026f6b00` | 58 | `WRONG_LENGTH_ERROR` | `0x6A80` | one byte after the memo |
 | `total_511` | `010000000000`...`78787878` | 511 | `WRONG_LENGTH_ERROR` | `0x6A87` | 511 bytes: the reception refuses them before the parser (0x6A87); the parser alone refuses them too |
 
