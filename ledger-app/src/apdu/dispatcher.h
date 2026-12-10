@@ -13,7 +13,8 @@ rx_kind_e rx_kind(void);
 
 /**
  * Checks CLA, INS, P1, P2 and Lc, and calls the handler (4.1, 4.4, 4.5). Rule 2 of 4.4 first: any command but a
- * SIGN_TX wipes a SIGN_TX reception in progress.
+ * SIGN_TX wipes a SIGN_TX reception in progress. Rule 5: a SIGN_TX first chunk, SIGN_HASH, GENERATE_KEY and
+ * GET_PUBLIC_KEY with P1 = 1 wipe a released signature before anything else. Called only while no answer is owed.
  *
  * @return what the handler's io_send_* returned: zero or positive on success, negative on an I/O error.
  */

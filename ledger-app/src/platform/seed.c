@@ -181,3 +181,13 @@ void key_state_refresh(void) {
     }
     G_key_state = s;
 }
+
+// The key state for a command. "The seed cannot be obtained" is looked at again first: a command reaches the app only
+// while the device is unlocked, and a derivation that was refused (the device locked at that moment, an error of the
+// OS) may succeed now.
+key_state_e key_state_get(void) {
+    if (G_key_state == KEY_NO_SEED) {
+        key_state_refresh();
+    }
+    return G_key_state;
+}

@@ -87,7 +87,8 @@ OUT="$(cd "$OUT" && pwd)"
 # The budget files name the ELF relative to the repository, or by the output directory's own name when
 # it is outside the repository, so that they do not depend on the machine.
 case "$OUT/" in "$ROOT"/*) BDIR="$ROOT" OUTREL="${OUT#"$ROOT"/}" ;; *) BDIR="$(dirname "$OUT")" OUTREL="$(basename "$OUT")" ;; esac
-rm -f "$OUT"/leansphincs-final-*.apdu "$OUT"/leansphincs-final-*.elf "$OUT"/budget-*.txt
+# (only the two builds of this run: with LSF_OUT_DIR the directory may also hold the fault and lifetime3 builds)
+rm -f "$OUT"/leansphincs-final-{test,device}.{apdu,elf} "$OUT"/budget-*.txt
 for mode in test device; do   # device last
     if [ "$mode" = test ]; then build_one LSF_TEST_MODE=1; else build_one; fi
     name="leansphincs-final-$mode"
@@ -111,8 +112,8 @@ done
   echo "leanSphincs as lean-sphincs commit 898685d defines it, standard users' profile (hypertree 18 + 5 + 5, the first 2^10 top leaves kept; FORS 16 x 10; signature 5,646 bytes), KECCAK_PERM=2"
   echo "lifetime limit 287,700 signatures: the limit lean-sphincs proves for this profile (its scripts/scheme.py, LIMITS); NVM of 89,088 bytes: the store of 88,064 bytes (header format version 4; a header of apps 0.5.0 to 0.7.0 is no key, and its page is zeroed), the settings record, a guard page"
   echo "fault countermeasures (src/crypto/lsf_dev.h): top tags, double middle, double bottom, double FORS, counter re-check, the randomizer walk run twice: all on (0x3F); a signature is released only after the user's approval (lsf_dev_sign_approve) and is counted; no fault injector"
-  echo "leansphincs-final-device: the default build; the key's seed from the recovery phrase (the SLIP-21 node of LEANSPHINCS, then one Keccak-256: doc/DESIGN.md 8.3), never stored; load parameters: curve slip21, SLIP-21 label LEANSPHINCS, no U2F; no test command, no host seed"
-  echo "leansphincs-final-test: TEST build (CLA 0xE1: host seeds, headless self-approved signing, statistics, the derivation probe E1 0E); load parameters: curve slip21, SLIP-21 label LEANSPHINCS-TEST; NOT for a real key"
+  echo "leansphincs-final-device: the default build; the key's seed from the recovery phrase (the SLIP-21 node of LEANSPHINCS, then one Keccak-256: doc/DESIGN.md 8.3), never stored; load parameters: curve slip21, SLIP-21 label LEANSPHINCS, no U2F; no test command, no host seed; the commands of CLA 0xE0 (doc/APDU.md): a signature is computed in slices while its review is on screen"
+  echo "leansphincs-final-test: TEST build (CLA 0xE1: host seeds, headless self-approved signing, statistics, the scheduler's statistics E1 0C and slice budgets E1 0D, the derivation probe E1 0E); load parameters: curve slip21, SLIP-21 label LEANSPHINCS-TEST; NOT for a real key"
   echo "NOT approved for loading until listed in scripts/APPROVED-SHA256 (scripts/load.sh); see legacy-p99r/SAFETY.md."; } > "$OUT/BUILD-INFO.txt"
 (cd "$OUT" && sha256sum leansphincs-final-test.apdu leansphincs-final-test.elf \
     leansphincs-final-device.apdu leansphincs-final-device.elf > SHA256SUMS && cat SHA256SUMS)

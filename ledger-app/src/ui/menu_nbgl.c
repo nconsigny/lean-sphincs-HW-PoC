@@ -71,7 +71,8 @@ static const char            *infoContents[INFO_NB];
 static nbgl_contentInfoList_t infoList;
 static char                   signedHere[32];  // "4294967295 of 4294967295" and its NUL
 
-void ui_menu_main(void) {
+// The home screen, or its settings page when init_page is not INIT_HOME_PAGE.
+static void ui_menu(uint8_t init_page) {
     switches[BLIND_SIGNING_ID].text = "Blind signing";
     switches[BLIND_SIGNING_ID].subText = "Enable blind signing\nof raw messages";
     switches[BLIND_SIGNING_ID].initState = settings_blind_signing() ? ON_STATE : OFF_STATE;
@@ -102,6 +103,14 @@ void ui_menu_main(void) {
     infoList.infoContents = infoContents;
     infoList.nbInfos = INFO_NB;
 
-    nbgl_useCaseHomeAndSettings(APPNAME, &ICON_APP_HOME, home_tagline(), INIT_HOME_PAGE, &settingContents, &infoList,
-                                NULL, app_quit);
+    nbgl_useCaseHomeAndSettings(APPNAME, &ICON_APP_HOME, home_tagline(), init_page, &settingContents, &infoList, NULL,
+                                app_quit);
+}
+
+void ui_menu_main(void) {
+    ui_menu(INIT_HOME_PAGE);
+}
+
+void ui_menu_settings(void) {
+    ui_menu(0);
 }

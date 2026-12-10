@@ -6,5 +6,8 @@
  */
 void ui_menu_main(void);
 
+/** The same, opened at the settings page (9.5: "Go to settings" after a blind-signing request was refused). */
+void ui_menu_settings(void);
+
 /** Quit from the home screen: app_exit() (wipe, then os_sched_exit). */
 void app_quit(void);

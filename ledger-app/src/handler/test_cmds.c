@@ -19,6 +19,12 @@
 //   0A RESET       data "RESET": erase the key, the subtree, the counter and the tags
 //   0B FAULT       only with LSF_FAULT_HOOK=1 (emulator only): P1 = the point where the next signature, or the next
 //                  key generation, is disturbed
+//   0C GET_SCHED_STATS (new in 0.8.0) for the last operation driven by the screen (a SIGN_TX or SIGN_HASH of CLA
+//                  0xE0): ticks seen, slices run and permutations done before approval; ticks, slices and
+//                  permutations after approval; the largest slice in permutations before and after approval
+//                  -> 8 x 4 bytes
+//   0D SET_SLICE   (new in 0.8.0) data = review budget (4) | finish budget (4), each 50 to 2,500 permutations, else
+//                  0xB008; RAM only, until the app exits
 //   0E DERIVE_PROBE (new in 0.8.0) one SLIP-21 derivation for this build's own label "LEANSPHINCS-TEST", as the
 //                  default build derives its seed (doc/DESIGN.md 8.3); the output is wiped at once, nothing is kept
 //                  -> the call's result code (4, big-endian; 0 = accepted)
@@ -26,6 +32,8 @@
 // What differs from 0.7.0 behind the same bytes: SIGN passes the stored seed to the begin and approves at once with
 // the token and the same message (the engine has no entry that skips approval); KEYGEN with P1 = 1 after a restart
 // resumes with the stored seed; INFO's flags gain 0x04 (no valid counter record) and its countermeasures 0x20.
+// KEYGEN with P1 = 0, SIGN with P1 = 0 and RESET start an operation: each wipes a released signature and the
+// application's context first (rule 5 of 4.4).
 
 #if LSF_TEST_MODE
 
@@ -42,6 +50,7 @@
 #include "constants.h"
 #include "globals.h"
 #include "helper/send_response.h"
+#include "op/op.h"
 #include "platform/seed.h"
 #include "sw.h"
 #include "test_cmds.h"
@@ -58,6 +67,8 @@ enum {
 #if LSF_FAULT_HOOK
     TINS_FAULT = 0x0B,
 #endif
+    TINS_GET_SCHED_STATS = 0x0C,
+    TINS_SET_SLICE = 0x0D,
     TINS_DERIVE_PROBE = 0x0E,
 };
 
@@ -194,6 +205,7 @@ static int handle_keygen(const command_t *cmd) {
             return io_send_sw(cmd->lc == 0 ? SW_NOT_AVAILABLE : SWO_WRONG_LENGTH);
         }
         memcpy(seed, cmd->data, LSF_SEED_BYTES);
+        op_wipe();  // a command that starts an operation (rule 5 of 4.4)
         result = lsf_dev_keygen_begin(&G_dev, seed);
         explicit_bzero(seed, sizeof(seed));
         before = 0;  // the begin restarts the count
@@ -238,6 +250,7 @@ static int handle_sign(const command_t *cmd) {
             return io_send_sw(SWO_WRONG_LENGTH);
         }
         memcpy(m, cmd->data, LSF_MSG_BYTES);
+        op_wipe();  // a command that starts an operation (rule 5 of 4.4)
         // The stored seed (a TEST build keeps the host's seed in the header); without a key the begin refuses
         // before it looks at the seed.
         (void) lsf_dev_stored_seed(&G_dev, seed);
@@ -289,6 +302,32 @@ static int handle_stats(void) {
     return io_send_response_pointer(out, sizeof(out), SWO_SUCCESS);
 }
 
+// The scheduler's statistics of the last operation driven by the screen (op/op.c).
+static int handle_sched_stats(void) {
+    const op_sched_stats_t *st = op_sched_stats();
+    const uint32_t          v[8] = {st->ticks_pre,   st->slices_pre, st->perms_pre, st->ticks_post,
+                                    st->slices_post, st->perms_post, st->max_pre,   st->max_post};
+    uint8_t                 out[4 * 8];
+    for (uint32_t i = 0; i < 8u; i++) {
+        put_be32(out + 4 * i, v[i]);
+    }
+    return io_send_response_pointer(out, sizeof(out), SWO_SUCCESS);
+}
+
+// The review and finish budgets of the scheduler, in RAM (the calibration of doc/DESIGN.md 7.3 without a rebuild).
+static int handle_set_slice(const command_t *cmd) {
+    if (cmd->p1 != 0 || cmd->p2 != 0) {
+        return io_send_sw(SWO_INCORRECT_P1_P2);
+    }
+    if (cmd->lc != 8) {
+        return io_send_sw(SWO_WRONG_LENGTH);
+    }
+    if (!op_set_slices(read_be32(cmd->data), read_be32(cmd->data + 4))) {
+        return io_send_sw(SW_OVER_CAP);
+    }
+    return io_send_sw(SWO_SUCCESS);
+}
+
 int lsf_test_dispatch(const command_t *cmd) {
     int sent = 0;
     switch (cmd->ins) {
@@ -330,9 +369,17 @@ int lsf_test_dispatch(const command_t *cmd) {
             if (cmd->lc != 5 || memcmp(cmd->data, "RESET", 5) != 0) {
                 return io_send_sw(SWO_WRONG_LENGTH);
             }
+            op_wipe();  // a command that starts an operation (rule 5 of 4.4)
             lsf_dev_reset(&G_dev);
             key_state_refresh();
             return io_send_sw(SWO_SUCCESS);
+        case TINS_GET_SCHED_STATS:
+            if (!plain_command(cmd, 0, 0, &sent)) {
+                return sent;
+            }
+            return handle_sched_stats();
+        case TINS_SET_SLICE:
+            return handle_set_slice(cmd);
         case TINS_DERIVE_PROBE: {
             uint8_t out[4];
             if (!plain_command(cmd, 0, 0, &sent)) {
