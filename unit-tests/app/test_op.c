@@ -1056,6 +1056,39 @@ static void test_key_generation_resumed_and_locked(void **state) {
     h_pump(10);
     assert_int_equal(h_sw(), SWO_SUCCESS);
     assert_int_equal(G_key_state, KEY_READY);
+
+    // a packet that reaches the app while it is locked ends the key generation (7.5), and still no seed is derived
+    // (7.4): the key state is looked at again at the next command, which comes only unlocked
+    h_setup(NULL);
+    E.kg_slices = 6;
+    h_apdu(CLA, INS_GENERATE_KEY, 0, 0, NULL, 0);
+    fake_press(true);
+    h_pump(3);
+    assert_int_equal(E.kg_begin_calls, 1);
+    g_fake_lock.validated = false;
+    {
+        uint32_t derives = g_fake_derive.calls;
+        op_pump();
+        op_unexpected_packet();
+        assert_int_equal(h_answers(), 1);
+        assert_int_equal(h_sw(), SW_SEQUENCE);
+        assert_string_equal(g_fake_nbgl.now.text, "Key generation failed");
+        assert_int_equal(op_state(), OP_IDLE);
+        assert_int_equal(g_fake_derive.calls, derives);
+#if !LSF_SEED_STORED
+        assert_int_equal(E.calls_while_locked, 0);
+        assert_int_equal(G_key_state, KEY_NO_SEED);
+#else
+        // a stored seed is read, not derived: the state is looked at now (its seed check is the one call)
+        assert_int_equal(E.calls_while_locked, 1);
+        assert_int_equal(G_key_state, KEY_INTERRUPTED);
+#endif
+    }
+    g_fake_lock.validated = true;
+    h_apdu(CLA, INS_GET_KEY_INFO, 0, 0, NULL, 0);
+    assert_int_equal(h_sw(), SWO_SUCCESS);
+    assert_int_equal(fake_last_answer()->data[0], KEY_INTERRUPTED);
+    assert_int_equal(G_key_state, KEY_INTERRUPTED);
 }
 
 static void test_key_generation_failures(void **state) {

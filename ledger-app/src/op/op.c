@@ -172,6 +172,19 @@ static void latch(uint16_t sw) {
     }
 }
 
+// The key state after a key generation ended (8.4). While the device is locked no seed is derived (7.4): the
+// SLIP-21 build then takes state 5, which key_state_get() refreshes at the next command (commands reach the app only
+// unlocked). A stored seed is read from RAM, not derived.
+static void key_state_after_keygen(void) {
+#if !LSF_SEED_STORED
+    if (device_locked()) {
+        G_key_state = KEY_NO_SEED;
+        return;
+    }
+#endif
+    key_state_refresh();
+}
+
 // The operation ends now with a status word and the failure screen of its kind (behind a progress screen, or at
 // the user's approval of a latched failure).
 static void op_fail(uint16_t sw) {
@@ -179,7 +192,8 @@ static void op_fail(uint16_t sw) {
     op_wipe();
     if (req == REQ_KEYGEN) {
         // The store may hold a key generation in progress now: the home text and the next GENERATE_KEY follow it.
-        key_state_refresh();
+        // (A packet that reaches the app while it is locked ends a key generation here.)
+        key_state_after_keygen();
     }
     answer_sw(sw);
     ui_op_failed(req);
@@ -527,7 +541,7 @@ static void work_keygen(void) {
         uint8_t pk[LSF_PK_BYTES];
         bool    have = lsf_dev_public_key(&G_dev, pk);
         op_wipe();
-        key_state_refresh();
+        key_state_after_keygen();
         if (!have) {
             answer_sw(SW_FAULT);
             ui_op_failed(REQ_KEYGEN);
