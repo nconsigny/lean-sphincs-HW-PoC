@@ -1,0 +1,21 @@
+#pragma once
+
+#include <stdint.h>  // uint*_t
+
+#include "macros.h"        // NORETURN
+#include "main_std_app.h"  // app_exit
+
+#include "crypto/lsf_dev.h"
+#include "types.h"
+
+/** The engine (doc/DESIGN.md 6): the key loaded from the store, the operation in progress. */
+extern lsf_dev_t G_dev;
+
+/** The key state of 8.4, as the app names it: the home text, GET_KEY_INFO and the refusals follow it. */
+extern key_state_e G_key_state;
+
+/** Sets G_key_state from what lsf_dev_init loaded (8.4). */
+void key_state_refresh(void);
+
+/** The app's exit (6.7 row 12): wipes the engine and the application context, then os_sched_exit(-1). */
+NORETURN void app_exit(void);
