@@ -9,7 +9,7 @@ No version has been approved for loading on a device (`scripts/APPROVED-SHA256`)
 ## [Unreleased]
 
 Work towards app 0.8.0, the full app of `doc/DESIGN.md`. The builds in `dist/` are still 0.7.0's; the
-sources no longer build an app (`ledger-app/src/main.c` calls the interface of 0.7.0) until the shell of 0.8.0.
+sources build the app of 0.8.0 (its shell replaced `ledger-app/src/main.c`), not yet into `dist/`.
 
 ### Added
 
@@ -114,6 +114,10 @@ sources no longer build an app (`ledger-app/src/main.c` calls the interface of 0
   that page, so that the resume computes it again (it ended with `LSF_ERR_STORE` for ever); the headers'
   sequence numbers are compared modulo 2^32; the begins copy the seed and the message before they wipe.
   `lsf_dev_t` is 7,244 bytes with the statistics (7,204 without)
+
+- The application shell of 0.8.0 (`ledger-app/src` outside `crypto/`, `transaction/` and `apdu/reassembly.*`)
+  replaces `ledger-app/src/main.c`: the app builds again (`scripts/build.sh`: the default, TEST, `fault` and
+  `lifetime3` builds); the commands are in `doc/APDU.md`, its unit tests in `unit-tests/app/`
 
 ### Removed
 
