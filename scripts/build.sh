@@ -1,22 +1,27 @@
 #!/usr/bin/env bash
-# Builds the app (ledger-app, app 0.7.0: lean-sphincs commit 898685d, standard profile, with the fault countermeasures) into dist/, the way legacy-p99r/scripts/build-dist.sh
-# builds the P99r app into legacy-p99r/dist/, with Ledger's pinned builder image and SDK (the same pins
+# Builds the app (ledger-app, app 0.8.0: lean-sphincs commit 898685d, standard profile, with the fault
+# countermeasures; doc/DESIGN.md 3.3, 3.4) into dist/, with Ledger's pinned builder image and SDK (the same pins
 # as legacy-p99r/scripts/build-rootless.sh; this script fetches them on first use):
 #
-#   dist/leansphincs-final-test.{apdu,elf}     TEST build, "leanSPHINCS final TEST": the measurements
-#   dist/leansphincs-final-device.{apdu,elf}   DEVICE mode, "leanSPHINCS final"
+#   dist/leansphincs-final-test.{apdu,elf}     TEST build, "leanSPHINCS final TEST": host seeds, CLA 0xE1
+#   dist/leansphincs-final-device.{apdu,elf}   the default build, "leanSPHINCS final": the production shape
 #   dist/SHA256SUMS, dist/budget-*.txt, dist/BUILD-INFO.txt
 #
-#   scripts/build.sh fault   builds instead the emulator's fault-injection build (the test build plus
-#                            APDU 0B, app name "leanSPHINCS final FAULT") into tests/emu/build/, for
-#                            tests/emu/speculos_faults.sh. It is never put in dist/, and this script
-#                            fails if a build of dist/ contains the injector.
+#   scripts/build.sh fault       builds instead the emulator's fault-injection build (the TEST build plus the
+#                                injector, APDU E1 0B, app name "leanSPHINCS final FAULT") into tests/emu/build/,
+#                                for tests/emu/speculos_faults.sh
+#   scripts/build.sh lifetime3   builds instead a TEST build with a lifetime of 3 signatures (LSF_LIFETIME=3)
+#                                into tests/emu/build/, for tests/emu (emulator only)
+#   Neither is ever put in dist/, and this script fails if a build of dist/ contains the fault injector
+#   (g_lsf_fault), or if the default build contains the test commands (lsf_test_dispatch), lsf_dev_reset, or a
+#   symbol with "u2f" in its name.
 #
-#   LSF_OUT_DIR=<dir> scripts/build.sh   the same files into <dir> in place of dist/ (dist/ keeps the
-#                            builds it has; every work before the release builds this way).
+#   LSF_OUT_DIR=<dir> scripts/build.sh [fault|lifetime3]   the same files into <dir> in place of dist/ or
+#                                tests/emu/build/ (dist/ keeps the builds it has; every work before the release
+#                                builds this way).
 # Every command inside the image runs through scripts/in-rootfs-overlay.sh with the writable layer
-# env/full-app/overlay (scripts/setup-overlay.sh adds the tools of the checks to it): the shared image
-# is never written.
+# env/full-app/overlay (LSF_OVERLAY selects another; scripts/setup-overlay.sh adds the tools of the checks to it):
+# the shared image is never written.
 #
 # NOT approved for loading: scripts/load.sh loads a build only once its hashes are listed in
 # scripts/APPROVED-SHA256, which the user fills after review (legacy-p99r/SAFETY.md).
@@ -39,25 +44,43 @@ if [ "$(git -C "$SDK_DIR" rev-parse HEAD 2>/dev/null)" != "$SDK_COMMIT" ]; then
     git -C "$SDK_DIR" fetch -q --depth 1 https://github.com/LedgerHQ/ledger-secure-sdk.git "$SDK_COMMIT"
     git -C "$SDK_DIR" checkout -q FETCH_HEAD
 fi
-# One build of the app: build_one <LSF_TEST_MODE> <LSF_FAULT_HOOK>, into $BIN.
+# One build of the app: build_one [VAR=value ...] (make variables), into $BIN.
 build_one() {
     rm -rf "$APP/glyphs" && mkdir -p "$APP/glyphs"
     "$ROOT/scripts/in-rootfs-overlay.sh" "$ENVDIR/builder" "$OVL" -b "$ROOT:/work" -b "$(readlink -f "$SDK_DIR"):/sdk" -w /work/ledger-app \
-        -e BOLOS_SDK=/sdk -e TARGET=nanos2 -e PYTHONDONTWRITEBYTECODE=1 -e LSF_TEST_MODE="$1" -e LSF_FAULT_HOOK="$2" -- \
-        bash -c "set -o pipefail; make APP_DIR=/work clean >/dev/null 2>&1 && make APP_DIR=/work -j 2>&1 | grep -v 'No names found'"
+        -e BOLOS_SDK=/sdk -e TARGET=nanos2 -e PYTHONDONTWRITEBYTECODE=1 -- \
+        bash -c "set -o pipefail; make APP_DIR=/work clean >/dev/null 2>&1 && make APP_DIR=/work -j $* 2>&1 | grep -v 'No names found'"
+}
+# The symbols of the ELF just built ($BIN/app.elf), one name a line (llvm-nm of the image: no file names).
+symbols() {
+    "$ROOT/scripts/in-rootfs-overlay.sh" "$ENVDIR/builder" "$OVL" -b "$ROOT:/work" -w /work/ledger-app -- \
+        llvm-nm --format=just-symbols build/nanos2/bin/app.elf
+}
+# fail_if_symbol <what> <grep -E pattern> [-i]: the ELF just built must have no symbol that matches.
+fail_if_symbol() {
+    local hits
+    hits="$(grep -E ${3:-} -- "$2" <<< "$(symbols)" || true)"
+    if [ -n "$hits" ]; then
+        echo "FAIL: $1: $(echo "$hits" | tr '\n' ' ')" >&2; exit 1
+    fi
 }
 
-if [ "${1:-}" = fault ]; then
-    FOUT="$ROOT/tests/emu/build"
+if [ "${1:-}" = fault ] || [ "${1:-}" = lifetime3 ]; then
+    FOUT="${LSF_OUT_DIR:-$ROOT/tests/emu/build}"
     mkdir -p "$FOUT"
-    build_one 1 1
-    cp "$BIN/app.elf" "$FOUT/leansphincs-final-fault.elf"
-    grep -qa g_lsf_fault "$FOUT/leansphincs-final-fault.elf" || { echo "the fault build has no injector?" >&2; exit 1; }
-    echo "fault-injection build (emulator only, not for a device): $FOUT/leansphincs-final-fault.elf"
+    if [ "$1" = fault ]; then
+        build_one LSF_TEST_MODE=1 LSF_FAULT_HOOK=1
+        grep -qx g_lsf_fault <<< "$(symbols)" || { echo "the fault build has no injector?" >&2; exit 1; }
+    else
+        build_one LSF_TEST_MODE=1 LSF_LIFETIME=3
+        fail_if_symbol "the lifetime3 build contains the fault injector" '^g_lsf_fault$'
+    fi
+    cp "$BIN/app.elf" "$FOUT/leansphincs-final-$1.elf"
+    echo "$1 build (emulator only, not for a device): $FOUT/leansphincs-final-$1.elf"
     echo "ledger-app/build now holds that build: run scripts/build.sh again before anything reads it."
     exit 0
 fi
-[ $# -eq 0 ] || { echo "usage: $0 [fault]" >&2; exit 2; }
+[ $# -eq 0 ] || { echo "usage: $0 [fault|lifetime3]" >&2; exit 2; }
 
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
@@ -66,15 +89,18 @@ OUT="$(cd "$OUT" && pwd)"
 case "$OUT/" in "$ROOT"/*) BDIR="$ROOT" OUTREL="${OUT#"$ROOT"/}" ;; *) BDIR="$(dirname "$OUT")" OUTREL="$(basename "$OUT")" ;; esac
 rm -f "$OUT"/leansphincs-final-*.apdu "$OUT"/leansphincs-final-*.elf "$OUT"/budget-*.txt
 for mode in test device; do   # device last
-    if [ "$mode" = test ]; then t=1; else t=0; fi
-    build_one "$t" 0
+    if [ "$mode" = test ]; then build_one LSF_TEST_MODE=1; else build_one; fi
     name="leansphincs-final-$mode"
+    # The fault injector of the countermeasure tests must not be in a build of dist/; the default build has no
+    # test command, no reset of the store and no U2F (doc/DESIGN.md 3.4, 4.5).
+    fail_if_symbol "$name contains the test fault injector" '^g_lsf_fault$'
+    if [ "$mode" = device ]; then
+        fail_if_symbol "$name contains the test commands" '^lsf_test_dispatch$'
+        fail_if_symbol "$name contains lsf_dev_reset" '^lsf_dev_reset$'
+        fail_if_symbol "$name contains a U2F symbol" 'u2f' -i
+    fi
     cp "$BIN/app.elf" "$OUT/$name.elf"
     cp "$BIN/app.apdu" "$OUT/$name.apdu"
-    # The fault injector of the countermeasure tests must not be in a build of dist/.
-    if grep -qa g_lsf_fault "$OUT/$name.elf"; then
-        echo "FAIL: $OUT/$name.elf contains the test fault injector (g_lsf_fault)" >&2; exit 1
-    fi
     if [ -x "$ENVDIR/venv/bin/python" ]; then
         # Relative paths, so that the budget files do not depend on where the repository is.
         (cd "$ROOT" && { (cd "$BDIR" && "$ENVDIR/venv/bin/python" "$ROOT/scripts/elf-budget.py" "$OUTREL/$name.elf")
@@ -82,9 +108,11 @@ for mode in test device; do   # device last
     fi
 done
 { echo "app version $(sed -n 's/^APPVERSION_[MNP] = //p' "$APP/Makefile" | paste -sd.), built by scripts/build.sh"
-  echo "leanSphincs as lean-sphincs commit 898685d defines it, standard users' profile (hypertree 18 + 5 + 5, the first 2^10 top leaves kept; FORS 16 x 10; signature 5,646 bytes), KECCAK_PERM=2; no BENCH command"
-  echo "lifetime limit 287,700 signatures: the limit lean-sphincs proves for this profile (its scripts/scheme.py, LIMITS); store of 88,064 bytes, format version 3 (a store of app 0.5.0 or 0.6.0 has no key)"
-  echo "fault countermeasures (src/crypto/lsf_dev.h): top tags, double middle, double bottom, double FORS, counter re-check: all on; no fault injector"
+  echo "leanSphincs as lean-sphincs commit 898685d defines it, standard users' profile (hypertree 18 + 5 + 5, the first 2^10 top leaves kept; FORS 16 x 10; signature 5,646 bytes), KECCAK_PERM=2"
+  echo "lifetime limit 287,700 signatures: the limit lean-sphincs proves for this profile (its scripts/scheme.py, LIMITS); NVM of 89,088 bytes: the store of 88,064 bytes (header format version 4; a header of apps 0.5.0 to 0.7.0 is no key, and its page is zeroed), the settings record, a guard page"
+  echo "fault countermeasures (src/crypto/lsf_dev.h): top tags, double middle, double bottom, double FORS, counter re-check, the randomizer walk run twice: all on (0x3F); a signature is released only after the user's approval (lsf_dev_sign_approve) and is counted; no fault injector"
+  echo "leansphincs-final-device: the default build; load parameters: curve slip21, SLIP-21 label LEANSPHINCS, no U2F; no test command, no host seed"
+  echo "leansphincs-final-test: TEST build (CLA 0xE1: host seeds, headless self-approved signing, statistics); load parameters: curve slip21, SLIP-21 label LEANSPHINCS-TEST; NOT for a real key"
   echo "NOT approved for loading until listed in scripts/APPROVED-SHA256 (scripts/load.sh); see legacy-p99r/SAFETY.md."; } > "$OUT/BUILD-INFO.txt"
 (cd "$OUT" && sha256sum leansphincs-final-test.apdu leansphincs-final-test.elf \
     leansphincs-final-device.apdu leansphincs-final-device.elf > SHA256SUMS && cat SHA256SUMS)

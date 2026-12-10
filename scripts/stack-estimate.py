@@ -129,7 +129,7 @@ print(f"{ASM}: {len(calls)} functions ({len(by_name)} names), {len(frames)} name
 # The entry points of the app at hand: this repository's app (lsf_*) or the P99r app's (ls_*).
 PREFIX = "lsf_" if any(n.startswith("lsf_dev_") for n in by_name) else "ls_"
 VERIFY = "lsf_verify_top" if PREFIX == "lsf_" else "ls_verify"
-for entry in ("main", "app_main", PREFIX + "dev_keygen_begin", PREFIX + "dev_keygen_step", PREFIX + "dev_sign_begin",
+for entry in ("main", "app_main", "apdu_dispatcher", "lsf_test_dispatch", "op_pump", PREFIX + "dev_keygen_begin", PREFIX + "dev_keygen_step", PREFIX + "dev_sign_begin",
               PREFIX + "dev_sign_step", PREFIX + "dev_init", VERIFY, "io_recv_command"):
     if entry not in by_name:
         print(f"{entry:22s} (inlined or absent)")
