@@ -65,7 +65,7 @@ def main():
     cm = cli.cmd("cm")[1:]
     kg = cli.cmd("keygen %s %d 0" % (k["seed"], 1 << 30))
     assert kg[0] == "pk" and kg[1] == k["pk"], kg[:2]
-    keygen = int(kg[3])
+    keygen, keygen_writes = int(kg[3]), int(kg[9])
     rows = {"first": [], "later": []}
     seen = set()
     for i in range(args.n):
@@ -82,9 +82,10 @@ def main():
         rows["later"].append([int(out[3])] + list(map(int, out[7:7 + len(PHASES)])))
     cli.close()
     print("countermeasures compiled in (tags, middle, bottom, FORS, recheck, walk): %s; %d signatures" % (" ".join(cm), args.n))
-    print("key generation: %d permutations (the upstream model: %d; %d more: the store's checks and records, and the "
-          "surrogates and the root computed twice)" % (keygen, MODEL_KEYGEN, keygen - MODEL_KEYGEN))
-    res = {"cm": cm, "n": args.n, "tries_expected": TRIES, "keygen": keygen}
+    print("key generation: %d permutations and %d page writes on an erased store (the upstream model: %d; %d more: the store's "
+          "checks and records, the counter record of 0, and the surrogates and the root computed twice)"
+          % (keygen, keygen_writes, MODEL_KEYGEN, keygen - MODEL_KEYGEN))
+    res = {"cm": cm, "n": args.n, "tries_expected": TRIES, "keygen": keygen, "keygen_writes": keygen_writes}
     for kind in ("first", "later"):
         r = rows[kind]
         cols = list(zip(*r))

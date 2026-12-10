@@ -7,7 +7,7 @@ set(LSF_ENGINE_CORE
     ${LSF_APP_SRC}/crypto/keccak.c
 )
 
-foreach(LSF_ENGINE_TEST test_engine_slices test_engine_approval test_engine_seed)
+foreach(LSF_ENGINE_TEST test_engine_slices test_engine_approval test_engine_seed test_engine_keygen)
     lsf_unit_test(
         NAME ${LSF_ENGINE_TEST}
         SOURCES ${LSF_ENGINE_TEST}.c ${LSF_ENGINE_CORE}

@@ -1,6 +1,6 @@
 // What the unit tests of the signing engine share (doc/DESIGN.md 12.2): the engine itself, included as source
 // so that its static helpers can be called, over a byte array for a store, and a key that is not a generated
-// one (a key generation is 568,022 permutations): P comes from a seed (SEED, which the tests hand to each
+// one (a key generation is 568,025 permutations): P comes from a seed (SEED, which the tests hand to each
 // operation, as the application does), the root is arbitrary, the tag records are written empty for it; the key
 // in D holds no secret, as lsf_dev_init leaves it. That is all a signature needs up to its top one-time key: the walk,
 // the FORS trees, the counter searches, the lower trees and the walk run again do not read the kept subtree.
@@ -79,7 +79,9 @@ static int setup(void **state) {
         D.key.root[i] = (uint8_t) (0xA0u + i);
     }
 #if LSF_CM_TOP_TAGS
-    assert_true(tags_arm(&D));  // it uses the page buffer of key generation: before any signature
+    for (uint32_t p = 0; p < LSF_TAG_PAGES; p++) {
+        tag_page_put(&D, p);  // it uses the page buffer of key generation: before any signature
+    }
 #endif
     memset(&D.u, 0, sizeof(D.u));
     D.key_status = LSF_KEY_READY;
@@ -103,7 +105,7 @@ static bool all_zero(const void *p, size_t len) {
 }
 
 // One step; *perms is what it did.
-static int step(uint32_t budget, uint32_t *perms) {
+static __attribute__((unused)) int step(uint32_t budget, uint32_t *perms) {
     uint32_t before = g_lsf_perms;
     int      r = lsf_dev_sign_step(&D, budget);
     *perms = g_lsf_perms - before;

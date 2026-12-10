@@ -3,8 +3,10 @@
 vectors and the reference verifier: keys and signatures byte for byte, in one step and in small steps with a
 reset after every key-generation step; signatures verified by ref.py and by the C verifier, tampered ones
 refused; a damaged store refused; a header of another format version or of another scheme revision refused
-(that byte or word alone, the check word recomputed); the counter kept across resets; a key's counter and tags
-kept when its READY header is lost and its key generation is resumed; the lifetime refusal (a build with
+(that byte or word alone, the check word recomputed); the counter kept across resets; the counter record of 0 that
+key generation writes; the counter ring erased: no key (LSF_LOAD_RING_SIGNED with a tag of the key in flash,
+LSF_LOAD_RING without), nothing signed; a key's counter and tags kept when its READY header is lost and its key
+generation is resumed; the lifetime refusal (a build with
 -DLSF_LIFETIME=3), also then, and at the real limit (a counter record of 287,699 written by the test: one more
 signature, then none), a counter record above the limit read as the limit; the randomizer walk cut into small
 runs (a build with -DLSF_GRIND_UNIT=8: a walk is 256 digests expected, so with the app's cap of 4,096 a run none
@@ -201,6 +203,9 @@ def main():
         # One step, no reset; then small steps with a reset after each key-generation step.
         out = cli.cmd("keygen %s %d 0" % (k["seed"], big))
         check(out[0] == "pk" and out[1] == k["pk"], "key %d: public key equals the reference (perms %s)" % (ki, out[3] if len(out) > 3 else "?"))
+        slot, rec = ring_record(bytes.fromhex(k["P"]), bytes.fromhex(k["root"]), 0)
+        check(cli.cmd("peek %d %d" % (lay["ring"] + slot * PAGE, len(rec)))[1] == rec.hex() and cli.cmd("init")[2:7:2] == ["2", "0", "0"],
+              "key %d: its key generation wrote the counter record of 0 (as this test computes it); the key loads, counter 0" % ki)
         if ki == 0 or not args.quick:
             out = cli.cmd("keygen %s %d 1" % (k["seed"], 20000))
             check(out[0] == "pk" and out[1] == k["pk"], "key %d: the same key in steps of 20,000 permutations, re-read from the store after every step (%s steps)" % (ki, out[5] if len(out) > 5 else "?"))
@@ -364,20 +369,39 @@ def main():
           % (f"{life + 1:,}", st[6]))
     restore_records()
     check(cli.cmd("init")[6] == str(n), "  the records put back: counter %d" % n)
-    # NOT DETECTED (README.md, "Not verified"): the whole counter ring erased. The key loads with its counter at
-    # zero, also when tags of the key are still in flash: the tags are not consulted (a tag with the counter at
-    # zero is also what a power cut after a key's first tag write leaves: tests/signer/faults.py).
+    # DETECTED since app 0.8.0 (it was "NOT DETECTED" in README.md, "Not verified"): the whole counter ring erased.
+    # A READY key always has a counter record (its key generation writes a record of 0), so a key without one does
+    # not load: LSF_LOAD_RING_SIGNED when a tag of it shows that it has signed, LSF_LOAD_RING when none does (a
+    # build without tags: always). Its P stays loaded: the seed is still compared. Nothing is signed (STORE).
     ring_pages = [cli.cmd("peek %d %d" % (lay["ring"] + i * PAGE, PAGE))[1] for i in range(32)]
     tag_bytes = bytes.fromhex(cli.cmd("peek %d %d" % (lay["tags"], lay["store"] - lay["tags"]))[1])
     ntags = sum(tag_bytes[32 * j + 30] == 0x7A for j in range(len(tag_bytes) // 32))
     cli.cmd("fill %d %d 0" % (lay["ring"], 32 * PAGE))
     st = cli.cmd("init")
-    check(st[2] == "2" and st[6] == "0" and (cm[0] == "0" or 1 <= ntags <= n),
-          "NOT DETECTED, as README.md says: the counter ring erased after %d signatures: the key loads with its counter at 0 "
-          "(%d tags of it are still in flash)" % (n, ntags))
+    out = cli.cmd("sign %s %d 0" % (k["sigs"][0]["m"], big))
+    sc = cli.cmd("seedcheck " + k["seed"])
+    check(st[2] == "0" and st[4] == ("4" if cm[0] == "1" else "3") and st[6] == "0" and out == ["err", "-3"]
+          and cli.cmd("pubkey") == ["err", "nokey"] and sc[:2] == ["seedcheck", "0"] and (cm[0] == "0" or 1 <= ntags <= n),
+          "the counter ring erased after %d signatures (%d tags of the key still in flash): no key (status %s, load error %s: %s), every "
+          "signature refused (LSF_ERR_STORE), no public key; the seed still checked against its P"
+          % (n, ntags, st[2], st[4], "LSF_LOAD_RING_SIGNED" if cm[0] == "1" else "LSF_LOAD_RING, a build without tags"))
     for i, page in enumerate(ring_pages):
         assert cli.cmd("put %s %d" % (page, lay["ring"] + i * PAGE)) == ["ok"]
-    check(cli.cmd("init")[6] == str(n), "  the ring put back: counter %d" % n)
+    check(cli.cmd("init")[2:7:2] == ["2", "0", str(n)], "  the ring put back: the key, counter %d" % n)
+    if cm[0] == "1":
+        # The ring and every tag erased: nothing in the store shows that the key has signed (what remains of the gap).
+        saved_tags = cli.cmd("peek %d %d" % (lay["tags"], lay["store"] - lay["tags"]))[1]
+        cli.cmd("fill %d %d 0" % (lay["ring"], 32 * PAGE))
+        cli.cmd("fill %d %d 0" % (lay["tags"], lay["store"] - lay["tags"]))
+        st = cli.cmd("init")
+        out = cli.cmd("sign %s %d 0" % (k["sigs"][0]["m"], big))
+        check(st[2:7:2] == ["0", "3", "0"] and out == ["err", "-3"],
+              "the counter ring and every tag erased: no key (LSF_LOAD_RING: nothing shows that it has signed), every signature refused")
+        for i, page in enumerate(ring_pages):
+            assert cli.cmd("put %s %d" % (page, lay["ring"] + i * PAGE)) == ["ok"]
+        for at in range(0, len(saved_tags) // 2, PAGE):
+            assert cli.cmd("put %s %d" % (saved_tags[2 * at:2 * at + 2 * PAGE], lay["tags"] + at)) == ["ok"]
+        check(cli.cmd("init")[2:7:2] == ["2", "0", str(n)], "  both put back: the key, counter %d" % n)
     # A damaged READY header after key generation, then the key generation resumed. The other header slot holds
     # the header written just before READY ("key generation, 36 pages done"): if the READY header is lost, the
     # app falls back to it, and a host can make it repeat the last unit of key generation. That unit must give

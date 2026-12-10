@@ -79,6 +79,19 @@ Work towards app 0.8.0, the full app of `doc/DESIGN.md`. The app itself is still
   scan-build while `main.c` does not link); nine more mutants (62 in all); `unit-tests/engine/test_engine_seed.c`
 - The application (`ledger-app/src/main.c`, 0.7.0's) no longer compiles against the engine's interface
   (`lsf_dev_sign_begin` takes the seed): from here to the shell of 0.8.0 the app does not build
+- Signing engine: key generation by leaves under the slice rule (`LSF_ATOM_KEYGEN`, `LSF_KG_OVER`), its last
+  unit in ten sub-steps whose progress is in RAM only; a power cut at any of its writes, or an abort, loses
+  at most the page in progress or the last unit, which resume. Key generation writes a counter record of 0
+  before its READY header (568,025 permutations and 209 page writes on an erased store). A READY key with no
+  valid counter record no longer loads with its counter at 0 (0.7.0 did): `LSF_LOAD_RING`, or
+  `LSF_LOAD_RING_SIGNED` when a tag of the key is valid; signing answers `LSF_ERR_STORE`, and a key
+  generation of a key that has signed and lost its counter record ends with `LSF_ERR_STORE` before it writes
+  anything more. `LSF_UNIT_MAX` is gone. `lsf_dev_t` is 7,240 bytes with the statistics (7,200 without)
+- `tests/signer`: key generation at every kind of budget against a model of the rule, a power cut at every
+  write of a key generation (`lsf_cli kgcut`), the counter record of 0, a lost counter in `check.py` and
+  `slices.py` (the erased ring, "NOT DETECTED" until now, is refused), the record of 0 written wrong in
+  `faults.py`, a 0.7.0 key that has not signed in `oldstore.py`; ten more mutants (72 in all);
+  `unit-tests/engine/test_engine_keygen.c`
 
 ### Removed
 

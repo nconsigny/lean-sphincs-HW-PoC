@@ -33,7 +33,8 @@ and its key generation is resumed (also when the only trace of a signature is a 
   - the top authentication path as it is copied into the signature (its first node, from the kept subtree,
     and its last, a surrogate: these two the verification before release refuses);
   - at key generation, the squeeze of the surrogates (either computation): the last unit refuses, and repeated
-    without the fault it gives the key of the vectors. (In every variant: this check has no flag.)
+    without the fault it gives the key of the vectors. (In every variant: this check has no flag.) The write of the
+    counter record of 0 lost or landed with a bit wrong: its read-back refuses; resumed, it is written again.
 
     --off          a build with every LSF_CM_* = 0: the same faults release signatures that verify
                    (the threat, shown on the signer itself: one top key signing two codewords), and a
@@ -189,6 +190,25 @@ def main():
         out = cli.cmd("kgstep %d" % BIG)
         check(res == ["kgresume", "1"] and out[:2] == ["kgstep", "0"] and cli.cmd("pubkey") == ["pk", k["pk"]] and cli.cmd("init")[2:7:4] == ["2", "0"],
               "  resumed with the seed, the last unit repeated without the fault (%s permutations): the public key of the vector, counter 0" % out[3])
+    # The counter record of 0 that key generation writes (its 144th write on an erased store: the begin's header,
+    # 36 pages and their headers, 37 pages of the subtree's upper levels and its last page, the 32 ring pages
+    # cleared), lost or landed with one bit wrong: its read-back refuses (STORE), no READY header; resumed, the
+    # last unit writes it again. (Signatures play no part: once, whatever --budget.)
+    if args.budget == BIG:
+        for mode, how in ((0, "lost"), (1, "landed with one bit wrong")):
+            cli.cmd("reset")
+            cli.cmd("wfault %d %d" % (1 + 2 * 36 + 37 + 1 + 32 + 1, mode))
+            out = cli.cmd("keygen %s %d 0" % (k["seed"], BIG))
+            hit = cli.cmd("wfault 0 0") == ["wfault", "0"]
+            st = cli.cmd("init")
+            res = cli.cmd("kgresume")
+            out2 = cli.cmd("kgstep %d" % BIG)
+            st2 = cli.cmd("init")
+            rec = cli.cmd("peek %d 34" % layout(cli)["ring"])[1]
+            check(hit and out == ["err", str(STORE)] and st[2:11:8] == ["1", "36"] and res == ["kgresume", "1"] and out2[:2] == ["kgstep", "0"]
+                  and st2[2:7:2] == ["2", "0", "0"] and rec[:8] == b"LSFC".hex() and cli.cmd("pubkey") == ["pk", k["pk"]],
+                  "key generation, the write of the counter record of 0 %s: refused (STORE) by its read-back, no key (the store says key "
+                  "generation, 36 pages done); resumed, the record is written again: the vector's key, counter 0" % how)
     cli.cmd("reset")
     out = cli.cmd("keygen %s %d 0" % (k["seed"], BIG))
     check(out[1] == k["pk"], "key 0 of the vectors")

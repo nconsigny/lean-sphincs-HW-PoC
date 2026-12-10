@@ -14,7 +14,8 @@ works. The older apps:
 0.5.0 and 0.6.0 with a store of 52,736 bytes (the kept subtree, the counter ring and the tags at other offsets
 than now). A 0.7.0 key has the scheme and the store layout of this signer: its counter ring and its tags are
 bound to the key, so a key generation here with the 0.7.0 key's own seed gives that key again and keeps its
-counter and its tags (the key has signed).
+counter and its tags (the key has signed). A 0.7.0 key that has not signed has no counter record (0.7.0 wrote
+none): made again here with its seed it gets its record of 0 (mode 'D').
 
 Each old signer is built natively from git (ledger-app/src/crypto and tests/signer/lsf_cli.c of its commit),
 makes vector key 0 of ITS vectors (checked: this is the old signer) and signs twice, and its store is copied,
@@ -75,8 +76,8 @@ def build_old(app, out):
 
 
 def old_stores(app, build):
-    """The stores an older app leaves: (with a key that has signed, with a key generation begun over it), its
-    vectors' key 0."""
+    """The stores an older app leaves: (with a key that has signed, with a key generation begun over it, with its
+    key just made: it has not signed), its vectors' key 0."""
     old_cli, old = build_old(app, build)
     ko = old["keys"][0]
     params = old.get("params", old)
@@ -86,6 +87,7 @@ def old_stores(app, build):
     o = Cli(old_cli, "")
     out = o.cmd("keygen %s %d 0" % (ko["seed"], BIG))
     ok = out[0] == "pk" and out[1] == ko["pk"]
+    unused = bytes.fromhex(o.cmd("peek 0 %d" % app["store"])[1])
     for sv in ko["sigs"][:2]:
         out = o.cmd("sign %s %d 0" % (sv["m"], BIG))
         ok = ok and out[0] == "sig" and out[1] == sv["sig"]
@@ -98,7 +100,7 @@ def old_stores(app, build):
     check(o.cmd("kgbegin %s" % old["keys"][1]["seed"]) == ["kgbegin", "1"] and o.cmd("init")[2] == "1", "  and a second store: a key generation begun over that key")
     begun = bytes.fromhex(o.cmd("peek 0 %d" % app["store"])[1])
     o.close()
-    return ready, begun, ko
+    return ready, begun, unused, ko
 
 
 def main():
@@ -146,7 +148,7 @@ def main():
               "  nothing is signed, no public key, no key generation to continue, no seed to check or to read; nothing more written")
 
     for app in OLD_APPS:
-        ready, begun, ko = old_stores(app, os.path.join(args.build, app["version"] + "-" + app["mode"]))
+        ready, begun, unused, ko = old_stores(app, os.path.join(args.build, app["version"] + "-" + app["mode"]))
         name = "a %s store (mode '%s')" % (app["version"], app["mode"])
         rest_bytes = store - app["store"]
         # A header of the old version relabelled version 4 (one byte changed), and also given this scheme's
@@ -180,6 +182,18 @@ def main():
               and out[-1] == ("3" if same else "1"),
               "  a signature of the old vector's message: verified by ref.py (5,646 bytes; %s)" % ("the old signature again, under the "
               "tag the old app wrote for its top leaf; counter 3" if same else "not the old signature; counter 1"))
+        if same and app["mode"] == "D":
+            # A 0.7.0 key that has not signed (its store has no counter record: 0.7.0 wrote none), made again with
+            # its seed: it gets its record of 0, and its counter is 0.
+            put(unused + bytes(rest_bytes))
+            st0 = c.cmd("init")
+            out = c.cmd("keygen %s %d 0" % (ko["seed"], BIG))
+            st = c.cmd("init")
+            slot0 = bytes.fromhex(c.cmd("peek %d 8" % layout(c)["ring"])[1])
+            check(st0[2] == "0" and out[0] == "pk" and out[1] == ko["pk"] and st[2:7:2] == ["2", "0", "0"]
+                  and slot0 == b"LSFC" + bytes(4),
+                  "key generation over %s whose key has not signed (no counter record), with that key's seed: the same key, "
+                  "and now its counter record of 0; counter 0" % name)
         # The same with a seed of this variant's vectors: its signatures byte for byte. (For 0.7.0, key 0 of
         # its vectors is this key 0: made again, with its counter and tags.)
         put(ready + bytes(rest_bytes))

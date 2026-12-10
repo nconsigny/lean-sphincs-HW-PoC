@@ -3,7 +3,8 @@
 a signature made in steps of any budget, approved at any time, is the signature of the vectors and costs the same
 permutations in every phase; no step does more than the slice rule allows (ledger-app/src/crypto/lsf_dev.h, "THE
 SLICE RULE"); and nothing of what is held back exists, and nothing is written, before the approval (lsf_dev.h,
-"THE APPROVAL AND WHAT IS HELD BACK").
+"THE APPROVAL AND WHAT IS HELD BACK"); key generation by leaves and sub-steps under the same rule, resumable after a
+power cut at any of its writes, and a key whose counter record is lost (doc/DESIGN.md 8.2).
 
     budgets        the budgets 0, 1, 12, 285, 500, 556, 570, 1,700, the app's own 60,000, three very large ones and
                    a budget drawn anew for every step: each gives the vector's signature byte for byte and the same
@@ -57,6 +58,23 @@ SLICE RULE"); and nothing of what is held back exists, and nothing is written, b
                    an error and after a new begin; one bit of it flipped, in the first or in the second
                    computation: refused (FAULT), nothing released, nothing written; its counters or the tree-hash
                    state's disturbed: refused at the next step, before any permutation
+    key generation on an erased store at the budgets 0, 1, 12, 285, 556, 570, 588, 1,150, 1,700, 15,465, 16,000,
+                   60,000 and in one step (--quick: 16,000), and with a budget drawn for every step: the vector's key,
+                   568,025 permutations and 209 writes, every step the units a model of the rule (written here from
+                   8.2) gives, none above max(budget + 30, 588); at 16,000 each step that starts a page completes it
+                   (15,465 units) and the one that starts the last unit ends it (at most 15,457); at 16,000 with a
+                   restart after every step (lsf_dev_init, lsf_dev_keygen_resume) the same; the counter record of 0
+                   in the ring; lsf_dev_abort wipes its progress; a power cut at every write after the begin
+                   (--quick: 14 of them, every kind), the write lost, landed or torn: after the store is read again
+                   it resumes (a seed one bit off, or another key's seed, refused: it never goes on under another
+                   seed) and gives the same store; the begin's write lost; a disturbed leaf, node, page, sub-step or
+                   record number: refused before any permutation, nothing written
+    counter lost   a READY key whose ring is erased: LSF_LOAD_RING when no tag of it is valid (also when its tags
+                   are erased too), LSF_LOAD_RING_SIGNED when one is; signing refused (LSF_ERR_STORE), no public
+                   key, the seed still checked; LSF_LOAD_RING made again gets its record of 0; a key that has
+                   signed: its key generation ends with LSF_ERR_STORE in the first step of sub-step 5, the ring, the
+                   tags and both header slots as they were at its start; a key that has signed made again keeps
+                   its ring and tags byte for byte and its counter, also after a power cut at its writes
 
     env/venv/bin/python -I tests/signer/slices.py --cli PATH [--run "qemu-arm -cpu cortex-m33"] [--quick] [--sweep N] [--jobs J]
 """
@@ -71,7 +89,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import refx  # noqa: E402
-from check import Cli, check, finish, layout  # noqa: E402
+from check import HDR_BYTES, HDR_DATA, PAGE, Cli, check, finish, hdr_check, layout, ring_record  # noqa: E402
 
 ref = refx.ref
 RUN_OVER, ATOM_PRE, ATOM_POST, WRITE_COST = 14, 556, 865, 15    # lsf_dev.h
@@ -278,6 +296,417 @@ def sweep_worker(args, k, sv, budgets, first_budgets):
                 over = max([over] + [x - b for x in (s.pre, s.post) if x > ATOM_POST])
     cli.close()
     return bad, len(budgets) + len(first_budgets), over
+
+
+# ---- Key generation (lsf_dev.h, "The sub-steps of a key generation"; doc/DESIGN.md 8.2) ----
+
+KG_OVER, ATOM_KEYGEN = 30, 588                      # lsf_dev.h
+KG_PAGES, NODES_PER_PG, KEPT, NODES, TREE_PAGES, RING_SLOTS, TAG_PAGES = 36, 28, 1024, 2047, 74, 32, 64
+KG_BEGIN = (4, 1)                                   # the begin: P (1), the header (3); one write
+KG_PERMS, KG_WRITES = 568025, 209                   # on an erased store (doc/DESIGN.md 8.1)
+KG_SUBS = ["leaves", "nodes", "seal", "check", "signed", "ring", "record0", "tags", "tags back", "ready"]   # 1 .. 10
+
+
+def kg_bound(budget):
+    """The most units one step of key generation of this budget may do."""
+    return max(max(budget, 1) + KG_OVER, ATOM_KEYGEN)
+
+
+def kg_segments(tags=True):
+    """The sub-steps of a key generation on an erased store after its begin, in order: ("whole", units, the size
+    the rule takes) or ("run", [the units of each item]). Written here from 8.2, not from the signer."""
+    seq = []
+    for _ in range(KG_PAGES):                                     # 28 leaves, the last with the page and the header
+        seq += [("whole", LEAF_PERMS, LEAF_PERMS)] * (NODES_PER_PG - 1) + [("whole", ATOM_KEYGEN, ATOM_KEYGEN)]
+    seq += [("whole", LEAF_PERMS, LEAF_PERMS)] * (KEPT - KG_PAGES * NODES_PER_PG)              # 1: leaves 1,008 .. 1,023
+    seq.append(("run", [1 + (4 + WRITE_COST if g % NODES_PER_PG == 0 else 0) for g in range(KEPT, NODES)]))   # 2
+    seq.append(("whole", 4 + 20 + WRITE_COST, 4 + 20 + WRITE_COST))                         # 3
+    seq.append(("run", [4] * TREE_PAGES))                                                    # 4
+    seq.append(("run", [0] * (RING_SLOTS + (KEPT if tags else 0))))                          # 5: no check on an erased store
+    seq.append(("run", [WRITE_COST] * RING_SLOTS))                                           # 6
+    seq.append(("whole", 2 + WRITE_COST, 2 + WRITE_COST))                                    # 7
+    seq.append(("run", [(16 if tags else 0) + WRITE_COST] * TAG_PAGES))                      # 8
+    if tags:
+        seq.append(("run", [1] * KEPT))                                                      # 9
+    seq.append(("whole", 3 + 1 + WRITE_COST, RING_SLOTS + 3 + WRITE_COST))                   # 10
+    return seq
+
+
+def kg_model(seq, budget_of):
+    """The units of each call of lsf_dev_keygen_step over the sub-steps `seq`, the n-th call with the budget
+    budget_of(n): the slice rule as lsf_dev.h states it."""
+    steps, si, ii, n = [], 0, 0, 0
+    while si < len(seq):
+        b, done = max(budget_of(n), 1), 0
+        while si < len(seq) and done < b:
+            if seq[si][0] == "whole":
+                _, units, size = seq[si]
+                if done != 0 and done + size > b:
+                    break
+                done, si = done + units, si + 1
+            else:
+                costs, limit, ru = seq[si][1], b - done, 0
+                while True:
+                    ru, ii = ru + costs[ii], ii + 1
+                    if ii >= len(costs) or ru >= limit:
+                        break
+                done += ru
+                if ii == len(costs):
+                    si, ii = si + 1, 0
+        steps.append(done)
+        n += 1
+    return steps
+
+
+class Kg:
+    """The answer of keygen or keygenr."""
+
+    def __init__(self, out):
+        self.ok = out[0] == "pk"
+        self.pk = out[1] if self.ok else None
+        self.err = " ".join(out)[:60] if not self.ok else ""
+        if self.ok:
+            self.perms, self.steps, self.units, self.writes, self.largest, self.last = (int(out[i]) for i in (3, 5, 7, 9, 11, 13))
+            self.trace = [tuple(map(int, x.split(":"))) for x in out[out.index("trace") + 1:]] if "trace" in out else None
+
+
+def dump(cli):
+    """The whole store."""
+    return bytes.fromhex(cli.cmd("peek 0 %d" % layout(cli)["store"])[1])
+
+
+def load(cli, image):
+    """The store set to `image`, page by page (follow it with `init`)."""
+    for at in range(0, len(image), PAGE):
+        assert cli.cmd("put %s %d" % (image[at:at + PAGE].hex(), at)) == ["ok"]
+
+
+def newest_header(image):
+    """The newest valid header of a store image (its 272 bytes), or None."""
+    best = None
+    for at in (0, PAGE):
+        h = image[at:at + HDR_BYTES]
+        if h[:4] == b"LSF1" and hdr_check(h) == h[HDR_DATA:]:
+            if best is None or int.from_bytes(h[8:12], "little") > int.from_bytes(best[8:12], "little"):
+                best = h
+    return best
+
+
+def same_key_store(image, ref_image):
+    """True if a store holds what the reference store holds: the kept subtree, the ring and the tags byte for byte,
+    and a newest valid header with the same fields but its sequence number and its check."""
+    h, r = newest_header(image), newest_header(ref_image)
+    return (h is not None and r is not None and image[2 * PAGE:] == ref_image[2 * PAGE:]
+            and h[:8] == r[:8] and h[12:HDR_DATA] == r[12:HDR_DATA])
+
+
+def kg_images(cli, seed, budget):
+    """A key generation over the store as it is, in steps of `budget` (16,000: each ends at a page's end): the store
+    after the begin and after each of the 36 pages (37 images, index = pages done), and at the end; the answer of
+    the last step. The answer is that of a step that did not end where it should, and no image."""
+    images = []
+    out = cli.cmd("kgbegin " + seed)
+    if out != ["kgbegin", "1"]:
+        return None, None, out
+    images.append(dump(cli))
+    for p in range(KG_PAGES):
+        out = cli.cmd("kgstep %d" % budget)
+        if out[:2] != ["kgstep", "1"] or cli.cmd("kgstate")[4:7:2] != [str(p + 1), "0"]:
+            return None, None, out
+        images.append(dump(cli))
+    out = cli.cmd("kgstep %d" % BIG)
+    return images, dump(cli), out
+
+
+def one_cut(cli, images, final, seed, other, n, mode, budget, pk, count="0"):
+    """The key generation resumed after a power cut at its n-th write after the begin (1 .. 208 on an erased store;
+    mode 0 lost, 1 landed, 2 torn), from the image of the pages done before it (images[pages]). What is wrong, or
+    "". The key must then load with this counter."""
+    base = min((n - 1) // 2, KG_PAGES)
+    load(cli, images[base])
+    st = cli.cmd("init")
+    if st[2] != "1" or cli.cmd("kgresume " + seed) != ["kgresume", "1"]:
+        return "the image of %d pages does not resume (%s)" % (base, " ".join(st))
+    out = cli.cmd("kgcut %d %d %d" % (budget, n - 2 * base, mode))
+    if out[3] != "1":
+        return "no cut (%s)" % " ".join(out)
+    st = cli.cmd("init")
+    if st[2] == "1":
+        res = [cli.cmd("kgresume " + other), cli.cmd("kgresume " + seed)]
+        if res != [["kgresume", "-7"], ["kgresume", "1"]]:
+            return "resumed: %s" % res
+        out = cli.cmd("kgstep %d" % BIG)
+        if out[:2] != ["kgstep", "0"]:
+            return "the resumed key generation: %s" % " ".join(out[:2])
+        st = cli.cmd("init")
+    if st[2:7:2] != ["2", "0", count] or cli.cmd("pubkey") != ["pk", pk]:
+        return "after the resume: %s, %s" % (" ".join(st), cli.cmd("pubkey")[:1])
+    if not same_key_store(dump(cli), final):
+        return "the store differs from the one key generation without a cut"
+    return ""
+
+
+def cut_worker(args, seed, other, pk, cuts):
+    """A process of its own: the reference key generation of the seed on an erased store, then each cut (n, mode,
+    budget) of `cuts`; returns [(n, mode, budget, what is wrong)] for the bad ones."""
+    cli = Cli(args.cli, args.run)
+    cli.cmd("reset")
+    images, final, out = kg_images(cli, seed, 16000)
+    if images is None or out[:2] != ["kgstep", "0"]:
+        cli.close()
+        return [(0, 0, 0, "the reference key generation: %s" % " ".join(out[:2]))]
+    bad = cuts_at(cli, images, final, seed, other, pk, cuts)
+    cli.close()
+    return bad
+
+
+def cuts_at(cli, images, final, seed, other, pk, cuts, count="0"):
+    """one_cut for each (n, mode, budget) of `cuts`: [(n, mode, budget, what is wrong)] for the bad ones."""
+    bad = []
+    for n, mode, budget in cuts:
+        why = one_cut(cli, images, final, seed, other, n, mode, budget, pk, count)
+        if why:
+            bad.append((n, mode, budget, why))
+    return bad
+
+
+def keygen_rows(cli, args, rnd, v, tags):
+    """The rows "key generation" and "counter lost" (doc/DESIGN.md 12.1) and the slice rule of key generation."""
+    k, k1 = v["keys"][0], v["keys"][1]
+    seed, other = k["seed"], "%02x%s" % (int(k["seed"][:2], 16) ^ 0x10, k["seed"][2:])
+    P, root = bytes.fromhex(k["P"]), bytes.fromhex(k["root"])
+    lay = layout(cli)
+    seq = kg_segments(tags)
+    units = KG_BEGIN[0] + WRITE_COST * KG_BEGIN[1] + sum(x[1] if x[0] == "whole" else sum(x[1]) for x in seq)
+    check(units == KG_PERMS + WRITE_COST * KG_WRITES or not tags,
+          "key generation: the model of its sub-steps (8.2) has %s units with the begin: %s permutations and %d page writes"
+          % (f"{units:,}", f"{KG_PERMS:,}", KG_WRITES))
+
+    def keygen(budget, restart=0, seed_=seed):
+        cli.cmd("reset")
+        return Kg(cli.cmd("keygen %s %d %d" % (seed_, budget, restart)))
+
+    def verdict(g, budget, model):
+        bad = []
+        if not g.ok or g.pk != k["pk"]:
+            return ["no key (%s)" % g.err]
+        if tags and (g.perms, g.writes) != (KG_PERMS, KG_WRITES):
+            bad.append("%d permutations, %d writes" % (g.perms, g.writes))
+        if g.units != g.perms + WRITE_COST * g.writes:
+            bad.append("units %d" % g.units)
+        if budget is not None and g.largest > kg_bound(budget):
+            bad.append("a step of %d units (the bound %d)" % (g.largest, kg_bound(budget)))
+        if model is not None and (g.steps - 1, g.largest, g.last, g.units - KG_BEGIN[0] - WRITE_COST * KG_BEGIN[1]) != (len(model), max(model), model[-1], sum(model)):
+            bad.append("%d steps, the largest %d, the last %d; the model: %d, %d, %d" % (g.steps - 1, g.largest, g.last, len(model), max(model), model[-1]))
+        return bad
+
+    # budgets: the vector's key, the same permutations and writes, the steps of the model, the bound.
+    budgets = [16000] if args.quick else [0, 1, 12, 285, 556, 570, 588, 1150, 1700, 15465, 16000, 60000, BIG]
+    for b in budgets:
+        g = keygen(b)
+        bad = verdict(g, b, kg_model(seq, lambda n: b))
+        check(not bad, "key generation at budget %s on an erased store: the vector's key, %s permutations and %s writes, %s steps as the model "
+              "of the rule gives them, at most %s units a step (the bound %s)%s"
+              % (f"{b:,}", f"{g.perms:,}" if g.ok else "-", g.writes if g.ok else "-", f"{g.steps - 1:,}" if g.ok else "-",
+                 f"{g.largest:,}" if g.ok else "-", f"{kg_bound(b):,}", "" if not bad else " [" + "; ".join(bad) + "]"))
+        if b == 16000 and g.ok:
+            check(g.steps - 1 == KG_PAGES + 1 and g.largest == 15465 and g.last <= 15457,
+                  "  at 16,000: each of the 36 steps that starts at a page's first leaf completes that page (15,465 units), the one that starts "
+                  "the last unit ends it (%s units, at most 15,457)" % f"{g.last:,}")
+    for mx in ([2000] if args.quick else [600, 2000, 20000]):
+        rs = rnd.randrange(1, 1 << 31)
+        cli.cmd("reset")
+        g = Kg(cli.cmd("keygenr %s %d %d" % (seed, rs, mx)))
+        model = kg_model(seq, lambda n: g.trace[n][0] if n < len(g.trace) else 0) if g.ok else None
+        bad = verdict(g, None, None) + ([] if not g.ok or [u for _, u in g.trace] == model else ["the steps differ from the model"])
+        bad += [] if not g.ok or all(u <= kg_bound(b) for b, u in g.trace) else ["a step above its bound"]
+        check(not bad, "key generation with a budget drawn from 0 .. %s for each step (seed %d): the vector's key, the same permutations, each "
+              "step the units the model gives (%s steps)%s" % (f"{mx:,}", rs, f"{len(g.trace):,}" if g.ok else "-", "" if not bad else " [" + "; ".join(bad) + "]"))
+    g = keygen(16000, 1)
+    bad = verdict(g, 16000, kg_model(seq, lambda n: 16000))
+    check(not bad, "key generation at 16,000 with a restart after every step (lsf_dev_init, then lsf_dev_keygen_resume with the seed): the "
+          "vector's key, nothing computed twice (%s permutations)%s" % (f"{g.perms:,}" if g.ok else "-", "" if not bad else " [" + "; ".join(bad) + "]"))
+    ring = bytes.fromhex(cli.cmd("peek %d %d" % (lay["ring"], RING_SLOTS * PAGE))[1])
+    slot, rec = ring_record(P, root, 0)
+    st = cli.cmd("init")
+    check(slot == 0 and ring[:len(rec)] == rec and not any(ring[len(rec):]) and st[2:7:2] == ["2", "0", "0"],
+          "the counter record of 0 is in the ring (slot 0, as this test computes it), and nothing else; the key loads, counter 0")
+
+    # abort during a key generation: its progress is wiped with the operation; it resumes at the page's first leaf.
+    cli.cmd("reset")
+    r = [cli.cmd("kgbegin " + seed), cli.cmd("kgstep 1000")[:2], cli.cmd("kgstate")]
+    out = cli.cmd("abort")
+    z, kgs = cli.cmd("opzero"), cli.cmd("kgstate")
+    res = [cli.cmd("kgresume " + seed), cli.cmd("kgstate")]
+    check(r[0] == ["kgbegin", "1"] and r[1] == ["kgstep", "1"] and r[2][6] == "1" and out == ["ok"] and z == ["opzero", "1", "op", str(OP_NONE)]
+          and kgs[2::2] == ["0"] * 6 and res[0] == ["kgresume", "1"] and res[1][2:7:2] == ["1", "0", "0"],
+          "lsf_dev_abort after one leaf of a key generation: its progress (leaf, sub-step, item) is wiped with the operation; resumed, it "
+          "starts again at the page's first leaf")
+
+    # Power cuts: the store after the begin and after each page, and the key; then a cut at a write, the store read
+    # again, the key generation resumed (a seed one bit off is refused) and finished: the same store, but the
+    # headers' sequence numbers. The quick run takes writes of the last page and of every sub-step of the last
+    # unit, in each of the three ways; the full run every write, each way, in parallel processes.
+    cli.cmd("reset")
+    images, final, out = kg_images(cli, seed, 16000)
+    check(images is not None and out[:2] == ["kgstep", "0"] and cli.cmd("pubkey") == ["pk", k["pk"]],
+          "key generation in steps of 16,000, each the page it starts, the store kept after the begin and after each page: the vector's key")
+    if images is None:
+        return
+    if args.quick:
+        cuts = [(71, 0, 1150), (72, 2, 1150), (73, 1, 1150), (109, 0, 557), (110, 2, 16000), (111, 1, 1150), (142, 0, 1150),
+                (143, 0, 1150), (143, 2, 16000), (144, 1, 1150), (207, 2, 1150), (208, 0, 1150), (208, 2, 557), (208, 1, 1150)]
+        bad = cuts_at(cli, images, final, seed, other, k["pk"], cuts)
+    else:
+        allc = [(n, mode, (1150, 16000, 557)[(n + mode) % 3]) for n in range(1, KG_WRITES) for mode in (0, 1, 2)]
+        jobs = max(1, args.jobs)
+        with concurrent.futures.ProcessPoolExecutor(jobs) as ex:
+            parts = list(ex.map(cut_worker, [args] * jobs, [seed] * jobs, [other] * jobs, [k["pk"]] * jobs, [allc[i::jobs] for i in range(jobs)]))
+        bad = [x for part in parts for x in part]
+        cuts = allc
+    check(not bad, "a power cut at %d writes of a key generation (%s), the write lost, landed or torn: after the store is "
+          "read again the key generation resumes (a seed one bit off: LSF_ERR_SEED) and ends with the vector's key, counter 0, the subtree, "
+          "the ring and the tags byte for byte those of a key generation without a cut%s"
+          % (len(cuts), "every write after the begin, each way" if not args.quick else "the last page, its header, and every kind of write "
+             "of the last unit", "" if not bad else " [" + "; ".join("write %d mode %d budget %d: %s" % x for x in bad[:4]) + "]"))
+    # the begin's own write lost: no key generation was begun; it is begun again.
+    cli.cmd("reset")
+    cli.cmd("wfault 1 0")
+    r0 = cli.cmd("kgbegin " + seed)
+    st = cli.cmd("init")
+    r1 = cli.cmd("kgbegin " + seed)
+    check(r0 == ["kgbegin", "1"] and cli.cmd("wfault 0 0") == ["wfault", "0"] and st[2] == "0" and r1 == ["kgbegin", "1"]
+          and cli.cmd("init")[2:11:8] == ["1", "0"],
+          "the begin's header write lost: the store has no key generation (status 0); it is begun again (status 1, 0 pages)")
+
+    # A key generation can never go on under another seed: resumed after a restart with another key's seed, refused.
+    cli.cmd("reset")
+    cli.cmd("kgbegin " + seed)
+    cli.cmd("kgstep 16000")
+    cli.cmd("init")
+    check(cli.cmd("kgresume " + k1["seed"]) == ["kgresume", "-7"] and cli.cmd("kgstep %d" % BIG)[:2] == ["kgstep", str(SEQUENCE)]
+          and cli.cmd("kgresume " + seed) == ["kgresume", "1"],
+          "a key generation interrupted after its first page: resumed with the seed of another key (vector key 1), refused (LSF_ERR_SEED), "
+          "and no step runs; with its own seed, taken")
+
+    # A disturbed progress number: refused (FAULT) before it addresses anything, nothing written; resumable.
+    for name, sub, step, what, bit in (("the leaf of a page (1 made 33)", 0, True, "kgleaf", 5), ("the node of sub-step 2", 2, True, "kgitem", 12),
+                                       ("the page of sub-step 4", 4, True, "kgitem", 7), ("the sub-step (5 made 13)", 5, False, "kgsub", 3),
+                                       ("the sub-step (8 made 24)", 8, False, "kgsub", 4), ("the record of sub-step 9", 9, True, "kgitem", 11)):
+        if sub == 9 and not tags:
+            continue
+        load(cli, images[0 if sub == 0 else KG_PAGES])
+        cli.cmd("init")
+        cli.cmd("kgresume " + seed)
+        if sub:
+            cli.cmd("kgstep 1 %d" % sub)
+        if step:
+            cli.cmd("kgstep %d" % (1000 if sub == 0 else 1))
+        before = cli.cmd("kgstate")
+        w0 = cli.cmd("storesum")
+        cli.cmd("flip %s %d" % (what, bit))
+        out = cli.cmd("kgstep %d" % BIG)
+        w1 = cli.cmd("storesum")
+        z = cli.cmd("opzero")
+        st = cli.cmd("init")
+        res = [cli.cmd("kgresume " + seed), cli.cmd("kgstate")]
+        check(int(before[8]) == sub and out[:2] == ["kgstep", str(FAULT)] and out[3] == "0" and w0 == w1 and z[1] == "1" and st[2] == "1"
+              and res[0] == ["kgresume", "1"] and res[1][4:7:2] == [st[10], "0"],
+              "key generation, %s disturbed (bit %d): refused (FAULT) before any permutation, nothing written, its state wiped; it resumes "
+              "at its page (%s pages done)" % (name, bit, st[10]))
+
+    # COUNTER LOST (8.2): a READY key whose ring holds no valid record of it.
+    cli.cmd("reset")
+    g = Kg(cli.cmd("keygen %s %d 0" % (seed, BIG)))
+    ready = dump(cli)
+    sv = v["keys"][0]["sigs"][0]
+    s1 = Sig(cli.cmd("sign %s %d 0" % (sv["m"], BIG)))
+    signed = dump(cli)
+    ring_at, tags_at, end = lay["ring"], lay["tags"], lay["store"]
+    check(g.ok and s1.ok and s1.count == 1, "key 0 made, and one signature (counter 1)")
+
+    def lost(image, also_tags=False):
+        load(cli, image)
+        cli.cmd("fill %d %d 0" % (ring_at, RING_SLOTS * PAGE))
+        if also_tags:
+            cli.cmd("fill %d %d 0" % (tags_at, end - tags_at))
+        return cli.cmd("init")
+
+    def refused():
+        """What a key without a counter record answers: signing (LSF_ERR_STORE), the public key, the seed check."""
+        return (Sig(cli.cmd("sign %s %d 0" % (sv["m"], BIG))).err, cli.cmd("pubkey")[:2], cli.cmd("seedcheck " + seed)[:4],
+                cli.cmd("seedcheck " + other)[1])
+
+    want_refused = (-3, ["err", "nokey"], ["seedcheck", "0", "perms", "1"], "-7")
+    st = lost(ready)
+    r = refused()
+    g2 = Kg(cli.cmd("keygen %s %d 0" % (seed, BIG)))
+    st2 = cli.cmd("init")
+    ring = bytes.fromhex(cli.cmd("peek %d %d" % (ring_at, len(rec)))[1])
+    check(st[2:7:2] == ["0", "3", "0"] and r == want_refused and g2.ok and g2.pk == k["pk"] and st2[2:7:2] == ["2", "0", "0"] and ring == rec,
+          "the ring of a key that has not signed erased: no key (LSF_LOAD_RING; status %s, load error %s); signing refused (LSF_ERR_STORE), no "
+          "public key, the seed still checked (1 permutation; another seed LSF_ERR_SEED); a key generation gives it a record of 0 (%s "
+          "permutations): ready, counter 0" % (st[2], st[4], f"{g2.perms:,}" if g2.ok else "-"))
+    st = lost(signed, True)
+    check(st[2:7:2] == ["0", "3", "0"] and refused() == want_refused,
+          "the ring AND the tags of a key that has signed erased: LSF_LOAD_RING, as a key that never signed (what remains of the gap, 8.2)")
+    st = lost(signed)
+    r = refused()
+    check(st[2:7:2] == ["0", "4" if tags else "3", "0"] and r == want_refused,
+          "the ring of a key that has signed erased, its tag in flash: no key (%s: load error %s); signing refused (LSF_ERR_STORE), no public "
+          "key, the seed still checked" % ("LSF_LOAD_RING_SIGNED" if tags else "LSF_LOAD_RING, a build without tags", st[4]))
+    if tags:
+        # Its key generation, begun (the engine allows it; the application does not offer it), reaches sub-step 5 and
+        # ends there with LSF_ERR_STORE: the ring, the tags and both header slots as they were at the start of
+        # that sub-step, no READY header. From the store of the 36 pages of that key with the ring erased and its
+        # tags, which is what the begin and the pages leave over it.
+        check(cli.cmd("kgbegin " + seed) == ["kgbegin", "1"], "  a key generation can be begun over it")
+        image = images[KG_PAGES][:ring_at] + bytes(RING_SLOTS * PAGE) + signed[tags_at:]
+        load(cli, image)
+        st = cli.cmd("init")
+        res = cli.cmd("kgresume " + seed)
+        out5 = cli.cmd("kgstep 1 5")
+        at5 = dump(cli)
+        out = cli.cmd("kgstep 1")
+        after = dump(cli)
+        st2 = cli.cmd("init")
+        res2 = [cli.cmd("kgresume " + seed), cli.cmd("kgstep %d" % BIG)[:2]]
+        check(st[2] == "1" and res == ["kgresume", "1"] and out5[:2] == ["kgstep", "1"] and out5[-3] == "5" and out[:2] == ["kgstep", "-3"]
+              and after == at5 and st2[2:11:8] == ["1", "36"] and res2 == [["kgresume", "1"], ["kgstep", "-3"]],
+              "  its last unit ends with LSF_ERR_STORE in the first step of sub-step 5 (budget 1): the ring, the tags and both header slots "
+              "as at the start of that sub-step, no READY header (status 1, 36 pages); resumed, refused again")
+    # Making again a key that has signed keeps its ring and its tags byte for byte, and its counter.
+    image = images[KG_PAGES][:ring_at] + signed[ring_at:]
+    load(cli, image)
+    cli.cmd("init")
+    cli.cmd("kgresume " + seed)
+    out = cli.cmd("kgstep %d" % BIG)
+    now = dump(cli)
+    st = cli.cmd("init")
+    check(out[:2] == ["kgstep", "0"] and now[ring_at:] == signed[ring_at:] and st[2:7:2] == ["2", "0", "1"] and cli.cmd("pubkey") == ["pk", k["pk"]],
+          "a key that has signed (counter 1, its tag) made again (its last unit, %s permutations): its ring and its tags byte for byte as they "
+          "were, counter 1" % out[3])
+    if not args.quick:
+        load(cli, signed)
+        cli.cmd("init")
+        g3 = Kg(cli.cmd("keygen %s %d 0" % (seed, 1150)))
+        now = dump(cli)
+        check(g3.ok and g3.pk == k["pk"] and now[ring_at:] == signed[ring_at:] and cli.cmd("init")[6] == "1",
+              "  the same from its begin, in steps of 1,150: ring and tags byte for byte, counter 1 (%s permutations, %s writes)"
+              % (f"{g3.perms:,}" if g3.ok else "-", g3.writes if g3.ok else "-"))
+    # Power cuts while it is made again: its READY header lost or torn, a page of its subtree; it keeps all.
+    images2 = {KG_PAGES: image}
+    cuts2 = [(73, 0, 1150), (110, 2, 1150), (111, 0, 1150), (111, 2, 16000)] if args.quick else [(n, m, 1150) for n in range(73, 112) for m in (0, 1, 2)]
+    load(cli, image)
+    cli.cmd("init")
+    cli.cmd("kgresume " + seed)
+    cli.cmd("kgstep %d" % BIG)
+    final2 = dump(cli)
+    bad = cuts_at(cli, images2, final2, seed, other, k["pk"], cuts2, "1")
+    check(not bad and final2[ring_at:] == signed[ring_at:],
+          "a power cut at %d writes of the last unit of a key that has signed (a subtree page, the READY header; lost, landed or "
+          "torn): resumed, the same key, its ring and tags byte for byte, counter 1%s"
+          % (len(cuts2), "" if not bad else " [" + "; ".join("write %d mode %d: %s" % (x[0], x[1], x[3]) for x in bad[:4]) + "]"))
 
 
 def main():
@@ -788,16 +1217,6 @@ def main():
           % ("" if kept else "and the seed "))
     cli.cmd("seed " + k["seed"])                                    # the host seed, for a build that keeps none: key 0 again
 
-    if not args.quick:
-        # key generation at the same budgets: the vector's key, one total.
-        totals = []
-        for b in BUDGETS + [BIG]:
-            cli.cmd("reset")
-            out = cli.cmd("keygen %s %d 0" % (k["seed"], b))
-            totals.append((out[0] == "pk" and out[1] == k["pk"], out[3] if out[0] == "pk" else "-"))
-        check(all(ok for ok, _ in totals) and len(set(t for _, t in totals)) == 1,
-              "key generation on an erased store at the budgets %s and in one step: the vector's key, %s permutations each time"
-              % (BUDGETS, " / ".join(sorted(set(t for _, t in totals)))))
     # held back, for every signature of the vectors: each key's four messages (the first two are first signatures
     # of their top leaves), in steps of another budget each.
     for ki, key in enumerate(v["keys"] if not args.quick else v["keys"][:1]):
@@ -827,6 +1246,8 @@ def main():
               "before the approval (the bound: %d) and %s after it (%d)%s"
               % (f"{b:,}", f"{s.steps - 1:,}" if s.ok else "-", s.pre if s.ok else "-", bound(b, False), s.post if s.ok else "-", bound(b, True),
                  "" if not wrong else " [" + "; ".join(wrong) + "]"))
+    # Key generation: its slices, power cuts, a lost counter.
+    keygen_rows(cli, args, rnd, v, tags)
     cli.close()
     return finish()
 

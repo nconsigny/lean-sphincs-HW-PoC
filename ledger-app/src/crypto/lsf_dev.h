@@ -23,10 +23,14 @@
 //   55,296       the top-layer tags: 64 pages of 16 records of 32 bytes, one record per kept top leaf
 //   88,064       end (LSF_STORE_BYTES)
 // The ring and the tags are bound to the key (its P and root). The last unit of a key generation sets
-// them up for the key it has computed: the counter at zero, every tag empty. If they are already that
+// them up for the key it has computed: a counter record of 0, every tag empty. If they are already that
 // key's and show that it has signed (its READY header was lost and the key generation is resumed from
 // the header before it, or the key is made again from its seed), they are kept: a key's counter and
-// tags are never cleared by generating that key.
+// tags are never cleared by generating that key. A READY header promises a counter record: a key whose
+// ring holds no valid record of it does not load (LSF_LOAD_RING, or LSF_LOAD_RING_SIGNED when a tag of it
+// shows that it has signed), and a key generation of a key that has signed and whose ring holds no valid
+// record of it is refused before anything is written (LSF_ERR_STORE): making it again cannot give it a
+// counter.
 //
 // Fault countermeasures (each a compile-time flag, 1 by default; README.md, "Fault countermeasures").
 // In this profile one-time keys sign more than once: a kept top key signs the root of its middle tree
@@ -248,14 +252,17 @@ LSF_STATIC_ASSERT(LSF_RUN_OVER == 1u + LSF_A + LSF_PERMS_FORS_KEY,
 LSF_STATIC_ASSERT(LSF_ATOM_PRE == LSF_PERMS_LEAF + LSF_H0 && LSF_ATOM_PRE == LSF_PERMS_LEAF + LSF_H1,
                   a_lower_tree_leaf_completes_at_most_5_nodes);
 
-// THE SLICE RULE of lsf_dev_sign_step. A call runs sub-steps (below) and counts what they do in `done`
-// (units). A RUN (walk digests, counters, FORS leaves) is given the limit
+// THE SLICE RULE, the same for lsf_dev_sign_step and lsf_dev_keygen_step. A call runs sub-steps (below) and
+// counts what they do in `done` (units). A RUN (walk digests, counters, FORS leaves, the nodes, checks and
+// records of key generation's tail) is given the limit
 //     budget > done ? budget - done : 1          (a saturating subtraction: it cannot wrap)
-// and stops at it. A WHOLE sub-step (a one-time key, TOP, VERIFY) is started only as the first sub-step of
-// the call, or if done + its size <= budget. The call ends with LSF_MORE as soon as done >= budget or the
-// next whole sub-step does not fit. A budget of 0 is taken as 1. Hence one call does at most
+// and stops at it. A WHOLE sub-step (a one-time key, TOP, VERIFY, a leaf of key generation) is started only as
+// the first sub-step of the call, or if done + its size <= budget. The call ends with LSF_MORE as soon as
+// done >= budget or the next whole sub-step does not fit. A budget of 0 is taken as 1. Hence one call does at
+// most
 //     max(budget + LSF_RUN_OVER, LSF_ATOM_PRE)    units before approval,
-//     max(budget + LSF_RUN_OVER, LSF_ATOM_POST)   units after approval
+//     max(budget + LSF_RUN_OVER, LSF_ATOM_POST)   units after approval,
+//     max(budget + LSF_KG_OVER,  LSF_ATOM_KEYGEN) units in key generation
 // (a call made while the signature is not approved runs none of R_OPEN, TOP and VERIFY).
 // No state of a secrets call is derived again when a run resumes: NOTHING COMPUTED, AND NO PERM COUNT,
 // DEPENDS ON THE BUDGETS. The stack is scrubbed (LSF_SCRUB_BYTES) at the end of every call.
@@ -286,14 +293,35 @@ LSF_STATIC_ASSERT(LSF_ATOM_PRE == LSF_PERMS_LEAF + LSF_H0 && LSF_ATOM_PRE == LSF
 // middle tree's only at a top leaf's first signature), then for the top layer COUNTER, RECHECK; then, and only
 // once the signature is approved, R_OPEN, TOP, VERIFY.
 //
-// lsf_dev_keygen_step does whole units and ends with the first unit that reaches its budget (so it always does
-// one unit, and passes the budget by less than one unit): a page of 28 leaves (LSF_UNIT_MAX = 15,435
-// permutations: 28 one-time keys of 551, the page's check, the header's) or the last unit.
+// The sub-steps of a key generation (doc/DESIGN.md 8.2), in the order they run. Their progress is in RAM only
+// (kg_leaf, kg_sub, kg_item, kg_flags): a power cut, lsf_dev_abort or an error loses the page in progress, or
+// the last unit, which is then done again from its start (every sub-step can be repeated).
+//   a page, 36 times whole    its 28 leaves, one a sub-step: a one-time key of the top tree, 551 perms, into the
+//                             page buffer; the 28th also seals and writes the page and the header "kg_pages + 1
+//                             pages done" (7 perms, two page writes: LSF_ATOM_KEYGEN = 588 units)
+//   then THE LAST UNIT:
+//    1  leaves 1,008 to 1,023                                   whole, each     551
+//    2  the 1,023 nodes above the leaves; a page sealed and     run             1 a node, 4 a page; 37 writes
+//       written when it is full
+//    3  the last page sealed; the surrogates and the root,      whole           4 + 20; 1 write
+//       then both again, compared
+//    4  the 74 pages read back and checked                      run             4 a page
+//    5  has the key signed? the 32 ring slots, then (only if    run             0 on an erased store; at most
+//       no record above 0 is found) the 1,024 tag kinds; a                      1,056
+//       check only for a record that claims to be this key's.
+//       If it has signed and the ring holds no valid record
+//       of it: LSF_ERR_STORE, and nothing more is written
+//    6  only if it has not signed: the 32 ring pages cleared    run             0; 32 writes
+//    7  only then: the counter record of 0 written, read back   whole           2; 1 write
+//    8  only then: the 64 pages of empty tag records            run             16 a page; 64 writes
+//    9  only then: the 1,024 records read back                  run             1 a record
+//   10  the counter read from the ring, where a valid record   whole           3, and 1 for each record of
+//       is now certain; the READY header                                        the key in the ring; 1 write
+// In all 568,025 perms and 209 page writes on an erased store (the begin 4 and 1; each page 15,435 and 2; the last
+// unit 12,361 and 136).
 //
 // LSF_SLICE: the budget of one step of the app's commands, about 10 s at 5,800/s.
-#define LSF_SLICE    60000u
-#define LSF_UNIT_MAX (LSF_NODES_PER_PG * LSF_PERMS_LEAF + 7u)
-LSF_STATIC_ASSERT(LSF_UNIT_MAX == 15435u, the_largest_unit_is_a_page_of_28_one_time_keys);
+#define LSF_SLICE 60000u
 // Digests of the randomizer walk in one run (one permutation each): the cap of a run, whatever its limit. An
 // option for the tests only (tests/signer/run.sh): the walk takes 256 digests expected, so of the test
 // vectors only the one made for it (long_walk, 4,450 attempts) reaches a second run of 4,096; with a small cap
@@ -325,7 +353,13 @@ enum {
 
 enum { LSF_KEY_NONE = 0, LSF_KEY_KEYGEN = 1, LSF_KEY_READY = 2 };
 enum { LSF_OP_NONE = 0, LSF_OP_KEYGEN = 1, LSF_OP_SIGN = 2, LSF_OP_SIG_READY = 3 };
-enum { LSF_LOAD_OK = 0, LSF_LOAD_MODE = 1, LSF_LOAD_TREE = 2 };
+enum {
+    LSF_LOAD_OK = 0,
+    LSF_LOAD_MODE = 1,
+    LSF_LOAD_TREE = 2,
+    LSF_LOAD_RING = 3,         // READY, no valid counter record, no valid tag of the key
+    LSF_LOAD_RING_SIGNED = 4,  // READY, no valid counter record, a valid tag: it has signed
+};
 // The phases of signing; FORS2, TREE2 and RECHECK are the countermeasures' second computations. The first
 // nine have a column each in the statistics (LSF_STATS). R_OPEN, the randomizer walk run again after approval,
 // has none: its permutations are counted in the walk's column (LSF_PH_GRIND), so the nine columns keep their
@@ -345,6 +379,23 @@ enum {
     LSF_PH_END
 };
 enum { LSF_TAG_OFF_STATE = 0, LSF_TAG_EMPTY = 1, LSF_TAG_VALID = 2 };
+// The sub-steps of key generation's last unit (lsf_dev_t.kg_sub; the numbers of doc/DESIGN.md 8.2 less one, so
+// that a zeroed state is the unit's start).
+enum {
+    LSF_KG_LEAVES,     // 1: leaves 1,008 to 1,023
+    LSF_KG_NODES,      // 2: the nodes above the leaves
+    LSF_KG_SEAL,       // 3: the last page, the surrogates and the root, twice
+    LSF_KG_CHECK,      // 4: the 74 pages read back
+    LSF_KG_SIGNED,     // 5: has the key signed?
+    LSF_KG_RING,       // 6: the ring cleared
+    LSF_KG_RECORD0,    // 7: the counter record of 0
+    LSF_KG_TAGS,       // 8: the empty tag records
+    LSF_KG_TAGS_BACK,  // 9: the tag records read back
+    LSF_KG_READY,      // 10: the counter, the READY header
+    LSF_KG_N
+};
+#define LSF_KGF_RECORD 0x1u  // sub-step 5: the ring holds a valid record of the key
+#define LSF_KGF_SIGNED 0x2u  // sub-step 5: the key has signed (a record above 0, or a valid tag of it)
 // The checks a signature must have passed before it is released. They are kept twice, lsf_dev_t.u.s.checks
 // and its complement u.s.checks_n, set together by one helper: a test of the bits first requires
 // checks ^ checks_n == 0xFFFFFFFF (the bits sit in RAM for the whole review).
@@ -385,6 +436,14 @@ typedef struct {
     // The complement of `count`, set with it: the counter record of a signature is written only if the two agree
     // (count sits in RAM for the whole session, as the check bits sit there for the whole review).
     uint32_t count_n;
+    // Key generation's progress, in RAM only (zero outside a key generation; lsf_dev_abort and every way out of
+    // an operation zero it): the leaves done in the page in progress, or in sub-step 1 of the last unit; the
+    // sub-step of the last unit (LSF_KG_*); the item of a run (a node, a page, a ring slot or a tag, a record);
+    // what sub-step 5 has found (LSF_KGF_*).
+    uint32_t kg_leaf;
+    uint32_t kg_sub;
+    uint32_t kg_item;
+    uint32_t kg_flags;
     union {
         uint8_t page[LSF_PAGE];  // key generation's page being filled
         struct {
@@ -418,9 +477,11 @@ typedef struct {
 
 // Reads the header (format version 4), checks the 74 subtree pages, reads the counter. Loads P, the root and the
 // surrogates; never a secret into RAM. A header slot that holds a header of version 1, 2 or 3 (apps 0.5.0 to
-// 0.7.0: it holds a seed and SK.prf) is zeroed, the page whole; such a store has no key. An interrupted key
-// generation is reported in key_status (LSF_KEY_KEYGEN); nothing resumes by itself. The application reads
-// key_status, load_error, count and kg_pages from *d. (The tags are checked when used.)
+// 0.7.0: it holds a seed and SK.prf) is zeroed, the page whole; such a store has no key. A READY key with no
+// valid counter record is no key: the tags are then scanned (only then; at most 1,024 perms) and load_error is
+// LSF_LOAD_RING if no tag of the key is valid, LSF_LOAD_RING_SIGNED if one is. An interrupted key generation is
+// reported in key_status (LSF_KEY_KEYGEN); nothing resumes by itself. The application reads key_status,
+// load_error, count and kg_pages from *d.
 void lsf_dev_init(lsf_dev_t *d);
 
 // Zeroes all of *d and scrubs the stack. No flash access. For app exit.
@@ -453,13 +514,18 @@ int lsf_dev_keygen_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]);
 // lsf_dev_abort: LSF_MORE, or LSF_ERR_SEED if `seed` does not derive the header's P, or LSF_ERR_SEQUENCE. No
 // flash write.
 int lsf_dev_keygen_resume(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]);
-// Whole units until the budget is reached (below). LSF_MORE | LSF_OK | < 0. On LSF_OK and on an error the seed
-// is wiped from RAM.
+// One slice (the slice rule). LSF_MORE | LSF_OK | < 0. A call with a budget of 16,000 or more that starts at a
+// page's first leaf completes that page (15,465 units), and one that starts the last unit ends it (at most
+// 15,457 units: the 12,361 perms and 136 writes of 8.2 on an erased store, and up to 1,056 checks of records
+// that claim to be the key's): a restart after every such call still makes progress. LSF_ERR_STORE, with
+// nothing written after it, if the store shows that the key has signed but holds no valid counter record of it
+// (8.2, sub-step 5). On LSF_OK and on an error the seed is wiped from RAM.
 int lsf_dev_keygen_step(lsf_dev_t *d, uint32_t budget);
 
 // ---- signing ----
-// Refuses without a ready key (LSF_ERR_NO_KEY), at the lifetime (LSF_ERR_LIFETIME), or if `seed` does not derive
-// the stored P (LSF_ERR_SEED); a refusal changes nothing of an operation in progress. Otherwise: does what
+// Refuses without a ready key (LSF_ERR_NO_KEY; LSF_ERR_STORE when load_error is LSF_LOAD_RING or
+// LSF_LOAD_RING_SIGNED), at the lifetime (LSF_ERR_LIFETIME), or if `seed` does not derive the stored P
+// (LSF_ERR_SEED); a refusal changes nothing of an operation in progress. Otherwise: does what
 // lsf_dev_abort does, keeps the seed in RAM for the operation, derives SK.prf and the randomizer base (2 perms
 // in all) and wipes SK.prf, LSF_MORE. Nothing is approved. No flash access.
 int lsf_dev_sign_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES], const uint8_t m[LSF_MSG_BYTES]);

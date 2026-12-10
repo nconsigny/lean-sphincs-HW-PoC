@@ -23,7 +23,9 @@
 # oldstore.py). Every build of lsf_cli has the signer's statistics (-DLSF_STATS=1) but one:
 #   native, -O2 with every warning an error            all keys, signatures, steps and resets, the store checks
 #                                                      (the counter at the real limit and a counter record
-#                                                      above it among them), a signature of 4 steps of the
+#                                                      above it among them; the counter record of 0 of a new
+#                                                      key; the ring erased: no key, nothing signed), a
+#                                                      signature of 4 steps of the
 #                                                      app's own size, one of a sub-step a step, and the
 #                                                      vector long_walk: a walk of 4,450 digests, which
 #                                                      crosses a run of 4,096
@@ -44,7 +46,13 @@
 #                                                      token or message; the carried state of a FORS tree's
 #                                                      secrets call wiped at the end of its tree, by an error,
 #                                                      by an abort and by a new begin, and refused when
-#                                                      disturbed. LSF_SWEEP=N: budgets 1 to N (0: none).
+#                                                      disturbed. Key generation in steps of every kind of
+#                                                      budget (the vector key, 568,025 permutations, 209
+#                                                      writes, the steps of a model of the rule), a power cut
+#                                                      at every one of its writes (--quick: 14), a key whose
+#                                                      counter record is lost (LSF_LOAD_RING,
+#                                                      LSF_LOAD_RING_SIGNED, the refusal at sub-step 5).
+#                                                      LSF_SWEEP=N: budgets 1 to N (0: none).
 #                                                      Without the sweep (--quick) also under ASan+UBSan, with
 #                                                      LSF_GRIND_UNIT=8 and under qemu
 #   native, LSF_STATS=0                                the signer as the app's default build has it, without
@@ -93,9 +101,10 @@
 #                                                      skipped counter write and a cleared approval word, and
 #                                                      holds back the same bytes until the approval
 #                                                      (slices.py --quick).
-#   native, mutants (tests/signer/mutants.py)          62 copies of the signer with one check, one second
-#                                                      computation, one limit of the slice rule, one wipe or
-#                                                      one test of the approval taken out: each must make its
+#   native, mutants (tests/signer/mutants.py)          72 copies of the signer with one check, one second
+#                                                      computation, one limit of the slice rule, one wipe, one
+#                                                      test of the approval or one step of key generation's
+#                                                      counter record taken out: each must make its
 #                                                      test fail (and the copy without a change pass).
 #                                                      LSF_MUTANTS=0 leaves this out, loudly.
 #   Cortex-M33 Thumb-2 with the assembly Keccak, under qemu-arm (needs env/builder and env/arch, as

@@ -29,7 +29,12 @@ only its test stops before anything is computed or written: the head of R_OPEN (
 of TOP and VERIFY (the approval word flipped before that sub-step: refused before any permutation), the release
 gate (the approval bit taken out of both encodings of the check bits: the word, which the other tests look at, is
 intact), the test before the tag write and the one before the counter write (the approval word cleared inside
-the last sub-step, by the fault injector), and the reading of the signature. A word cleared between the test at
+the last sub-step, by the fault injector), and the reading of the signature.
+
+Key generation's last unit refuses a key that has signed and has no counter record at sub-step 5, and its READY
+header asks for a counter record again: the second alone is a check that the first covers (it refuses the same
+key one sub-step later, nothing written in between). The mutant counter-lost-refused-late takes out the first
+(slices.py sees the sub-step), counter-lost-key-made-again both. A word cleared between the test at
 the head of VERIFY and the gate (the injector's point 39) is refused by the gate and, without it, by the test
 before the first write with the same outcome: that point shows the refusal and cannot tell the two apart.
 """
@@ -107,7 +112,7 @@ NO_PROGRESS = "        if (r == LSF_MORE && slice_done(&sl) == done) {\n"
 R_OPEN_GIVEN = "                bool given = (d->u.s.checks & LSF_CK_APPROVED) != 0 || (d->u.s.checks_n & LSF_CK_APPROVED) == 0;\n"
 
 BEGIN_SEED = ("    if (!equal(k.P, d->key.P, LSF_N)) {\n        lsf_wipe(&k, sizeof(k));\n        return LSF_ERR_SEED;\n    }\n    op_wipe(d);\n")
-WIPE_SEED = "    lsf_wipe(d->key.seed, sizeof(d->key.seed));\n    lsf_wipe(d->key.prf, sizeof(d->key.prf));\n    d->op = LSF_OP_NONE;\n"
+WIPE_SEED = "    lsf_wipe(d->key.seed, sizeof(d->key.seed));\n    lsf_wipe(d->key.prf, sizeof(d->key.prf));\n    d->kg_leaf = 0;\n"
 OK_SEED = "        lsf_wipe(d->key.seed, sizeof(d->key.seed));  // the seed of the operation\n"
 BEGIN_PRF = "    lsf_rand_init(&k, m, d->u.s.R);\n    lsf_wipe(&k, sizeof(k));\n    d->u.s.phase = LSF_PH_GRIND;\n"
 INIT_P = "    memcpy(d->key.P, h[pick] + HDR_P, LSF_N);\n"
@@ -115,6 +120,21 @@ OLD_ZERO = "        if (ok[i] != 1 && hdr_old(h[i])) {\n"
 RESUME_SEED = "    if (!seed_derives_p(d, seed)) {\n        r = LSF_ERR_SEED;\n    } else {\n"
 HDR_SEED_STORED = ("#if LSF_SEED_STORED\n    memcpy(h + HDR_SEED, d->key.seed, LSF_SEED_BYTES);  // (zeros in a build that does not keep it; never SK.prf)\n"
                    "#endif\n")
+INIT_RING = "        if (!ring_count(d, &count)) {\n            bool has_signed = false;\n"
+INIT_TAGS = "                has_signed = tag_signed(d, leaf);\n"
+RECORD0 = ("            ring_put(d, 0);\n            if (!ring_read(d, 0, &back) || back != 0) {\n                return LSF_ERR_STORE;\n"
+           "            }\n")
+READY_RECORD = ("            if (!ring_count(d, &count)) {\n                return LSF_ERR_STORE;\n            }\n"
+                "            d->key_status = LSF_KEY_READY;\n")
+SUB5_REFUSAL = ("                if ((d->kg_flags & LSF_KGF_SIGNED) != 0 && (d->kg_flags & LSF_KGF_RECORD) == 0) {\n"
+                "                    // The key has signed and the ring holds no valid record of it: its count is lost, and making it\n"
+                "                    // again cannot give it one (doc/DESIGN.md 8.2). Refused before any ring, tag or READY write.\n"
+                "                    return LSF_ERR_STORE;\n                }\n")
+KG_FITS = "        if (done >= sl.budget || !fits) {\n"
+KG_NODES_RUN = "            } while (d->kg_item < LSF_NODES && units_since(p0, w0) < limit);\n"
+KG_TAGS_RUN = "            } while (d->kg_item < LSF_TAG_PAGES && units_since(p0, w0) < limit);\n"
+KG_PROGRESS_WIPE = "    d->kg_leaf = 0;\n    d->kg_sub = 0;\n    d->kg_item = 0;\n    d->kg_flags = 0;\n    d->op = LSF_OP_NONE;\n"
+KG_PAGE_END = ("            page_seal_write(d, p);\n            d->kg_pages = p + 1u;\n            d->kg_leaf = 0;\n            hdr_write(d);\n")
 KG_WIPE = "    if (r != LSF_MORE && r != LSF_ERR_SEQUENCE) {\n        op_wipe(d);  // LSF_OK or an error: the seed and the page buffer are wiped\n    }\n"
 
 # name: (what the mutant does or lacks, the test that must fail, [(file, old, new), ...])
@@ -176,7 +196,8 @@ MUTANTS = {
     "no-cached-leaf-and-verify-ignored": ("no comparison with the cached leaf, and the result of the verification is ignored", "faults", [
         ("lsf_dev.c", CACHED_LEAF, ""), ("lsf_dev.c", VERIFY, VERIFY_IGNORED)]),
     "keygen-always-clears": ("key generation's last unit always clears the ring and the tags (the defect of apps 0.5.0 and 0.6.0)", "check", [
-        ("lsf_dev.c", "            if (!key_has_signed(d)) {\n                ring_clear();", "            if (1) {\n                ring_clear();")]),
+        ("lsf_dev.c", "                d->kg_sub = (d->kg_flags & LSF_KGF_SIGNED) != 0 ? LSF_KG_READY : LSF_KG_RING;",
+         "                d->kg_sub = LSF_KG_RING;")]),
     "record-above-lifetime-ignored": ("a counter record above the lifetime is taken for no record", "check", [
         ("lsf_dev.c", "    if (*count > LSF_LIFETIME) {\n        *count = LSF_LIFETIME;\n    }\n    return true;", "    return *count <= LSF_LIFETIME;")]),
     "no-lifetime": ("neither refusal at the lifetime (when a signature begins, before its release)", "lifetime", [
@@ -268,7 +289,7 @@ MUTANTS = {
     "begin-without-seed-check": ("lsf_dev_sign_begin does not compare the P of the seed it is given with the stored P", "slices", [
         ("lsf_dev.c", BEGIN_SEED, "    op_wipe(d);\n")]),
     "wipe-leaves-seed": ("the wipe of an operation (abort, an error, a refused approval, a new begin, the end of a key generation) leaves "
-                         "the seed and SK.prf", "slices", [("lsf_dev.c", WIPE_SEED, "    d->op = LSF_OP_NONE;\n")]),
+                         "the seed and SK.prf", "slices", [("lsf_dev.c", WIPE_SEED, "    d->kg_leaf = 0;\n")]),
     "ok-leaves-seed": ("LSF_OK leaves the seed of the signature in RAM", "slices", [("lsf_dev.c", OK_SEED, "")]),
     "begin-keeps-prf": ("the begin keeps SK.prf in lsf_dev_t (as app 0.7.0 did)", "slices", [
         ("lsf_dev.c", BEGIN_PRF, BEGIN_PRF.replace("    lsf_wipe(&k, sizeof(k));\n", "    memcpy(d->key.prf, k.prf, LSF_PRF_BYTES);\n    lsf_wipe(&k, sizeof(k));\n"))]),
@@ -282,6 +303,32 @@ MUTANTS = {
         ("lsf_dev.c", HDR_SEED_STORED, HDR_SEED_STORED.replace("#if LSF_SEED_STORED", "#if 1"))]),
     "keygen-end-leaves-seed": ("the end of a key generation (LSF_OK, an error) leaves the seed in RAM", "slices", [
         ("lsf_dev.c", KG_WIPE, "")]),
+    # Key generation by leaves and sub-steps, the counter record of 0, a key whose counter record is lost (doc/DESIGN.md 8.2).
+    "no-record-read-as-0": ("a READY key with no counter record loads with its counter at 0 (as app 0.7.0 did)", "check", [
+        ("lsf_dev.c", INIT_RING, INIT_RING.replace("if (!ring_count(d, &count)) {", "if (0) {"))]),
+    "keygen-without-record-0": ("key generation writes no counter record of 0 and its READY header does not ask for one (as app 0.7.0)", "check", [
+        ("lsf_dev.c", RECORD0, "            (void) back;\n"),
+        ("lsf_dev.c", READY_RECORD, "            (void) ring_count(d, &count);\n            d->key_status = LSF_KEY_READY;\n")]),
+    "init-tags-not-scanned": ("a READY key without a counter record is not looked up in its tags: one that has signed reads as one that has not",
+                              "check", [("lsf_dev.c", INIT_TAGS, "                has_signed = false && tag_signed(d, leaf);\n")]),
+    "counter-lost-refused-late": ("sub-step 5 does not refuse a key that has signed and has no counter record (the record test before the "
+                                  "READY header refuses it, a sub-step later)", "slices", [("lsf_dev.c", SUB5_REFUSAL, "")]),
+    "counter-lost-key-made-again": ("a key that has signed and has no counter record is made again: neither sub-step 5 nor the record test "
+                                    "before the READY header refuses it", "slices", [
+        ("lsf_dev.c", SUB5_REFUSAL, ""),
+        ("lsf_dev.c", READY_RECORD, "            (void) ring_count(d, &count);\n            d->key_status = LSF_KEY_READY;\n")]),
+    "kg-whole-sub-step-always-starts": ("a whole sub-step of key generation (a leaf) is started although it does not fit what is left of the "
+                                        "budget", "slices", [("lsf_dev.c", KG_FITS, "        (void) fits;\n        if (done >= sl.budget) {\n")]),
+    "kg-nodes-run-unbounded": ("a run of the nodes of key generation's last unit does not stop at its limit", "slices", [
+        ("lsf_dev.c", KG_NODES_RUN, "            } while (d->kg_item < LSF_NODES);\n")]),
+    "kg-tags-run-unbounded": ("a run of the tag pages of key generation's last unit does not stop at its limit", "slices", [
+        ("lsf_dev.c", KG_TAGS_RUN, "            } while (d->kg_item < LSF_TAG_PAGES);\n")]),
+    "kg-abort-keeps-progress": ("the wipe of an operation leaves key generation's progress (leaf, sub-step, item)", "slices", [
+        ("lsf_dev.c", KG_PROGRESS_WIPE, "    d->op = LSF_OP_NONE;\n")]),
+    "kg-header-before-page": ("a page of key generation: the header that counts it is written before the page (a power cut between "
+                              "them skips the page)", "slices", [
+        ("lsf_dev.c", KG_PAGE_END, "            d->kg_pages = p + 1u;\n            d->kg_leaf = 0;\n            hdr_write(d);\n"
+                                   "            page_seal_write(d, p);\n")]),
 }
 TESTS = {   # test: (defines of the build, the command after the interpreter)
     "faults": (["-DLSF_FAULT_HOOK=1"], ["faults.py"], []),
