@@ -8,7 +8,8 @@ No version has been approved for loading on a device (`scripts/APPROVED-SHA256`)
 
 ## [Unreleased]
 
-Work towards app 0.8.0, the full app of `doc/DESIGN.md`. The app itself is still 0.7.0.
+Work towards app 0.8.0, the full app of `doc/DESIGN.md`. The builds in `dist/` are still 0.7.0's; the
+sources no longer build an app (`ledger-app/src/main.c` calls the interface of 0.7.0) until the shell of 0.8.0.
 
 ### Added
 
@@ -95,6 +96,24 @@ Work towards app 0.8.0, the full app of `doc/DESIGN.md`. The app itself is still
 - `tests/signer/keccak_rc.py` (run by `run.sh`): the round constants of the device's Keccak-f and of the
   portable one against the definition of Keccak-f, and the table byte for byte that of app 0.7.0;
   `run.sh` compiles `keccak.c` for Thumb-2 with every warning an error
+- Signing engine: `lsf_dev_sign_progress` and `lsf_dev_keygen_progress` (0 to 1,000, a function of the
+  engine state); the `#error` of a device build that is not a TEST build unless every countermeasure is in,
+  the lifetime is 287,700 and the fault injector is out; `LSF_TEST_HARNESS`, the marker of the tests'
+  builds, which alone (with TEST builds) have `lsf_dev_reset`
+- `tests/signer`: the release gate bit by bit, the read-backs of key generation's last unit, the wipe at
+  `lsf_dev_keygen_begin`, the stack below the signer's calls (`lsf_cli stackpat`), the progress of both
+  operations, the sizes the slice rule takes for key generation (budgets 570 and 1,105), every vector
+  signature at the fixed budgets, vector keys 1 and 2 in steps, a key generation over every kind of old
+  store, every 8-byte window of the seed and of SK.prf searched in the store, a TEST-mode build
+  (`'T'`) in `run.sh`, a device build's `#error`; 17 more mutants (89 in all)
+- Signing engine, after the checks of the end of WP1: `LSF_ERR_SEQUENCE` from a step wipes what an
+  operation left in RAM (its seed among it), unless it is a released signature that can be read; sub-step 5
+  of key generation's last unit hands its decision "the key has not signed" to sub-steps 6 to 8 in a word of
+  mixed bits (`kg_check`), so that one disturbed progress number cannot clear the counter or the tags of a
+  key that has signed; a stored page of leaves that fails its check at sub-step 4 puts the header back to
+  that page, so that the resume computes it again (it ended with `LSF_ERR_STORE` for ever); the headers'
+  sequence numbers are compared modulo 2^32; the begins copy the seed and the message before they wipe.
+  `lsf_dev_t` is 7,244 bytes with the statistics (7,204 without)
 
 ### Removed
 

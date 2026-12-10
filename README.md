@@ -1,5 +1,10 @@
 # leanSPHINCS on a Ledger Nano S Plus
 
+> **This branch is work towards app 0.8.0** (`doc/DESIGN.md`, `CHANGELOG.md`). The signing engine in
+> `ledger-app/src/crypto` already has the interface of `doc/DESIGN.md` 6.2 (signing in slices, the approval);
+> the app does not build until the shell of 0.8.0 replaces `ledger-app/src/main.c`. `dist/` and the rest of
+> this README describe app 0.7.0.
+
 A hardware-wallet signer for **leanSPHINCS**, a post-quantum, hash-based signature for Ethereum:
 SPHINCS+ (the FIPS 205 layout) with every hash Keccak-256, WOTS+C and FORS one-time keys and 18-byte
 hashes, on a Ledger Nano S Plus. This app implements the scheme of **lean-sphincs commit
