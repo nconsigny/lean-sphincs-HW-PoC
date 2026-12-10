@@ -23,6 +23,8 @@ Work towards app 0.8.0, the full app of `doc/DESIGN.md`. The app itself is still
 - `tests/signer/slices.py`: a signature at every budget from 1 to 5,000 is the vector's, costs the same
   permutations, and no step passes the rule's bound; nine mutants of the slice rule and of the carried
   state (30 in all)
+- `unit-tests/engine/`: the arithmetic of the slice rule, runs and whole sub-steps, the consistency test
+  of a FORS tree's carried state
 
 ### Changed
 
