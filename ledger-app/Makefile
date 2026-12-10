@@ -85,11 +85,13 @@ $(shell mkdir -p glyphs)
 # One curve, SLIP-21, and one SLIP-21 label: the mask then holds the SLIP-21 bit only. The real label only in the
 # build that derives the real key; the TEST, FAULT and flash-seed builds declare their own. src/platform/seed.h
 # (SEED_LABEL) follows the same rule from LSF_SEED_STORED: the label the app asks the OS for (doc/DESIGN.md 8.3).
-CURVE_APP_LOAD_PARAMS = slip21
+# Set with "override", as LSF_SEED_STORED is: a make command line cannot give a TEST build the real label, or any
+# build another curve (scripts/build.sh reads the label back from each ELF it makes).
+override CURVE_APP_LOAD_PARAMS := slip21
 ifeq ($(strip $(LSF_SEED_STORED)),0)
-PATH_SLIP21_APP_LOAD_PARAMS = "LEANSPHINCS"
+override PATH_SLIP21_APP_LOAD_PARAMS := "LEANSPHINCS"
 else
-PATH_SLIP21_APP_LOAD_PARAMS = "LEANSPHINCS-TEST"
+override PATH_SLIP21_APP_LOAD_PARAMS := "LEANSPHINCS-TEST"
 endif
 
 VARIANT_PARAM = COIN

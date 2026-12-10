@@ -14,7 +14,9 @@
 #                                into tests/emu/build/, for tests/emu (emulator only)
 #   Neither is ever put in dist/, and this script fails if a build of dist/ contains the fault injector
 #   (g_lsf_fault), or if the default build contains the test commands (lsf_test_dispatch), lsf_dev_reset, or a
-#   symbol with "u2f" in its name.
+#   symbol with "u2f" in its name. It fails too if the symbols of a build cannot be read (the list must name
+#   app_main), and if the SLIP-21 label in a build's install parameters is not its own: "LEANSPHINCS" for the
+#   default build and for no other, "LEANSPHINCS-TEST" for the TEST, fault and lifetime3 builds.
 #
 #   LSF_OUT_DIR=<dir> scripts/build.sh [fault|lifetime3]   the same files into <dir> in place of dist/ or
 #                                tests/emu/build/ (dist/ keeps the builds it has; every work before the release
@@ -56,13 +58,57 @@ symbols() {
     "$ROOT/scripts/in-rootfs-overlay.sh" "$ENVDIR/builder" "$OVL" -b "$ROOT:/work" -w /work/ledger-app -- \
         llvm-nm --format=just-symbols build/nanos2/bin/app.elf
 }
-# fail_if_symbol <what> <grep -E pattern> [-i]: the ELF just built must have no symbol that matches.
+# read_symbols: the symbols of the ELF just built, into SYMS. The checks below must not pass because the list
+# could not be read: the build fails if llvm-nm fails, or if the list does not name app_main, which every build has.
+SYMS=""
+read_symbols() {
+    SYMS="$(symbols)" || { echo "FAIL: the symbols of the ELF cannot be read" >&2; exit 1; }
+    grep -qx app_main <<< "$SYMS" || { echo "FAIL: the symbol list of the ELF does not name app_main" >&2; exit 1; }
+}
+# fail_if_symbol <what> <grep -E pattern> [-i]: the ELF just built must have no symbol that matches (read_symbols first).
 fail_if_symbol() {
     local hits
-    hits="$(grep -E ${3:-} -- "$2" <<< "$(symbols)" || true)"
+    [ -n "$SYMS" ] || { echo "FAIL: $1: no symbol list" >&2; exit 1; }
+    hits="$(grep -E ${3:-} -- "$2" <<< "$SYMS" || true)"
     if [ -n "$hits" ]; then
         echo "FAIL: $1: $(echo "$hits" | tr '\n' ' ')" >&2; exit 1
     fi
+}
+# require_label <label>: the install parameters of the ELF just built must declare the curve mask of SLIP-21 alone
+# (0x08) and one SLIP-21 path, 0x00 || <label>, as doc/DESIGN.md 3.4 has it for this build: the tag 4 of the object
+# install_parameters is 08 | 0x80 + path length | 00 <label> | 00 (the SDK's last, empty entry). So no build but the
+# default one can hold the right to derive the real key's node, whatever its make command line was.
+require_label() {
+    python3 -I - "$BIN/app.elf" "$1" <<'PY' || { echo "FAIL: the SLIP-21 label of the ELF is not \"$1\"" >&2; exit 1; }
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+label = sys.argv[2].encode()
+assert data[:4] == b"\x7fELF" and data[4] == 1 and data[5] == 1, "not a 32-bit little-endian ELF"
+shoff, = struct.unpack_from("<I", data, 0x20)
+shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x2E)
+sections = [struct.unpack_from("<10I", data, shoff + i * shentsize) for i in range(shnum)]
+def name(table, offset):
+    start = table[4] + offset
+    return data[start:data.index(b"\0", start)].decode()
+by_name = {name(sections[shstrndx], s[0]): s for s in sections}
+symtab, strtab = by_name[".symtab"], by_name[".strtab"]
+found = None
+for i in range(symtab[5] // 16):
+    n, value, size, _info, _other, shndx = struct.unpack_from("<IIIBBH", data, symtab[4] + 16 * i)
+    if name(strtab, n) == "install_parameters":
+        home = sections[shndx]
+        found = data[home[4] + value - home[3]:home[4] + value - home[3] + size]
+assert found, "no install_parameters object"
+tags, at = {}, 0
+while at + 2 <= len(found):
+    tag, length = found[at], found[at + 1]
+    tags[tag] = found[at + 2:at + 2 + length]
+    at += 2 + length
+want = bytes([0x08, 0x80 | (1 + len(label)), 0x00]) + label + b"\x00"
+got = tags.get(4)
+if got != want:
+    sys.exit("install parameters, tag 4: %s, wanted %s" % (got.hex() if got is not None else None, want.hex()))
+PY
 }
 
 if [ "${1:-}" = fault ] || [ "${1:-}" = lifetime3 ]; then
@@ -70,11 +116,14 @@ if [ "${1:-}" = fault ] || [ "${1:-}" = lifetime3 ]; then
     mkdir -p "$FOUT"
     if [ "$1" = fault ]; then
         build_one LSF_TEST_MODE=1 LSF_FAULT_HOOK=1
-        grep -qx g_lsf_fault <<< "$(symbols)" || { echo "the fault build has no injector?" >&2; exit 1; }
+        read_symbols
+        grep -qx g_lsf_fault <<< "$SYMS" || { echo "the fault build has no injector?" >&2; exit 1; }
     else
         build_one LSF_TEST_MODE=1 LSF_LIFETIME=3
+        read_symbols
         fail_if_symbol "the lifetime3 build contains the fault injector" '^g_lsf_fault$'
     fi
+    require_label "LEANSPHINCS-TEST"
     cp "$BIN/app.elf" "$FOUT/leansphincs-final-$1.elf"
     echo "$1 build (emulator only, not for a device): $FOUT/leansphincs-final-$1.elf"
     echo "ledger-app/build now holds that build: run scripts/build.sh again before anything reads it."
@@ -93,12 +142,18 @@ for mode in test device; do   # device last
     if [ "$mode" = test ]; then build_one LSF_TEST_MODE=1; else build_one; fi
     name="leansphincs-final-$mode"
     # The fault injector of the countermeasure tests must not be in a build of dist/; the default build has no
-    # test command, no reset of the store and no U2F (doc/DESIGN.md 3.4, 4.5).
+    # test command, no reset of the store and no U2F (doc/DESIGN.md 3.4, 4.5). The real SLIP-21 label is the
+    # default build's alone.
+    read_symbols
     fail_if_symbol "$name contains the test fault injector" '^g_lsf_fault$'
     if [ "$mode" = device ]; then
         fail_if_symbol "$name contains the test commands" '^lsf_test_dispatch$'
         fail_if_symbol "$name contains lsf_dev_reset" '^lsf_dev_reset$'
         fail_if_symbol "$name contains a U2F symbol" 'u2f' -i
+        require_label "LEANSPHINCS"
+    else
+        grep -qx lsf_test_dispatch <<< "$SYMS" || { echo "FAIL: $name has no test commands?" >&2; exit 1; }
+        require_label "LEANSPHINCS-TEST"
     fi
     cp "$BIN/app.elf" "$OUT/$name.elf"
     cp "$BIN/app.apdu" "$OUT/$name.apdu"
