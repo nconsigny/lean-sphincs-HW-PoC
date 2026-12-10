@@ -36,24 +36,6 @@ void app_ticker_event_callback(void) {
     G_tick = true;
 }
 
-// The key state from the store alone (8.4): what lsf_dev_init loaded. This build obtains no seed, so the two
-// states that need one (3, a stored key of another seed; 5, the seed cannot be obtained) do not occur here.
-void key_state_refresh(void) {
-    if (G_dev.load_error == LSF_LOAD_RING) {
-        G_key_state = KEY_NO_COUNTER;
-    } else if (G_dev.load_error == LSF_LOAD_RING_SIGNED) {
-        G_key_state = KEY_COUNTER_LOST;
-    } else if (G_dev.load_error == LSF_LOAD_TREE || G_dev.load_error == LSF_LOAD_MODE) {
-        G_key_state = KEY_DAMAGED;
-    } else if (G_dev.key_status == LSF_KEY_READY) {
-        G_key_state = KEY_READY;
-    } else if (G_dev.key_status == LSF_KEY_KEYGEN) {
-        G_key_state = KEY_INTERRUPTED;
-    } else {
-        G_key_state = KEY_NONE;
-    }
-}
-
 NORETURN void app_exit(void) {
     lsf_dev_wipe(&G_dev);
     rx_reset();

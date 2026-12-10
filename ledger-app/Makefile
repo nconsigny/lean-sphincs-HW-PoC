@@ -83,7 +83,8 @@ ICON_HOME_NANO = glyphs/home_leansphincs_14px.gif
 $(shell mkdir -p glyphs)
 
 # One curve, SLIP-21, and one SLIP-21 label: the mask then holds the SLIP-21 bit only. The real label only in the
-# build that derives the real key; the TEST, FAULT and flash-seed builds declare their own.
+# build that derives the real key; the TEST, FAULT and flash-seed builds declare their own. src/platform/seed.h
+# (SEED_LABEL) follows the same rule from LSF_SEED_STORED: the label the app asks the OS for (doc/DESIGN.md 8.3).
 CURVE_APP_LOAD_PARAMS = slip21
 ifeq ($(strip $(LSF_SEED_STORED)),0)
 PATH_SLIP21_APP_LOAD_PARAMS = "LEANSPHINCS"

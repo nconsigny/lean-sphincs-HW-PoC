@@ -19,6 +19,9 @@
 //   0A RESET       data "RESET": erase the key, the subtree, the counter and the tags
 //   0B FAULT       only with LSF_FAULT_HOOK=1 (emulator only): P1 = the point where the next signature, or the next
 //                  key generation, is disturbed
+//   0E DERIVE_PROBE (new in 0.8.0) one SLIP-21 derivation for this build's own label "LEANSPHINCS-TEST", as the
+//                  default build derives its seed (doc/DESIGN.md 8.3); the output is wiped at once, nothing is kept
+//                  -> the call's result code (4, big-endian; 0 = accepted)
 //
 // What differs from 0.7.0 behind the same bytes: SIGN passes the stored seed to the begin and approves at once with
 // the token and the same message (the engine has no entry that skips approval); KEYGEN with P1 = 1 after a restart
@@ -39,6 +42,7 @@
 #include "constants.h"
 #include "globals.h"
 #include "helper/send_response.h"
+#include "platform/seed.h"
 #include "sw.h"
 #include "test_cmds.h"
 
@@ -54,6 +58,7 @@ enum {
 #if LSF_FAULT_HOOK
     TINS_FAULT = 0x0B,
 #endif
+    TINS_DERIVE_PROBE = 0x0E,
 };
 
 // A step budget of the host: at most 230,000 permutations. One step then does at most the budget and one run's
@@ -129,6 +134,13 @@ static int send_progress(int result, uint32_t apdu_perms) {
     return io_send_response_pointer(out, sizeof(out), SWO_SUCCESS);
 }
 
+// The key state refreshed (its seed check costs permutations of its own), then the answer with the permutations of
+// the step alone, as app 0.7.0 counted them.
+static int refresh_and_send(int result, uint32_t apdu_perms) {
+    key_state_refresh();
+    return send_progress(result, apdu_perms);
+}
+
 static uint8_t info_flags(void) {
     uint8_t f = FLAG_TEST_MODE;
     if (G_dev.load_error == LSF_LOAD_RING || G_dev.load_error == LSF_LOAD_RING_SIGNED) {
@@ -188,8 +200,7 @@ static int handle_keygen(const command_t *cmd) {
         if (result == LSF_MORE) {
             result = lsf_dev_keygen_step(&G_dev, LSF_SLICE);
         }
-        key_state_refresh();
-        return send_progress(result, g_lsf_perms - before);
+        return refresh_and_send(result, g_lsf_perms - before);
     }
     if (cmd->p1 != 1) {
         return io_send_sw(SWO_INCORRECT_P1_P2);
@@ -211,8 +222,7 @@ static int handle_keygen(const command_t *cmd) {
     if (result == LSF_MORE) {
         result = lsf_dev_keygen_step(&G_dev, budget);
     }
-    key_state_refresh();
-    return send_progress(result, g_lsf_perms - before);
+    return refresh_and_send(result, g_lsf_perms - before);
 }
 
 static int handle_sign(const command_t *cmd) {
@@ -249,8 +259,7 @@ static int handle_sign(const command_t *cmd) {
         }
         result = lsf_dev_sign_step(&G_dev, budget);
     }
-    key_state_refresh();
-    return send_progress(result, g_lsf_perms - before);
+    return refresh_and_send(result, g_lsf_perms - before);
 }
 
 static int handle_get_sig(const command_t *cmd) {
@@ -324,6 +333,14 @@ int lsf_test_dispatch(const command_t *cmd) {
             lsf_dev_reset(&G_dev);
             key_state_refresh();
             return io_send_sw(SWO_SUCCESS);
+        case TINS_DERIVE_PROBE: {
+            uint8_t out[4];
+            if (!plain_command(cmd, 0, 0, &sent)) {
+                return sent;
+            }
+            put_be32(out, seed_probe());
+            return io_send_response_pointer(out, sizeof(out), SWO_SUCCESS);
+        }
 #if LSF_FAULT_HOOK
         case TINS_FAULT:
             // Emulator only: arms the test fault injector for the next signature or key generation (lsf_dev.h,
