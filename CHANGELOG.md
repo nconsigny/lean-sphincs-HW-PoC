@@ -6,10 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 No version has been approved for loading on a device (`scripts/APPROVED-SHA256`).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-11
 
-Work towards app 0.8.0, the full app of `doc/DESIGN.md`. The builds in `dist/` are still 0.7.0's; the
-sources build the app of 0.8.0 (its shell replaced `ledger-app/src/main.c`), not yet into `dist/`.
+The full app of `doc/DESIGN.md`: Ledger's C app-boilerplate structure, "sign while the user reviews", the key's
+seed from the device's recovery phrase, then lean-sphincs commit 898685d unchanged. `dist/` holds its builds. Not
+run on a device; not approved for loading (`scripts/APPROVED-SHA256` lists no build). The language (C, or a Rust
+shell around the C and assembly engine) is not decided yet (`doc/DESIGN.md` 16, U1).
 
 ### Added
 
@@ -47,8 +49,29 @@ sources build the app of 0.8.0 (its shell replaced `ledger-app/src/main.c`), not
 - `unit-tests/app/`: the dispatcher, the operation state machine and its pump, the main loop, the seed, with
   fakes of the SDK and of the engine; `seed_kat.py`, the known answers of the seed from a recovery phrase
 
+- The Python client of the app (`tests/application_client/`) and the functional tests under Ragger and Speculos
+  (`tests/standalone/`, every row of `doc/DESIGN.md` 12.3, 120 golden snapshots of the Nano S Plus), among them
+  "the seed from a recovery phrase, end to end" for two phrases and a passphrase
+- `tests/emu/` for 0.8.0: `speculos_app.sh` (with a lifetime3 phase), `speculos_oldstore.sh` (the stores of apps
+  0.5.0, 0.6.0 and 0.7.0), `speculos_faults.sh` (fault points 1 to 41, also through the screen), the new
+  `speculos_sched.sh` (the scheduler, the credit, the exact work after approval) and `speculos_bench.sh`;
+  `unicorn_app.py` and `speculos_app_stack.py` on the engine and the shell of 0.8.0; `host/bench.py` speaks CLA
+  `0xE1`, `DERIVE_PROBE`, `GET_SCHED_STATS` and `SET_SLICE`
+- `.github/workflows/`: Ledger's guidelines enforcer, the build and the functional tests, the unit tests, the lint
+  and CodeQL through Ledger's reusable workflows, each at the device's SDK v26.6.4; an informative build with the
+  current SDK; `signer_tests.yml` (the native signer tests and the default build's flags). Not run on GitHub yet
+- `scripts/check-enforcer.sh` (the enforcer's checks run locally, one by one; `app_load_params` fails only for the
+  missing database record, and passes against a copy with the record of `doc/DESIGN.md` 13.2) and
+  `scripts/check-default-flags.sh` (no forbidden flag and the production switches in every compile command of the
+  default build)
+
 ### Changed
 
+- `dist/`: the builds of 0.8.0 (`scripts/build.sh`; a second rebuild gives the same bytes)
+- `README.md` rewritten for 0.8.0: what was run and what was not, the costs, the gaps of 0.7.0 that are closed and
+  what stays open, the recovery phrase and the signature count, the bound on computing before approval
+- `doc/DESIGN.md` 2.1, 14.1 and 16 (U1): the language is not decided by the user (they said that C was the user's
+  choice)
 - `ledger-app/src` formatted once with `.clang-format`; both builds are byte for byte the same
 - `ledger-app/Makefile` creates `glyphs/`, so that a fresh clone builds with a plain `make`
 - Signing engine: a step runs sub-steps and honours its budget. The walk, the counter searches and their

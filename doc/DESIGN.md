@@ -198,7 +198,9 @@ Section 14 gives the status of each of R1 to R73. In short:
 | unit tests | a standalone CMake project in `unit-tests/` on **cmocka** | DOCS `integration/requirements/development.md:78` names cmocka; cmocka is in IMG and needs no download and no Ruby; the CI's `reusable_unit_tests.yml` builds a plain CMake project (`:225`, `:241`) [read]. The boilerplate itself moved to Unity/CMock on 2026-10-23 (N5 section 5): a later switch is possible, not needed |
 
 Ledger's statement that new apps must be written in Rust (`BP README.md:1-4`, DOCS
-`getting-started.md:43`) is decision U1; this design is C because the user asked for the C boilerplate.
+`getting-started.md:43`) is decision U1, which the user has not decided: the choice is between C on the C
+boilerplate and a Rust shell around the C and assembly engine. This design is C, U1's default, and the C build is
+what exists; it is not the user's choice.
 
 ### 2.2 Pins
 
@@ -3033,7 +3035,7 @@ the `app_load_params` check against the real database; snapshot stability on Git
 | R71 | APDU document | met | `doc/APDU.md` |
 | R72 | open-source licence | not met | the user's choice (U11) |
 | R73 | agent instructions as a submodule | not done | decision U17 |
-| (no number) | a new app is written in Rust (DOCS `getting-started.md:43`, `BP README.md:1-4`) | not met | C, as the user asked (U1); question L1. With R44, a reason Ledger could refuse a submission; neither stops sideloading |
+| (no number) | a new app is written in Rust (DOCS `getting-started.md:43`, `BP README.md:1-4`) | not met | C, U1's default; U1 (C, or a Rust shell around the C and assembly engine) is not decided by the user; question L1. With R44, a reason Ledger could refuse a submission; neither stops sideloading |
 
 (R27, R59 and R70 are facts, used in sections 8.3, 4.1 and 9.7.)
 
@@ -3278,7 +3280,7 @@ the transaction library and of the shell; each has the default that is built.
 
 | # | decision | options | recommended | default |
 |---|---|---|---|---|
-| U1 | Language | (a) C on the Makefile boilerplate; (b) a Rust shell around the C and assembly engine | (a), and ask Ledger (L1): Ledger writes that new apps must be in Rust, which a submission would meet as a refusal | (a) |
+| U1 | Language | (a) C on the Makefile boilerplate; (b) a Rust shell around the C and assembly engine | (a), and ask Ledger (L1): Ledger writes that new apps must be in Rust, which a submission would meet as a refusal | (a), built; **not decided by the user** |
 | U2 | Seed source | **Decided by the user on 2026-12-09: (a)**, "combine both": the scheme's 32-byte seed is fed from the recovery phrase (stage 1, this app's), and everything from it is lean-sphincs commit 898685d unchanged (stage 2), 8.3. Ruled out as the intended build: (b) device random generator kept in app flash | (a). **Its price (8.5)**: the lifetime bound of 287,700 then holds per installation, not per key, and the count shown is this installation's; the label and the derivation are permanent from the first real key on. Still open: the mechanism of stage 1 (below the table) | (a) with mechanism A of 8.3; (b) stays buildable and tested (`LSF_SEED_SOURCE=flash`) only as the test build and the last-resort fallback if the device refuses every mechanism of stage 1 |
 | U3 | What is signed | (a) the demonstration transaction of 5.1 and a raw m behind the blind-signing setting; (b) a real format (ERC-4337 user operation, EIP-8141 frame transaction, EIP-712) now; (c) as (a) without SIGN_HASH: no blind signing, no setting, two status words fewer | (a) now, (b) as the next step: an audit needs a real protocol | (a) |
 | U4 | Held-back part, besides the verification and the commit | (a) the top layer and the 16 FORS secret values: 1,093 more perms expected after approval (0.19 s), up to 2,176; (b) the top layer only, as first agreed: keeps the promise for 0.36% of a key's signatures; (c) the top layer and the randomizer R, which the walk run again produces after approval: 258 perms expected (0.05 s); (d) as (c) and the FORS secret values too: 2,734 perms expected after approval (0.48 s) | (c): every signature is covered, and the same 258 perms close the walk gap. What (c) leaves in RAM before approval is in 6.4: the 16 FORS secret values of the unapproved message; (d) removes them for 0.19 s more | (c) |
