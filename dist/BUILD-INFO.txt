@@ -1,5 +1,7 @@
-app version 0.7.0, built by scripts/build.sh
-leanSphincs as lean-sphincs commit 898685d defines it, standard users' profile (hypertree 18 + 5 + 5, the first 2^10 top leaves kept; FORS 16 x 10; signature 5,646 bytes), KECCAK_PERM=2; no BENCH command
-lifetime limit 287,700 signatures: the limit lean-sphincs proves for this profile (its scripts/scheme.py, LIMITS); store of 88,064 bytes, format version 3 (a store of app 0.5.0 or 0.6.0 has no key)
-fault countermeasures (src/crypto/lsf_dev.h): top tags, double middle, double bottom, double FORS, counter re-check: all on; no fault injector
+app version 0.8.0, built by scripts/build.sh
+leanSphincs as lean-sphincs commit 898685d defines it, standard users' profile (hypertree 18 + 5 + 5, the first 2^10 top leaves kept; FORS 16 x 10; signature 5,646 bytes), KECCAK_PERM=2
+lifetime limit 287,700 signatures: the limit lean-sphincs proves for this profile (its scripts/scheme.py, LIMITS); NVM of 89,088 bytes: the store of 88,064 bytes (header format version 4; a header of apps 0.5.0 to 0.7.0 is no key, and its page is zeroed), the settings record, a guard page
+fault countermeasures (src/crypto/lsf_dev.h): top tags, double middle, double bottom, double FORS, counter re-check, the randomizer walk run twice: all on (0x3F); a signature is released only after the user's approval (lsf_dev_sign_approve) and is counted; no fault injector
+leansphincs-final-device: the default build; the key's seed from the recovery phrase (the SLIP-21 node of LEANSPHINCS, then one Keccak-256: doc/DESIGN.md 8.3), never stored; load parameters: curve slip21, SLIP-21 label LEANSPHINCS, no U2F; no test command, no host seed; the commands of CLA 0xE0 (doc/APDU.md): a signature is computed in slices while its review is on screen
+leansphincs-final-test: TEST build (CLA 0xE1: host seeds, headless self-approved signing, statistics, the scheduler's statistics E1 0C and slice budgets E1 0D, the derivation probe E1 0E); load parameters: curve slip21, SLIP-21 label LEANSPHINCS-TEST; NOT for a real key
 NOT approved for loading until listed in scripts/APPROVED-SHA256 (scripts/load.sh); see legacy-p99r/SAFETY.md.
