@@ -11,12 +11,14 @@ counters, and with the native signer's. Run by tests/emu/speculos_app.sh in phas
               permutations of the two runs = 568,025 + what the restart lost; two signatures (the app's own step,
               a test budget) = vectors, each the first under its top leaf; counter 2; refusals (budget over the
               cap, wrong lengths and parameters, reading a signature that is not ready)
-  --phase 3   TEST build, image reloaded: the key and the counter (2) survived; a third signature; counter 3
+  --phase 3   TEST build, image reloaded: the key and the counter (2) survived; a third signature; counter 3; rule 5 of
+              4.4: a released signature stays readable through the commands that start no operation and is wiped by
+              each that does, also when it is refused
   --damage-header IMAGE   (no emulator) flips one bit of the newest header of the NVM image, the one that says
               READY; the other slot holds the header written before it ("key generation, 36 pages done")
   --phase 5   TEST build on that image: no key, key generation in progress at 36 pages; KEYGEN P1 = 1 repeats
-              the last unit: the same key WITH its counter (3) and its tags (a message that has signed signs
-              again with the same bytes, its middle tree built once); counter 4
+              the last unit: the same key WITH its counter and its tags (a message that has signed signs
+              again with the same bytes, its middle tree built once); the counter goes on
   --phase 4   the default build on the TEST build's image: the key is not loaded (another mode: key state 4), no
               signature; the test commands do not exist (CLA 0xE1: 6E00 for every INS)
   --device    the default build, empty image, through its screen: a key from Speculos' recovery phrase (the key
@@ -222,6 +224,34 @@ def phase3(P, dev):
     sv = k["sigs"][2]
     P.sign_checked(dev, r, tops, bytes.fromhex(sv["m"]), None, "signature 2 ", sv["sig"])
     check(dev.info()["count"] == 3, "counter 3")
+    # Rule 5 of 4.4: a released signature stays readable through the commands that do not start an operation, and is
+    # wiped by each that does, before its own checks (also when it is then refused).
+    keep = [("E0 03 GET_VERSION", E.CLA, E.GET_VERSION, 0, 0, b""), ("E0 0A GET_KEY_INFO", E.CLA, E.GET_KEY_INFO, 0, 0, b""),
+            ("E0 05 GET_PUBLIC_KEY P1 = 0", E.CLA, E.GET_PUBLIC_KEY, 0, 0, b""), ("E1 01 INFO", E.CLA_TEST, E.INFO, 0, 0, b""),
+            ("E1 06 GET_STATS", E.CLA_TEST, E.STATS, 0, 0, b""), ("E1 03 GET_PUBKEY", E.CLA_TEST, E.PUBKEY, 0, 0, b""),
+            ("E1 08 NOP", E.CLA_TEST, E.NOP, 0, 0, b""), ("E1 0C GET_SCHED_STATS", E.CLA_TEST, E.GET_SCHED_STATS, 0, 0, b""),
+            ("E1 04 P1 = 1 (a step with none in progress: B005)", E.CLA_TEST, E.SIGN, 1, 0, b"")]
+    wipe = [("E1 04 SIGN P1 = 0 with a 35-byte message (6700)", E.CLA_TEST, E.SIGN, 0, 0, bytes(35), E.SW_WRONG_LENGTH),
+            ("E1 02 KEYGEN P1 = 0 with P2 = 1 (6A86)", E.CLA_TEST, E.KEYGEN, 0, 1, P.seed, E.SW_P1P2),
+            ("E1 0A RESET without its word (6700)", E.CLA_TEST, E.RESET, 0, 0, b"RESEX", E.SW_WRONG_LENGTH),
+            ("E0 06 SIGN_TX chunk 0, more to come (9000)", E.CLA, E.SIGN_TX, 0, 0x80, E.tx_case("minimal")["T"][:40], E.SW_OK),
+            ("E0 07 SIGN_HASH with 35 bytes", E.CLA, E.SIGN_HASH, 0, 0, bytes(35), None)]
+    for j, (what, cla, ins, p1, p2, data, want) in enumerate(wipe):
+        m = E.msg(b"rule 5", j)
+        per, total = dev.run_op(E.SIGN, m)
+        sig = dev.read_sig()
+        ok = sig == r.sign(m)
+        if j == 0:
+            for kw, kc, ki, k1, k2, kd in keep:
+                dev.xfer(kc, ki, k1, k2, kd)
+            ok = ok and dev.read_sig() == sig
+            check(ok, "rule 5: a released signature stays readable after %s" % ", ".join(x[0] for x in keep))
+        sw = dev.sw(cla, ins, p1, p2, data)
+        check(ok and (want is None or sw == want) and dev.sw(E.CLA_TEST, E.GET_SIG, 0) == E.SW_SEQUENCE,
+              "rule 5: %s (%04X) wipes the released signature: E1 05 then B005" % (what, sw))
+    if P.cli:
+        P.cli.close()
+    P.rec["count3"] = dev.info()["count"]
 
 
 def damage_header(path):
@@ -249,16 +279,18 @@ def phase5(P, dev):
     i = dev.info()
     check(dev.apdu(E.CLA_TEST, E.PUBKEY).hex() == k["pk"] and i["status"] == 2, "KEYGEN P1 = 1 (%d APDU, %s permutations): the last unit "
           "repeated, the same public key" % (len(per), f"{sum(per):,}"))
-    check(i["count"] == 3, "  its counter is still 3 (%d): a resumed key generation does not clear the counter of the key it makes" % i["count"])
+    want = P.rec["count3"]
+    check(i["count"] == want, "  its counter is still %d (%d): a resumed key generation does not clear the counter of the key it makes"
+          % (want, i["count"]))
     sv = k["sigs"][0]
     m = bytes.fromhex(sv["m"])
     per, total = dev.run_op(E.SIGN, m)
     _, phases = dev.stats()
     r = E.Reference(P.seed)
     cost = r.cost(m, first=False)
-    check(dev.read_sig().hex() == sv["sig"] and phases == cost["phases"] and phases[7] == E.TREE_PERMS and dev.info()["count"] == 4,
+    check(dev.read_sig().hex() == sv["sig"] and phases == cost["phases"] and phases[7] == E.TREE_PERMS and dev.info()["count"] == want + 1,
           "  signature 0 again = vector, under its top leaf's tag (trees again: %d permutations, the bottom tree only; the cost of "
-          "a top leaf that has signed): the tags were kept; counter 4" % phases[7])
+          "a top leaf that has signed): the tags were kept; counter %d" % (phases[7], want + 1))
 
 
 def phase4(P, dev, name):

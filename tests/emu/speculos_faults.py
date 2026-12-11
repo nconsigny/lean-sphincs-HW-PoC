@@ -118,9 +118,9 @@ class Faults:
             self.dev.apdu(E.CLA_TEST, E.FAULT, fault)
         try:
             self.dev.run_op(E.SIGN, m)
+            return self.dev.read_sig(), E.SW_OK
         except ApduError as e:
             return None, e.sw
-        return self.dev.read_sig(), E.SW_OK
 
     def refused(self, m, fault, what, sw_want=E.SW_FAULT):
         sig, sw = self.sign(m, fault)
