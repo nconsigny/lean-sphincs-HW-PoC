@@ -1,0 +1,3 @@
+# the live screenshots of a run (Ragger compares them with snapshots/), pytest's cache
+snapshots-tmp/
+.pytest_cache/
