@@ -278,11 +278,12 @@ def screen(dev, k):
 
     def next_tx(first=None):
         """A SIGN_TX whose top leaf is new (first=True), has signed (False), or either (None)."""
-        while True:
+        for _ in range(20000):
             nonce[0] += 1
             T, m = E.tx_of(nonce[0])
             if first is None or tops.first(m) == first:
                 return T, m
+        raise RuntimeError("no transaction found under a %s top leaf" % ("new" if first else "used"))
 
     def review(T, ticks, approve, during=None):
         dev.send_sign_tx(T)

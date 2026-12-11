@@ -50,11 +50,12 @@ class Sched:
 
     def tx(self, first, w_max=1000):
         """A SIGN_TX whose top leaf has signed (first=False) or not (True), with a walk of fewer than w_max digests."""
-        while True:
+        for _ in range(20000):
             self.nonce += 1
             T, m = E.tx_of(self.nonce, b"sched")
             if self.tops.first(m) == first and self.r.walk(m)[0] < w_max:
                 return T, m
+        raise RuntimeError("no transaction found under a %s top leaf (has no signature been released?)" % ("new" if first else "used"))
 
     def model(self, m, first, review, finish=E.SLICE_FINISH, when="wait"):
         """The slice rule applied to the reference's walk and counters (slices.py): the slices before LSF_WAIT (a call
@@ -96,7 +97,8 @@ class Sched:
         resp, n, st = self.review(T, ticks, "approve")
         sig, sw = self.dev.read_signature()
         ok_sig = resp == (m + b"\x16\x0e", E.SW_OK) and sig == self.r.sign(m)
-        if ok_sig:
+        if resp is not None and resp[1] == E.SW_OK:
+            # released (whatever its bytes): its top leaf has signed and the counter has moved
             self.count += 1
             self.tops.signed(m)
         nat = None
