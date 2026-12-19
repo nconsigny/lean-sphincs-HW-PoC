@@ -1,0 +1,32 @@
+[package]
+name = "lsf-pr90"
+version = "0.9.0"
+edition = "2021"
+build = "../build.rs"
+[[bin]]
+name = "lsf-pr90"
+path = "../src/main.rs"
+
+[dependencies]
+zeroize = { version = "=1.9.2", default-features = false }
+ledger_device_sdk = { version = "=1.48.3", features = ["io_new", "sys", "nano_nbgl"] }
+
+lsf-shell = { path = "../lsf-shell" }
+
+[build-dependencies]
+cc = "1.2"
+bindgen = "0.72.1"
+
+[package.metadata.ledger]
+curve = ["ed25519"]
+flags = "0"
+path = ["44'/1272979177'"]
+name = "leanSPHINCS PR90"
+nanosplus = { icon = "icons/leansphincs_14px.gif" }
+
+nanox = { icon = "icons/leansphincs_14px.gif" }
+stax = { icon = "icons/leansphincs_32px.gif" }
+flex = { icon = "icons/leansphincs_40px.gif" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(ledger_device, values("apex_p", "stax", "flex", "nanox", "nanosplus"))'] }

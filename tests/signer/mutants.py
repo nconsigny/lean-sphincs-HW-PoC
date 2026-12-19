@@ -197,9 +197,9 @@ MUTANTS = {
     "ring-not-read-back": ("the counter record is not read back after it is written", "faults", [
         ("lsf_dev.c", "    if (!ring_read(d, count % LSF_RING_SLOTS, &back) || back != count) {\n        return false;\n    }\n", "    (void) back;\n")]),
     "zeros-are-empty": ("an erased tag record (zeros) is taken for an empty one", "faults", [
-        ("lsf_dev.c", "    if ((s[30] != TAG_KIND_EMPTY && s[30] != TAG_KIND_TAG) || s[31] != 0) {\n        return LSF_ERR_STORE;\n    }\n    c = get_be32(s + LSF_N);",
+        ("lsf_dev.c", "    if ((s[LSF_TAG_SLOT - 2u] != TAG_KIND_EMPTY && s[LSF_TAG_SLOT - 2u] != TAG_KIND_TAG) || s[LSF_TAG_SLOT - 1u] != 0) {\n        return LSF_ERR_STORE;\n    }\n    c = get_be32(s + LSF_N);",
          "    { uint8_t z = 0; for (uint32_t i = 0; i < LSF_TAG_SLOT; i++) { z |= s[i]; } if (z == 0) { return LSF_TAG_EMPTY; } }\n"
-         "    if ((s[30] != TAG_KIND_EMPTY && s[30] != TAG_KIND_TAG) || s[31] != 0) {\n        return LSF_ERR_STORE;\n    }\n    c = get_be32(s + LSF_N);")]),
+         "    if ((s[LSF_TAG_SLOT - 2u] != TAG_KIND_EMPTY && s[LSF_TAG_SLOT - 2u] != TAG_KIND_TAG) || s[LSF_TAG_SLOT - 1u] != 0) {\n        return LSF_ERR_STORE;\n    }\n    c = get_be32(s + LSF_N);")]),
     "tag-check-without-leaf": ("the check of a tag record does not cover its leaf", "faults", [
         ("lsf_dev.c", '    check8("LSFG", d->key.P, leaf, b, sizeof(b), out);', '    (void) leaf; check8("LSFG", d->key.P, 0, b, sizeof(b), out);')]),
     "kg-surrogates-reuse": ("key generation: the surrogates' second computation copies the first", "faults", [
@@ -211,7 +211,10 @@ MUTANTS = {
         ("lsf_dev.c", "                d->kg_sub = (d->kg_flags & LSF_KGF_SIGNED) != 0 ? LSF_KG_READY : LSF_KG_RING;",
          "                d->kg_check = LSF_KG_CLEAR;\n                d->kg_sub = LSF_KG_RING;")]),
     "record-above-lifetime-ignored": ("a counter record above the lifetime is taken for no record", "check", [
-        ("lsf_dev.c", "    if (*count > LSF_LIFETIME) {\n        *count = LSF_LIFETIME;\n    }\n    return true;", "    return *count <= LSF_LIFETIME;")]),
+        ("lsf_dev.c", "    if (*count > LSF_LIFETIME) {\n        *count = LSF_LIFETIME;\n    }\n    return RING_VALID;",
+         "    return *count <= LSF_LIFETIME ? RING_VALID : RING_BAD;")]),
+    "counter-falls-back": ("a damaged newest counter record lets the counter fall back to the record before it", "check", [
+        ("lsf_dev.c", "    best += lost;\n", "    best += 0u * lost;\n")]),
     "no-lifetime": ("neither refusal at the lifetime (when a signature begins, before its release)", "lifetime", [
         ("lsf_dev.c", LIFE_BEGIN, "    g_lsf_perms = 0;"), ("lsf_dev.c", LIFE_RELEASE, "#if LSF_CM_TOP_TAGS")]),
     # The slice rule (lsf_dev.h): a run without its limit does what the signer did before it had the rule.

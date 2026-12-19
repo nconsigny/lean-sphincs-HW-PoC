@@ -45,3 +45,7 @@ env/
 # Unit tests and fuzzing (host builds, in the overlay)
 unit-tests/build/
 fuzzing/build/
+
+/rust/**/target/
+/rust/out/
+/rust/.build/

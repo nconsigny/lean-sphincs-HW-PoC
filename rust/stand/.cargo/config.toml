@@ -1,0 +1,9 @@
+[profile.release]
+opt-level = 'z'
+lto = true
+overflow-checks = true
+panic = "abort"
+
+[unstable]
+build-std = ["core", "alloc"]
+build-std-features = ["compiler-builtins-mem"]

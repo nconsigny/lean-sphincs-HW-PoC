@@ -472,9 +472,12 @@ def main():
     m = next(fresh)
     c0 = dev.count()
     sf, err, hit = sign_wfault(m, 2, 1)
-    check(hit and sf is None and err == STORE and dev.count() == c0,
-          "the write of the counter record landed with one bit wrong: refused (STORE) by its read-back, nothing released, counter unchanged (%d)" % c0)
-    check(ok(dev.sign(m)[0], m) and dev.count() == c0 + 1, "  the same message then signs; counter %d" % (c0 + 1))
+    # The slot now holds a record that fails its check, right after the newest valid one: it counts as one signature
+    # (it cannot be told from the record of a released signature that was damaged later).
+    check(hit and sf is None and err == STORE and dev.count() == c0 + 1,
+          "the write of the counter record landed with one bit wrong: refused (STORE) by its read-back, nothing released; the damaged "
+          "slot counts as one signature (counter %d)" % (c0 + 1))
+    check(ok(dev.sign(m)[0], m) and dev.count() == c0 + 2, "  the same message then signs; counter %d" % (c0 + 2))
 
     # Damaged, erased and overwritten records: that top leaf refuses (fail closed); restored, it signs.
     at = dev.tag_off(top)

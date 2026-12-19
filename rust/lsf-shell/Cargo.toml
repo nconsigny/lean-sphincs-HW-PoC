@@ -1,0 +1,10 @@
+[package]
+name = "lsf-shell"
+version = "0.0.1"
+edition = "2021"
+
+[dependencies]
+
+# The tests run optimised, with the overflow and debug checks kept (tests/random.rs runs many cases).
+[profile.test]
+opt-level = 2

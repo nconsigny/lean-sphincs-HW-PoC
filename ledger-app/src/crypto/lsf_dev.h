@@ -104,7 +104,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#if defined(LSF_PR90)
+#include "engine/lsf.h"
+#else
 #include "lsf.h"
+#endif
 
 #ifndef LSF_TEST_MODE
 #define LSF_TEST_MODE 0
@@ -117,21 +121,26 @@
 #define LSF_HDR_OFF      0u
 #define LSF_TREE_OFF     (2u * LSF_PAGE)
 #define LSF_NODES        (2u * LSF_KEPT - 1u)  // 2,047
-#define LSF_NODES_PER_PG 28u
+#define LSF_NODES_PER_PG (LSF_N == 20u ? 24u : 28u)
 #define LSF_TREE_PAGES   ((LSF_NODES + LSF_NODES_PER_PG - 1u) / LSF_NODES_PER_PG)  // 74
 #define LSF_LEAF_PAGES   (LSF_KEPT / LSF_NODES_PER_PG)                             // 36 pages of leaves only
 #define LSF_RING_OFF     (LSF_TREE_OFF + LSF_TREE_PAGES * LSF_PAGE)
 #define LSF_RING_SLOTS   32u
 #define LSF_TAG_OFF      (LSF_RING_OFF + LSF_RING_SLOTS * LSF_PAGE)
-#define LSF_TAG_SLOT     32u
+#define LSF_TAG_SLOT     (LSF_N + 14u)
 #define LSF_TAGS_PER_PG  (LSF_PAGE / LSF_TAG_SLOT)     // 16
-#define LSF_TAG_PAGES    (LSF_KEPT / LSF_TAGS_PER_PG)  // 64
+#define LSF_TAG_PAGES    ((LSF_KEPT + LSF_TAGS_PER_PG - 1u) / LSF_TAGS_PER_PG)
 #define LSF_STORE_BYTES  (LSF_TAG_OFF + LSF_TAG_PAGES * LSF_PAGE)
 
+#if defined(LSF_PR90)
+LSF_STATIC_ASSERT(LSF_TREE_PAGES == 86u && LSF_LEAF_PAGES == 42u && LSF_TAG_PAGES == 69u &&
+                  LSF_RING_OFF == 45056u && LSF_TAG_OFF == 61440u && LSF_STORE_BYTES == 96768u, store_layout);
+#else
 LSF_STATIC_ASSERT(LSF_NODES == 2047u && LSF_TREE_PAGES == 74u && LSF_LEAF_PAGES == 36u && LSF_TAG_PAGES == 64u,
                   store_pages);
 LSF_STATIC_ASSERT(LSF_RING_OFF == 38912u && LSF_TAG_OFF == 55296u && LSF_STORE_BYTES == 88064u, store_layout);
 LSF_STATIC_ASSERT(LSF_NODES_PER_PG *LSF_N + 8u <= LSF_PAGE && LSF_KEPT % LSF_TAGS_PER_PG == 0u, store_pages_fit);
+#endif
 
 #ifndef LSF_CM_TOP_TAGS
 #define LSF_CM_TOP_TAGS 1
@@ -162,8 +171,8 @@ LSF_STATIC_ASSERT(LSF_NODES_PER_PG *LSF_N + 8u <= LSF_PAGE && LSF_KEPT % LSF_TAG
 #endif
 #if !LSF_TEST_MODE && !LSF_TEST_HARNESS                                                                           \
     && (LSF_CM_TOP_TAGS != 1 || LSF_CM_DOUBLE_MIDDLE != 1 || LSF_CM_DOUBLE_BOTTOM != 1 || LSF_CM_DOUBLE_FORS != 1 \
-        || LSF_CM_COUNTER_RECHECK != 1 || LSF_CM_WALK_RECHECK != 1 || LSF_LIFETIME != 287700u || LSF_FAULT_HOOK)
-#error "a production build has every LSF_CM_* at 1, LSF_LIFETIME at 287,700 and no fault injector"
+        || LSF_CM_COUNTER_RECHECK != 1 || LSF_CM_WALK_RECHECK != 1 || LSF_LIFETIME != (LSF_N == 20u ? 130687u : 287700u) || LSF_FAULT_HOOK)
+#error "a production build has every LSF_CM_* at 1, the profile lifetime and no fault injector"
 #endif
 
 // A test-only fault injector (LSF_FAULT_HOOK, lsf.h: the native tests, and an emulator-only build of the app
@@ -257,10 +266,10 @@ extern uint32_t g_lsf_fault;
 // A budget counts perms, and LSF_WRITE_COST for each page write ("units").
 #define LSF_WRITE_COST  15u   // a page write was measured at about 2.5 ms (README.md)
 #define LSF_RUN_OVER    14u   // a run passes its limit by at most this: the last FORS leaf, FORS key
-#define LSF_ATOM_PRE    556u  // largest whole sub-step before approval: a lower-tree leaf, 5 nodes
-#define LSF_ATOM_POST   865u  // after approval: verification and commit at a first use, two writes
-#define LSF_ATOM_KEYGEN 588u  // key generation: a leaf, its page's check, the header's, two writes
-#define LSF_KG_OVER     30u  // a run of key generation's last unit: a page of tag records, a write
+#define LSF_ATOM_PRE    (LSF_PERMS_LEAF + LSF_H0)  // largest whole sub-step before approval: a lower-tree leaf, 5 nodes
+#define LSF_ATOM_POST   (LSF_PERMS_VERIFY + 36u)  // after approval: verification and commit at a first use, two writes
+#define LSF_ATOM_KEYGEN (LSF_PERMS_LEAF + 37u)  // key generation: a leaf, its page's check, the header's, two writes
+#define LSF_KG_OVER     (LSF_TAGS_PER_PG + 14u)  // a run of key generation's last unit: a page of tag records, a write
 LSF_STATIC_ASSERT(LSF_RUN_OVER == 1u + LSF_A + LSF_PERMS_FORS_KEY,
                   a_run_ends_with_a_leaf_its_10_nodes_and_the_fors_key);
 LSF_STATIC_ASSERT(LSF_ATOM_PRE == LSF_PERMS_LEAF + LSF_H0 && LSF_ATOM_PRE == LSF_PERMS_LEAF + LSF_H1,

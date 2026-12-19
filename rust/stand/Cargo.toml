@@ -1,0 +1,28 @@
+[package]
+name = "lsf-stand"
+version = "0.9.0"
+edition = "2021"
+build = "../build.rs"
+[[bin]]
+name = "lsf-stand"
+path = "../src/main.rs"
+
+[dependencies]
+zeroize = { version = "=1.9.2", default-features = false }
+ledger_device_sdk = { version = "=1.48.3", features = ["io_new", "sys", "nano_nbgl"] }
+
+lsf-shell = { path = "../lsf-shell" }
+
+[build-dependencies]
+cc = "1.2"
+bindgen = "0.72.1"
+
+[package.metadata.ledger]
+curve = ["ed25519"]
+flags = "0"
+path = ["19539'/60'/345915949'"]
+name = "leanSPHINCS"
+nanosplus = { icon = "icons/leansphincs_14px.gif" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(ledger_device, values("apex_p", "stax", "flex", "nanox", "nanosplus"))'] }

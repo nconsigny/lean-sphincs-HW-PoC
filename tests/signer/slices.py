@@ -554,8 +554,11 @@ def keygen_rows(cli, args, rnd, v, tags):
     ring = bytes.fromhex(cli.cmd("peek %d %d" % (lay["ring"], RING_SLOTS * PAGE))[1])
     slot, rec = ring_record(P, root, 0)
     st = cli.cmd("init")
-    check(slot == 0 and ring[:len(rec)] == rec and not any(ring[len(rec):]) and st[2:7:2] == ["2", "0", "0"],
-          "the counter record of 0 is in the ring (slot 0, as this test computes it), and nothing else; the key loads, counter 0")
+    empty = b"LSFE" + bytes(PAGE - 4)
+    check(slot == 0 and ring[:len(rec)] == rec and not any(ring[len(rec):PAGE])
+          and all(ring[i * PAGE:(i + 1) * PAGE] == empty for i in range(1, RING_SLOTS)) and st[2:7:2] == ["2", "0", "0"],
+          "the counter record of 0 is in the ring (slot 0, as this test computes it), and the 31 other slots are empty slots "
+          "(the word LSFE, then zeros); the key loads, counter 0")
 
     # abort during a key generation: its progress is wiped with the operation; it resumes at the page's first leaf.
     cli.cmd("reset")

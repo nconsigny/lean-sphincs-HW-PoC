@@ -329,10 +329,11 @@ def main():
     out = cli.cmd("init")
     check(out[2] == "2" and out[6] == str(n) and [bytes.fromhex(cli.cmd("peek %d %d" % (off, HDR_BYTES))[1]) for off in (0, PAGE)] == hdrs,
           "format version 4 and the scheme word written back the same way: the ready key, counter %d" % n)
-    # The counter: the newest record damaged -> the one before counts (one lower), never a reset to a higher value.
+    # The counter: the newest record damaged -> the counter does not fall back to the record before it (the slot
+    # after that record holds neither the record of 32 signatures earlier nor an empty slot: it counts as one).
     cli.cmd("poke %d 1" % (lay["ring"] + (n % 32) * PAGE + 4))
     out = cli.cmd("init")
-    check(out[6] == str(n - 1), "the newest counter record damaged: the previous record counts (%s)" % out[6])
+    check(out[6] == str(n), "the newest counter record damaged: the counter does not fall back (%s)" % out[6])
     cli.cmd("poke %d 1" % (lay["ring"] + (n % 32) * PAGE + 4))
     # The counter at the real limit, with records written by this test as the signer writes them (that
     # ring_record is the signer's formula is shown first: it reproduces the newest record). One below the limit:
@@ -353,6 +354,7 @@ def main():
         for at, old in saved.items():
             assert cli.cmd("put %s %d" % (old, at)) == ["ok"]
 
+    put_record(life - 32)  # what the slot after the newest record holds in a ring the signer wrote
     put_record(life - 1)
     st = cli.cmd("init")
     sv = k["sigs"][0]

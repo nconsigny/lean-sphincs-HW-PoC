@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Every test of the Rust app that needs no device. Only emulator test phrases are used.
+#   native    the shell crate's tests (the parser and the reassembly on random input among them), the engine's
+#             storage policies under AddressSanitizer, power loss at every store write and damage to every page
+#   emulator  per device: the review flow against the reference signer, random and malformed APDUs against a
+#             model of the protocol, the deepest stack reached
+# Builds first: rust/build.sh, and DEVICE=nanox|stax|flex rust/build.sh. SKIP_POWERLOSS=1 leaves out the
+# power-loss runs (about 6 minutes on 16 cores).
+set -euo pipefail
+cd "$(dirname "$0")"
+mkdir -p out out/emu
+./native.sh 2>&1 | tee out/native.log
+cargo clippy --locked --manifest-path lsf-shell/Cargo.toml --all-targets -- -D warnings
+[[ ${SKIP_POWERLOSS:-0} == 1 ]] || ./powerloss.sh | tee out/powerloss.txt
+python="$(realpath ../env)/venv-speculos/bin/python"
+: >out/stack.txt
+for device in nanosplus nanox stax flex; do
+    case "$device" in nanosplus) suffix=; profiles="stand pr90" ;; *) suffix="-$device"; profiles=pr90 ;; esac
+    for profile in $profiles; do
+        elf="out/lsf-$profile$suffix.elf"
+        python3 tests/check_path.py "$profile" "$elf"
+        for phrase in default second; do
+            DEVICE=$device ./test.sh "$profile" "$phrase" | tee "out/emu/$profile-$device-$phrase-review.txt"
+        done
+        DEVICE=$device TEST_SCRIPT=apdu_fuzz.py TEST_TIMEOUT=1500 ./test.sh "$profile" default |
+            tail -n 1 | tee "out/emu/$profile-$device-default-apdu_fuzz.txt"
+        "$python" -B tests/stack.py "$elf" "$profile" "$device" | grep STACK | tee -a out/stack.txt
+    done
+done
+(cd out && sha256sum lsf-*.elf >SHA256SUMS)
+echo "ALL PASS"

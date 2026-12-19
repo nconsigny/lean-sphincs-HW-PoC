@@ -1,3 +1,14 @@
+# leanSPHINCS Ledger review builds
+
+**[Rust 0.9.0, original and PR #90](rust/README.md)** is the current implementation in this worktree.
+Use `rust/build.sh` and `rust/check.sh`. The emulator binaries are in `rust/out/`.
+They support the LSTX demo format on Nano S Plus. Neither has been tested or approved for real hardware.
+
+The sections below document the C 0.8.0 reference. Its manifest, CI workflows, `scripts/build.sh` and
+`dist/` still target C. The Rust application uses SLIP-0010 and supports clear signing only.
+
+---
+
 # leanSPHINCS on a Ledger Nano S Plus
 
 **Status: app 0.8.0. Nothing has run on a device. No build is approved for loading**: `scripts/APPROVED-SHA256`

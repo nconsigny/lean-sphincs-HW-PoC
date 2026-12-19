@@ -149,7 +149,13 @@ static void check8(const char tag[4], const uint8_t *P, uint32_t index, const ui
 // signed with other counters: second codewords. The assertion below stops such a build. (The profile b is
 // also hashed into P, lsf.h: the same seed under another b is another key.)
 #define HDR_MAGIC   0x3146534Cu  // "LSF1" little-endian
+#if defined(LSF_PR90)
+// Distinct from both the original v4 and the PR90 proof of concept's v4 flash-seed layout.
+// P at 52, zero PRF slot at 72, root at 104, surrogates at 124, checksum at 324.
+#define HDR_VERSION 5u
+#else
 #define HDR_VERSION 4u
+#endif
 #define HDR_SCHEME  16u
 #define HDR_SEED    20u
 #define HDR_P       (HDR_SEED + LSF_SEED_BYTES)
@@ -158,6 +164,15 @@ static void check8(const char tag[4], const uint8_t *P, uint32_t index, const ui
 #define HDR_SUR     (HDR_ROOT + LSF_N)
 #define HDR_DATA    (HDR_SUR + LSF_SURROGATES * LSF_N)
 #define HDR_BYTES   (HDR_DATA + 8u)
+#if defined(LSF_PR90)
+LSF_STATIC_ASSERT(HDR_P == 52u && HDR_ZERO == 72u && HDR_ROOT == 104u && HDR_SUR == 124u &&
+                  HDR_DATA == 324u && HDR_BYTES == 332u && HDR_BYTES <= LSF_PAGE, header_layout);
+LSF_STATIC_ASSERT(HDR_VERSION == 5u && LSF_SCHEME_ID == 0x1ACB5413u && LSF_N == 20u &&
+                  LSF_HTOP == 20u && LSF_H1 == 5u && LSF_H0 == 5u && LSF_K == 17u &&
+                  LSF_A == 10u && LSF_V == 40u && LSF_CHAIN == 16u && LSF_T == 375u &&
+                  LSF_KEPT_B == 10u && LSF_MSG_BYTES == 40u && LSF_SEED_BYTES == 32u &&
+                  LSF_PRF_BYTES == 32u, header_pr90);
+#else
 LSF_STATIC_ASSERT(HDR_P == 52u && HDR_ZERO == 70u && HDR_ROOT == 102u && HDR_SUR == 120u && HDR_DATA == 264u
                       && HDR_BYTES == 272u && HDR_BYTES <= LSF_PAGE,
                   header_layout);
@@ -166,26 +181,34 @@ LSF_STATIC_ASSERT(HDR_VERSION == 4u && LSF_SCHEME_ID == 0x898685D6u && LSF_N == 
                       && LSF_T == 340u && LSF_KEPT_B == 10u && LSF_MSG_BYTES == 36u && LSF_SEED_BYTES == 32u
                       && LSF_PRF_BYTES == 32u,
                   header_version_4_is_this_scheme_revision_and_parameter_set);
+#endif
 // The header's mode byte: a build loads only headers of its own mode. 'T' a TEST build (host seeds), 'D' a seed
-// kept in the store, 'S' a seed that is never stored (the SLIP-21 build).
+// kept in the store, 'S' a seed that is never stored (recovery-phrase builds).
+#if defined(LSF_SLIP10)
+#if LSF_SEED_STORED || LSF_TEST_MODE || LSF_FAULT_HOOK
+#error "SLIP-10 builds must not accept, store or inject secrets"
+#endif
+#define MODE_BYTE ((uint8_t) 'R')  // recovery phrase, SLIP-0010, application-specific master key
+#else
 #define MODE_BYTE ((uint8_t) (LSF_TEST_MODE ? 'T' : (LSF_SEED_STORED ? 'D' : 'S')))
+#endif
 LSF_STATIC_ASSERT(LSF_TEST_MODE == 0 || LSF_SEED_STORED == 1, a_test_build_keeps_its_host_seed);
 
 // What the store's checks cost, in permutations: a header 3, a page of the subtree 4, a tag record 1, a counter
 // record 1. A page of key generation, its 28 one-time keys, the page's check, the header's and the two writes,
 // is 15,465 units (lsf_dev.h, lsf_dev_keygen_step).
 LSF_STATIC_ASSERT(CHECK8_PERMS(HDR_DATA) == 3u && CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N) == 4u
-                      && CHECK8_PERMS(2u * LSF_N + 5u) == 1u && CHECK8_PERMS(26u) == 1u
+                      && CHECK8_PERMS(2u * LSF_N + 5u) == 1u && CHECK8_PERMS(8u + LSF_N) == 1u
                       && LSF_NODES_PER_PG * LSF_PERMS_LEAF + CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N)
                                  + CHECK8_PERMS(HDR_DATA) + 2u * LSF_WRITE_COST
-                             == 15465u,
+                             == (LSF_N == 20u ? 14749u : 15465u),
                   permutations_of_the_store_checks);
 // The sizes the slice rule names (lsf_dev.h), from the same counts. The last sub-step of a signature, at a top
 // leaf's first use: the verification, the tag read, its write (the record read, built, read back) and the
 // counter's (the record built, read back), and the two page writes. A leaf of key generation that ends its
 // page: the leaf, the page's check, the header's, two page writes. A page of 16 tag records and its write.
 LSF_STATIC_ASSERT(
-    LSF_PERMS_VERIFY + 4u * CHECK8_PERMS(2u * LSF_N + 5u) + 2u * CHECK8_PERMS(26u) + 2u * LSF_WRITE_COST
+    LSF_PERMS_VERIFY + 4u * CHECK8_PERMS(2u * LSF_N + 5u) + 2u * CHECK8_PERMS(8u + LSF_N) + 2u * LSF_WRITE_COST
             == LSF_ATOM_POST
         && LSF_PERMS_LEAF + CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N) + CHECK8_PERMS(HDR_DATA) + 2u * LSF_WRITE_COST
                == LSF_ATOM_KEYGEN
@@ -240,11 +263,14 @@ static bool seq_newer(uint32_t a, uint32_t b) {
     return diff != 0 && diff < 0x80000000u;
 }
 
+#ifndef LSF_SLIP10
 // True if h is a header of an older app (format version 1, 2 or 3: it holds a seed, and from version 2 on
 // SK.prf, in clear), whatever its check and its mode.
 static bool hdr_old(const uint8_t h[HDR_BYTES]) {
     return get_le32(h) == HDR_MAGIC && h[4] >= 1u && h[4] < HDR_VERSION;
 }
+
+#endif
 
 // ---- The subtree ----
 
@@ -279,21 +305,42 @@ static void read_node(uint32_t g, uint8_t out[LSF_N]) {
 
 // ---- The counter ring: magic "LSFC" | count (4) | root (18) | check (8) ----
 #define RING_MAGIC 0x4346534Cu
-#define RING_BYTES 34u
+#define RING_BYTES (16u + LSF_N)
 
-static bool ring_read(const lsf_dev_t *d, uint32_t slot, uint32_t *count) {
-    uint8_t r[RING_BYTES], ck[8];
+// What a ring slot holds: RING_EMPTY (the page as key generation left it, the word "LSFE" and zeros: no record
+// was written there since), RING_VALID (a record of this key; then *count) or RING_BAD (anything else: a damaged
+// or torn record, an erased or zeroed page, a record of another key).
+#define RING_EMPTY_MAGIC 0x4546534Cu
+#define RING_EMPTY       0
+#define RING_VALID       1
+#define RING_BAD         2
+
+static int ring_slot(const lsf_dev_t *d, uint32_t slot, uint32_t *count) {
+    uint8_t r[RING_BYTES], ck[8], any = 0;
     lsf_store_read(LSF_RING_OFF + slot * LSF_PAGE, r, RING_BYTES);
-    if (get_le32(r) != RING_MAGIC || !equal(r + 8, d->key.root, LSF_N)) {
-        return false;
+    for (uint32_t i = 4; i < RING_BYTES; i++) {
+        any |= r[i];
     }
-    check8("LSFC", d->key.P, slot, r, 26, ck);
-    if (!equal(ck, r + 26, 8)) {
-        return false;
+    if (get_le32(r) == RING_EMPTY_MAGIC) {
+        return any == 0 ? RING_EMPTY : RING_BAD;
+    }
+#ifndef LSF_SLIP10
+    // A store written by app 0.7.0 or 0.8.0 (the C app's builds only: a recovery-phrase build loads no such store)
+    // has zeros where this app writes an empty slot.
+    if (any == 0 && get_le32(r) == 0) {
+        return RING_EMPTY;
+    }
+#endif
+    if (get_le32(r) != RING_MAGIC || !equal(r + 8, d->key.root, LSF_N)) {
+        return RING_BAD;
+    }
+    check8("LSFC", d->key.P, slot, r, 8u + LSF_N, ck);
+    if (!equal(ck, r + 8u + LSF_N, 8)) {
+        return RING_BAD;
     }
     *count = get_le32(r + 4);
     if ((*count % LSF_RING_SLOTS) != slot) {
-        return false;
+        return RING_BAD;
     }
     // A record of this key above the lifetime (this build writes none; a build with a higher limit and this
     // format version would have): the key is at its lifetime. Taken for no record, it would let the counter
@@ -301,26 +348,56 @@ static bool ring_read(const lsf_dev_t *d, uint32_t slot, uint32_t *count) {
     if (*count > LSF_LIFETIME) {
         *count = LSF_LIFETIME;
     }
-    return true;
+    return RING_VALID;
 }
 
-// The counter: the newest valid record of the key in the ring. False if the ring holds none (a READY key always
-// has one: its key generation wrote a record of 0); *count is then 0. A record that claims to be the key's costs
-// its check (1 permutation).
+static bool ring_read(const lsf_dev_t *d, uint32_t slot, uint32_t *count) {
+    return ring_slot(d, slot, count) == RING_VALID;
+}
+
+// The counter. False if the ring holds no valid record of the key (a READY key always has one: its key generation
+// wrote a record of 0); *count is then 0. A record that claims to be the key's costs its check (1 permutation).
+//
+// The counter never falls back to an older record. Record c lives in slot c mod 32, so under the newest valid
+// record `best` the ring is known whole: the slot of best + k (k = 1 .. 31) holds record best + k - 32, or, where
+// that is negative, the empty page key generation left. A slot right after `best` that holds anything else may
+// be a record newer than `best` that was torn or damaged, and its signature may have been released: each such
+// slot in a row counts as one signature. So the counter is never below the signatures released while one record
+// of the key is left, and it is above them by at most one for each damaged slot: a write that was cut, whose
+// signature was never released, costs one count of the lifetime, and so does damage to the slot after the newest
+// record. A slot that stays damaged is counted again each time the ring comes round to it (1 in 32). What this
+// cannot see: a page put back whole as it was 32 signatures earlier.
 static bool ring_count(const lsf_dev_t *d, uint32_t *count) {
-    uint32_t best = 0;
+    uint32_t c[LSF_RING_SLOTS];
+    uint8_t  st[LSF_RING_SLOTS];
+    uint32_t best = 0, lost = 0;
     bool     found = false;
     for (uint32_t s = 0; s < LSF_RING_SLOTS; s++) {
-        uint32_t c;
-        if (ring_read(d, s, &c)) {
+        c[s] = 0;
+        st[s] = (uint8_t) ring_slot(d, s, &c[s]);
+        if (st[s] == RING_VALID) {
             found = true;
-            if (c > best) {
-                best = c;
+            if (c[s] > best) {
+                best = c[s];
             }
         }
     }
-    *count = best;
-    return found;
+    *count = 0;
+    if (!found) {
+        return false;
+    }
+    for (uint32_t k = 1; k < LSF_RING_SLOTS; k++) {
+        uint32_t s = (best + k) % LSF_RING_SLOTS;
+        bool     as_left = best + k >= LSF_RING_SLOTS ? (st[s] == RING_VALID && c[s] == best + k - LSF_RING_SLOTS)
+                                                      : (st[s] == RING_EMPTY);
+        if (as_left) {
+            break;
+        }
+        lost = k;
+    }
+    best += lost;
+    *count = best > LSF_LIFETIME ? LSF_LIFETIME : best;
+    return true;
 }
 
 // Builds the record `count` and writes it to its slot. Nothing is read back here.
@@ -330,7 +407,7 @@ static void ring_put(const lsf_dev_t *d, uint32_t count) {
     put_le32(r, RING_MAGIC);
     put_le32(r + 4, count);
     memcpy(r + 8, d->key.root, LSF_N);
-    check8("LSFC", d->key.P, slot, r, 26, r + 26);
+    check8("LSFC", d->key.P, slot, r, 8u + LSF_N, r + 8u + LSF_N);
     store_write(LSF_RING_OFF + slot * LSF_PAGE, r, RING_BYTES);
 }
 
@@ -380,8 +457,8 @@ static void tag_build(const lsf_dev_t *d, uint32_t leaf, uint8_t kind, const uin
     memcpy(s, root, LSF_N);
     put_be32(s + LSF_N, counter);
     tag_check(d, leaf, kind, root, counter, s + LSF_N + 4u);
-    s[30] = kind;
-    s[31] = 0;
+    s[LSF_TAG_SLOT - 2u] = kind;
+    s[LSF_TAG_SLOT - 1u] = 0;
 }
 
 // LSF_TAG_EMPTY, LSF_TAG_VALID (then root and *counter), or LSF_ERR_STORE (a damaged record).
@@ -393,15 +470,15 @@ static int tag_read(const lsf_dev_t *d, uint32_t leaf, uint8_t root[LSF_N], uint
         return LSF_ERR_STORE;
     }
     lsf_store_read(tag_off(leaf), s, LSF_TAG_SLOT);
-    if ((s[30] != TAG_KIND_EMPTY && s[30] != TAG_KIND_TAG) || s[31] != 0) {
+    if ((s[LSF_TAG_SLOT - 2u] != TAG_KIND_EMPTY && s[LSF_TAG_SLOT - 2u] != TAG_KIND_TAG) || s[LSF_TAG_SLOT - 1u] != 0) {
         return LSF_ERR_STORE;
     }
     c = get_be32(s + LSF_N);
-    tag_check(d, leaf, s[30], s, c, ck);
+    tag_check(d, leaf, s[LSF_TAG_SLOT - 2u], s, c, ck);
     if (!equal(ck, s + LSF_N + 4u, 8)) {
         return LSF_ERR_STORE;
     }
-    if (s[30] == TAG_KIND_EMPTY) {
+    if (s[LSF_TAG_SLOT - 2u] == TAG_KIND_EMPTY) {
         for (uint32_t i = 0; i < LSF_N + 4u; i++) {
             any |= s[i];
         }
@@ -429,7 +506,8 @@ static bool tag_write(const lsf_dev_t *d, uint32_t leaf, const uint8_t root[LSF_
 // key-generation page buffer. 16 permutations and a write.
 static void tag_page_put(lsf_dev_t *d, uint32_t p) {
     static const uint8_t zeros[LSF_N] = {0};
-    for (uint32_t i = 0; i < LSF_TAGS_PER_PG; i++) {
+    memset(d->u.page, 0, LSF_PAGE);
+    for (uint32_t i = 0; i < LSF_TAGS_PER_PG && p * LSF_TAGS_PER_PG + i < LSF_KEPT; i++) {
         tag_build(d, p * LSF_TAGS_PER_PG + i, TAG_KIND_EMPTY, zeros, 0, d->u.page + i * LSF_TAG_SLOT);
     }
     store_write(LSF_TAG_OFF + p * LSF_PAGE, d->u.page, LSF_PAGE);
@@ -446,7 +524,7 @@ static bool tag_signed(const lsf_dev_t *d, uint32_t leaf) {
     if (leaf >= LSF_KEPT) {
         return false;
     }
-    lsf_store_read(tag_off(leaf) + 30u, &kind, 1);
+    lsf_store_read(tag_off(leaf) + LSF_TAG_SLOT - 2u, &kind, 1);
     return kind == TAG_KIND_TAG && tag_read(d, leaf, root, &counter) == LSF_TAG_VALID;
 #else
     (void) d;
@@ -469,6 +547,18 @@ static void forget(lsf_dev_t *d) {
     d->load_error = ls;
 }
 
+#ifdef LSF_SLIP10
+// True if the store holds only zeros from `from` to `to` (page-aligned offsets).
+static bool store_blank(uint32_t from, uint32_t to) {
+    uint8_t b[64], any = 0;
+    for (uint32_t off = from; off < to; off += sizeof(b)) {
+        lsf_store_read(off, b, sizeof(b));
+        for (size_t j = 0; j < sizeof(b); j++) any |= b[j];
+    }
+    return any == 0;
+}
+#endif
+
 void lsf_dev_init(lsf_dev_t *d) {
     uint8_t  h[2][HDR_BYTES];
     uint32_t seq[2] = {0, 0};
@@ -477,12 +567,23 @@ void lsf_dev_init(lsf_dev_t *d) {
     lsf_wipe(d, sizeof(*d));
     ok[0] = hdr_read(0, h[0], &seq[0]);
     ok[1] = hdr_read(1, h[1], &seq[1]);
+#ifdef LSF_SLIP10
+    // Do not erase a foreign store or offer to replace a damaged key. One intact header slot can still recover.
+    // Without one, the store is a store without a key only if its ring and its tags were never written (all
+    // zeros): a clean installation, or a first header write cut by a power loss at the very start of the first
+    // key generation. Anything else there may be the counter of a key whose headers were lost (zeroed, erased or
+    // damaged): a key generation over it could clear that counter, so it is refused.
+    if (ok[0] != 1 && ok[1] != 1 && !store_blank(LSF_RING_OFF, LSF_STORE_BYTES)) {
+        ok[0] = -1;
+    }
+#else
     // A header of an older app is never a key here, and it holds a seed in clear: its page is zeroed whole.
     for (uint32_t i = 0; i < 2u; i++) {
         if (ok[i] != 1 && hdr_old(h[i])) {
             store_write(LSF_HDR_OFF + i * LSF_PAGE, NULL, LSF_PAGE);
         }
     }
+#endif
     if (ok[0] != 1 && ok[1] != 1) {
         d->load_error = (ok[0] == -1 || ok[1] == -1) ? LSF_LOAD_MODE : LSF_LOAD_OK;
         lsf_wipe(h, sizeof(h));
@@ -495,7 +596,7 @@ void lsf_dev_init(lsf_dev_t *d) {
     d->seq = seq[pick];
     d->key_status = h[pick][6];
     d->kg_pages = get_le32(h[pick] + 12);
-    // P, the root and the surrogates: public. The seed stays in the store (lsf_dev_stored_seed).
+    // P, the root and the surrogates: public. No secret is loaded into the idle engine.
     memcpy(d->key.P, h[pick] + HDR_P, LSF_N);
     memcpy(d->key.root, h[pick] + HDR_ROOT, LSF_N);
     memcpy(d->sur, h[pick] + HDR_SUR, sizeof(d->sur));
@@ -639,6 +740,13 @@ bool lsf_dev_public_key(const lsf_dev_t *d, uint8_t pk[LSF_PK_BYTES]) {
 int lsf_dev_keygen_begin(lsf_dev_t *d, const uint8_t seed[LSF_SEED_BYTES]) {
     uint32_t  seq = d->seq;
     lsf_key_t k;
+#ifdef LSF_SLIP10
+    // A recovery-phrase build never replaces a key, and never begins over a store it did not load as empty (a
+    // damaged key, a counter without its headers): the last unit could clear the counter of the key that was there.
+    if (d->key_status != LSF_KEY_NONE || d->load_error != LSF_LOAD_OK) {
+        return LSF_ERR_STORE;
+    }
+#endif
     // P (and SK.prf, which key generation does not use: wiped with the local key): one SHAKE256 call over the
     // tag, the profile b and the seed, made before anything of *d is wiped (the seed may point into *d). The seed
     // stays for the operation.
@@ -703,11 +811,11 @@ int lsf_dev_keygen_step(lsf_dev_t *d, uint32_t budget) {
 // (LSF_ATOM_KEYGEN); the whole sub-steps of the last unit are smaller.
 #define KG_SEAL_UNITS \
     (CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N) + 2u * (LSF_PERMS_SURROGATES + LSF_SURROGATES) + LSF_WRITE_COST)
-#define KG_RECORD0_UNITS (2u * CHECK8_PERMS(26u) + LSF_WRITE_COST)
-#define KG_READY_UNITS   (LSF_RING_SLOTS * CHECK8_PERMS(26u) + CHECK8_PERMS(HDR_DATA) + LSF_WRITE_COST)
+#define KG_RECORD0_UNITS (2u * CHECK8_PERMS(8u + LSF_N) + LSF_WRITE_COST)
+#define KG_READY_UNITS   (LSF_RING_SLOTS * CHECK8_PERMS(8u + LSF_N) + CHECK8_PERMS(HDR_DATA) + LSF_WRITE_COST)
 // The items of sub-step 5: the 32 ring slots, then the 1,024 tag records (none without the tags).
 #define KG_SCAN_END (LSF_RING_SLOTS + (LSF_CM_TOP_TAGS ? LSF_KEPT : 0u))
-LSF_STATIC_ASSERT(KG_SEAL_UNITS == 39u && KG_RECORD0_UNITS == 17u && KG_READY_UNITS == 50u
+LSF_STATIC_ASSERT(KG_SEAL_UNITS == (LSF_N == 20u ? 43u : 39u) && KG_RECORD0_UNITS == 17u && KG_READY_UNITS == 50u
                       && KG_READY_UNITS < LSF_ATOM_KEYGEN && LSF_PERMS_LEAF < LSF_ATOM_KEYGEN,
                   whole_sub_steps_of_the_last_unit);
 // The largest item of a run of the last unit, in units, is one more than LSF_KG_OVER: a page of tag records and its
@@ -925,9 +1033,10 @@ static int keygen_substep(lsf_dev_t *d, uint32_t limit) {
             }
             return LSF_MORE;
         case LSF_KG_RING:
-            // 6. Only for a key that has not signed: a run of the 32 ring pages, each cleared whole (a write, no
-            // permutation): where an older app's store had other things (the tags of app 0.6.0 were at these
-            // offsets), nothing of it stays.
+            // 6. Only for a key that has not signed: a run of the 32 ring pages, each written whole as an empty slot
+            // (the word "LSFE" and zeros; a write, no permutation): where an older app's store had other things
+            // (the tags of app 0.6.0 were at these offsets), nothing of it stays, and a slot that later holds
+            // neither this nor a record of the key is known to be damaged (ring_count).
             if (d->kg_check != LSF_KG_CLEAR) {
                 return LSF_ERR_FAULT;  // not sub-step 5's decision: the key may have signed
             }
@@ -935,7 +1044,9 @@ static int keygen_substep(lsf_dev_t *d, uint32_t limit) {
                 if (d->kg_item >= LSF_RING_SLOTS) {
                     return LSF_ERR_FAULT;
                 }
-                store_write(LSF_RING_OFF + d->kg_item * LSF_PAGE, NULL, LSF_PAGE);
+                memset(d->u.page, 0, LSF_PAGE);
+                put_le32(d->u.page, RING_EMPTY_MAGIC);
+                store_write(LSF_RING_OFF + d->kg_item * LSF_PAGE, d->u.page, LSF_PAGE);
                 d->kg_item++;
             } while (d->kg_item < LSF_RING_SLOTS && units_since(p0, w0) < limit);
             if (d->kg_item == LSF_RING_SLOTS) {
@@ -1063,7 +1174,7 @@ static uint32_t min_u32(uint32_t a, uint32_t b) {
 // the last page, the surrogates and the root twice; 74 pages checked; the scan (0 on an erased store); 32 ring pages;
 // the record of 0; 64 tag pages; 1,024 records; the READY header with the record of 0.
 #define KP_BEGIN (1u + CHECK8_PERMS(HDR_DATA) + LSF_WRITE_COST)
-#define KP_PAGE  15465u
+#define KP_PAGE  (LSF_N == 20u ? 14749u : 15465u)
 #define KP_NODES            \
     ((LSF_NODES - LSF_KEPT) \
      + (LSF_TREE_PAGES - LSF_LEAF_PAGES - 1u) * (CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N) + LSF_WRITE_COST))
@@ -1077,12 +1188,16 @@ static const uint32_t KP_SUB[LSF_KG_N] = {
     KG_RECORD0_UNITS,
     LSF_TAG_PAGES *(LSF_TAGS_PER_PG *CHECK8_PERMS(2u * LSF_N + 5u) + LSF_WRITE_COST),
     LSF_KEPT *CHECK8_PERMS(2u * LSF_N + 5u),
-    CHECK8_PERMS(26u) + CHECK8_PERMS(HDR_DATA) + LSF_WRITE_COST,
+    CHECK8_PERMS(8u + LSF_N) + CHECK8_PERMS(HDR_DATA) + LSF_WRITE_COST,
 };
+#if defined(LSF_PR90)
+#define KP_TOTAL 635122u  // conservative progress estimate including padding in the last tag page
+#else
 #define KP_TOTAL 571160u  // 568,025 permutations and 209 writes
 LSF_STATIC_ASSERT(KP_BEGIN == 19u && KP_NODES == 1726u && KP_BEGIN + LSF_LEAF_PAGES * KP_PAGE + 14401u == KP_TOTAL
                       && KP_TOTAL == 568025u + 209u * LSF_WRITE_COST,
                   progress_of_key_generation);
+#endif
 
 uint32_t lsf_dev_keygen_progress(const lsf_dev_t *d) {
     uint32_t done, pages;
@@ -1882,7 +1997,7 @@ int lsf_dev_sign_approve(lsf_dev_t *d, uint32_t token, const uint8_t m[LSF_MSG_B
 // the walk (2^(18 - 10) digests); a FORS tree; a counter search (1 / p = 1,719.2 counters, and the one found); a
 // lower tree; the walk run again with its derivation; TOP; VERIFY.
 #define SP_BEGIN   2u
-#define SP_WALK    256u
+#define SP_WALK    (1u << (LSF_HTOP - LSF_KEPT_B))
 #define SP_COUNTER 1720u
 #define SP_LAYER   (2u * SP_COUNTER + 2u * LSF_PERMS_TREE(LSF_H0))  // a lower layer: two searches, two builds
 #define SP_ROPEN   (2u + SP_WALK)
@@ -1890,7 +2005,7 @@ int lsf_dev_sign_approve(lsf_dev_t *d, uint32_t token, const uint8_t m[LSF_MSG_B
 #define SP_TOTAL                                                                                                    \
     (SP_BEGIN + SP_WALK + 2u * SP_FORS + (LSF_LAYERS - 1u) * SP_LAYER + 2u * SP_COUNTER + SP_ROPEN + LSF_PERMS_LEAF \
      + LSF_PERMS_VERIFY)
-LSF_STATIC_ASSERT(LSF_H0 == LSF_H1 && SP_TOTAL == 152724u && SP_TOTAL < 0xFFFFFFFFu / 1000u, progress_of_a_signature);
+LSF_STATIC_ASSERT(LSF_H0 == LSF_H1 && (SP_TOTAL == (LSF_N == 20u ? 167225u : 152724u)) && SP_TOTAL < 0xFFFFFFFFu / 1000u, progress_of_a_signature);
 
 uint32_t lsf_dev_sign_progress(const lsf_dev_t *d) {
     uint32_t done = SP_BEGIN, phase = d->u.s.phase, layer = min_u32(d->u.s.layer, LSF_LAYERS - 1u);
