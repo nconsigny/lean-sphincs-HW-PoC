@@ -1,0 +1,113 @@
+{
+ "started": "2026-12-20 20:24:48",
+ "steps": [
+  {
+   "step": "first contact",
+   "version": "000900",
+   "name": "leanSPHINCS PR90",
+   "state": 0,
+   "count": 0,
+   "lifetime": 130687,
+   "released": 0,
+   "flags": 63,
+   "progress": 0
+  },
+  {
+   "step": "refusals",
+   "checked": 6
+  },
+  {
+   "step": "key creation",
+   "seconds": 115.4,
+   "public_key": "ed8ccd311b87eb46baed967fd1e4f2f820944204e98a629d4aaab93f834dce2bcbec4a61070a17f5"
+  },
+  {
+   "step": "key",
+   "public_key": "ed8ccd311b87eb46baed967fd1e4f2f820944204e98a629d4aaab93f834dce2bcbec4a61070a17f5",
+   "counter": 0
+  },
+  {
+   "step": "public key confirmed on the screen"
+  },
+  {
+   "step": "signature, approved at once",
+   "nonce": 1000,
+   "waited_s": 0,
+   "send_to_answer_s": 31.7,
+   "approval_to_answer_s": 12.2,
+   "counter": 1,
+   "verified": true
+  },
+  {
+   "step": "rejection",
+   "counter": 1
+  },
+  {
+   "step": "signature, approved after 45 s of review",
+   "nonce": 1002,
+   "waited_s": 45,
+   "send_to_answer_s": 58.2,
+   "approval_to_answer_s": 0.0,
+   "counter": 2,
+   "verified": true
+  },
+  {
+   "step": "signature 3",
+   "nonce": 1003,
+   "waited_s": 45,
+   "send_to_answer_s": 65.1,
+   "approval_to_answer_s": 0.0,
+   "counter": 3,
+   "verified": true
+  },
+  {
+   "step": "signature 4",
+   "nonce": 1004,
+   "waited_s": 0,
+   "send_to_answer_s": 32.8,
+   "approval_to_answer_s": 23.4,
+   "counter": 4,
+   "verified": true
+  },
+  {
+   "step": "signature 5",
+   "nonce": 1005,
+   "waited_s": 45,
+   "send_to_answer_s": 52.0,
+   "approval_to_answer_s": 0.0,
+   "counter": 5,
+   "verified": true
+  },
+  {
+   "step": "signature 6",
+   "nonce": 1006,
+   "waited_s": 0,
+   "send_to_answer_s": 31.0,
+   "approval_to_answer_s": 22.9,
+   "counter": 6,
+   "verified": true
+  },
+  {
+   "step": "after a power cycle",
+   "public_key_same": true,
+   "counter": 6
+  },
+  {
+   "step": "signature after the power cycle",
+   "nonce": 1007,
+   "waited_s": 0,
+   "send_to_answer_s": 33.6,
+   "approval_to_answer_s": 23.4,
+   "counter": 7,
+   "verified": true
+  },
+  {
+   "step": "done",
+   "counter": 7
+  }
+ ],
+ "app": [
+  "leanSPHINCS PR90",
+  "0.9.0"
+ ]
+}

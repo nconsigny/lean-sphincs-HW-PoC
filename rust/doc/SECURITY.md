@@ -186,8 +186,13 @@ driven by `device/session.py`. Records: `results/device/`.
 | A full signature approved as soon as the review is there | 29 to 36 s from the transaction to the answer (six runs); 20 to 28 s of it after the approval |
 | A signature approved after 45 s of review | The answer comes with the button press |
 
-Not done in this session: the time of key generation (lost to a bug of the session script, fixed since); a
-signature after the power cycle; the public key against the recovery phrase (the script never sees the
+A second session the same day, after the app was deleted and installed again (`session-20261220-202448`),
+ran every step without a stop: key generation took 115.4 s and gave the same public key; 7 signatures, all
+verified, one of them after the power cycle; a full signature took 31 to 34 s, 12 to 23 s of it after the
+approval. The new installation counts from zero: the 14 signatures of the first one are not in its counter
+(4.1).
+
+Not done: the public key against the recovery phrase (the script never sees the
 phrase); a power cut during a flash write; the lock; the other devices.
 
 Three stops of the session were the script's or the operator's, not the app's: a read timeout of 0 ms that
