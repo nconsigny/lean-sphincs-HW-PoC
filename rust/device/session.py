@@ -1,0 +1,305 @@
+"""First device session of the Rust app (pr90) on a Nano S Plus. See README.md in this directory.
+
+    python rust/device/session.py                 the device, over USB (the app loaded by load.sh and open)
+    LSF_SESSION_EMULATOR=1 TEST_SCRIPT=../device/session.py TEST_TIMEOUT=900 rust/test.sh pr90
+                                                  the same steps against Speculos, the buttons pressed by
+                                                  this script: a rehearsal of the script, not a measurement
+
+Throwaway recovery phrase only. Nothing here cuts the power. It stops at the first unexpected answer, writes
+SESSION-STOPPED next to the results and refuses to start again while that file exists.
+
+Steps: first contact; refusals; key creation (timed); the public key on the screen; a signature approved
+at once; a rejection; a signature approved after the review has done its work; more signatures (timed);
+then, after the app was closed and the device unplugged and plugged in again by hand, the key and the
+counter read again.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import struct
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path[:0] = [str(HERE.parent / "tests"), str(ROOT / "tests" / "signer"), str(ROOT / "host")]
+
+from Crypto.Hash import keccak  # noqa: E402
+import ref_pr90 as ref  # noqa: E402
+
+ref.keccak256 = lambda data: keccak.new(digest_bits=256, data=data).digest()
+ref.shake256 = lambda data, n: hashlib.shake_256(data).digest(n)
+
+APP, CLA, LIFETIME = "leanSPHINCS PR90", 0xE0, 130687
+CHUNKS = (ref.SIG + 239) // 240
+OUT = HERE.parent / "results" / "device"
+STOPPED = OUT / "SESSION-STOPPED"
+log = {"started": time.strftime("%Y-%m-%d %H:%M:%S"), "steps": []}
+
+
+class Stop(Exception):
+    pass
+
+
+def record(step, **kw):
+    log["steps"].append(dict(step=step, **kw))
+    print(f"  [{step}] " + ", ".join(f"{k}={v}" for k, v in kw.items()), flush=True)
+
+
+class Hid:
+    """The device. The user presses the buttons; this script asks and waits."""
+
+    emulator = False
+
+    def __init__(self):
+        from ledger_hid import Ledger
+
+        self.l = Ledger()
+        name, version = self.l.running_app()
+        if name != APP:
+            raise Stop(f'the open app is "{name}", not "{APP}": open it on the device (or run load.sh)')
+        log["app"] = [name, version]
+
+    def send(self, ins, p1=0, p2=0, data=b""):
+        apdu = bytes([CLA, ins, p1, p2, len(data)]) + data
+        raw = struct.pack(">H", len(apdu)) + apdu
+        seq = off = 0
+        while off < len(raw):
+            hdr = struct.pack(">HBH", 0x0101, 0x05, seq)
+            chunk = raw[off : off + 64 - len(hdr)]
+            pkt = hdr + chunk
+            self.l.dev.write(b"\x00" + pkt + b"\x00" * (64 - len(pkt)))
+            off += len(chunk)
+            seq += 1
+
+    def recv(self, timeout_s):
+        resp, seq, total = b"", 0, None
+        deadline = time.monotonic() + timeout_s
+        while total is None or len(resp) < total:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            r = bytes(self.l.dev.read(64, int(min(left, 1.0) * 1000)))
+            if not r:
+                continue
+            if seq == 0:
+                total = struct.unpack(">H", r[5:7])[0]
+                resp += r[7:]
+            else:
+                resp += r[5:]
+            seq += 1
+        resp = resp[:total]
+        return resp[:-2], int.from_bytes(resp[-2:], "big")
+
+    def user(self, what, _action=None):
+        """The user does `what` on the device and presses Enter here at that moment. Returns that time."""
+        input(f"\n>>> ON THE DEVICE: {what}\n    Press Enter here at the moment you do it: ")
+        return time.monotonic()
+
+    def ask(self, question):
+        answer = input(f"\n??? {question}\n    Type ok and press Enter to go on; anything else stops the session: ")
+        if answer.strip().lower() not in ("ok", "yes"):
+            raise Stop(f'the answer to "{question}" was "{answer.strip()}"')
+
+
+class Emulator:
+    """Speculos, started by rust/test.sh: the same steps, the buttons pressed by this script."""
+
+    emulator = True
+
+    def __init__(self):
+        from transport import Dev
+
+        self.d = Dev()
+        self.d.wait_screen(lambda s: "demo" in s)
+        log["app"] = [APP, "emulator"]
+
+    def send(self, ins, p1=0, p2=0, data=b""):
+        self.d.send(ins, p1, p2, data)
+
+    def recv(self, timeout_s):
+        return self.d.recv(timeout_s)
+
+    def user(self, what, action=None):
+        print(f"\n>>> (emulator) {what}")
+        time.sleep(0.3)
+        if action:
+            self.d.walk_to(action, settle=0.4)
+            self.d.press("both", settle=0.4)
+        return time.monotonic()
+
+    def ask(self, question):
+        print(f"\n??? (emulator) {question}: ok")
+        time.sleep(1.5)
+
+
+def call(dev, ins, p1=0, p2=0, data=b"", want=0x9000, timeout_s=10):
+    dev.send(ins, p1, p2, data)
+    answer = dev.recv(timeout_s)
+    if answer is None:
+        raise Stop(f"no answer to E0 {ins:02X} {p1:02X} {p2:02X} within {timeout_s} s")
+    got, sw = answer
+    if sw != want:
+        raise Stop(f"E0 {ins:02X} {p1:02X} {p2:02X} answered {sw:04X}, expected {want:04X}")
+    return got
+
+
+def info(dev):
+    b = call(dev, 10)
+    if len(b) != 13:
+        raise Stop(f"the key information has {len(b)} bytes")
+    return dict(state=b[0], count=int.from_bytes(b[1:5], "big"), lifetime=int.from_bytes(b[5:9], "big"),
+                released=b[9], flags=b[10], progress=int.from_bytes(b[11:13], "big"))
+
+
+def transaction(nonce, memo=b"device session"):
+    return (b"\1" + (1).to_bytes(8, "big") + nonce.to_bytes(8, "big") + bytes(range(20))
+            + (1500000000).to_bytes(8, "big") + (2100000).to_bytes(8, "big") + len(memo).to_bytes(2, "big") + memo)
+
+
+def sign(dev, pk, nonce, wait_s, label):
+    """One signature through the review. wait_s: how long the review is left to work before the approval."""
+    tx = transaction(nonce)
+    m = ref.keccak256(tx) + b"LST\1" + bytes(ref.MSG_LEN - 36)
+    before = info(dev)["count"]
+    call(dev, 6, 0, 128, tx[:40])
+    t_send = time.monotonic()
+    dev.send(6, 1, 0, tx[40:])
+    if dev.recv(0.5) is not None:
+        raise Stop("the transaction was answered before any review")
+    if wait_s:
+        print(f"    (the review is on the screen; waiting {wait_s} s before the approval is asked for)")
+        time.sleep(wait_s)
+    t_ok = dev.user(f'the review shows 1.5 LSX to 0x0001..1213, nonce {nonce}, memo "device session": go to '
+                    '"Sign transaction" and press both buttons', "Sign transaction")
+    answer = dev.recv(240)
+    t_end = time.monotonic()
+    if answer is None:
+        raise Stop("no answer within 240 s of the approval")
+    if answer != (m + ref.SIG.to_bytes(2, "big"), 0x9000):
+        raise Stop(f"the approval was answered {answer[1]:04X} with {len(answer[0])} bytes")
+    sig = b"".join(call(dev, 8, i) for i in range(CHUNKS))
+    if len(sig) != ref.SIG or not ref.verify(pk, m, sig):
+        raise Stop("THE SIGNATURE DOES NOT VERIFY under the device's public key")
+    if ref.verify(pk, m[:-1] + bytes([m[-1] ^ 1]), sig):
+        raise Stop("the signature verifies for another message")
+    after = info(dev)
+    if after["count"] != before + 1 or after["released"] != 8:
+        raise Stop(f"the counter went from {before} to {after['count']}")
+    record(label, nonce=nonce, waited_s=wait_s, send_to_answer_s=round(t_end - t_send, 1),
+           approval_to_answer_s=round(t_end - t_ok, 1), counter=after["count"], verified=True)
+    return sig
+
+
+def session(dev, signatures):
+    # 1. First contact.
+    v, name, i = call(dev, 3), call(dev, 4), info(dev)
+    record("first contact", version=v.hex(), name=name.decode(), **i)
+    if v != bytes([0, 9, 0]) or name != APP.encode() or i["lifetime"] != LIFETIME or i["flags"] != 63:
+        raise Stop("this is not the pr90 build 0.9.0 with every countermeasure")
+    # 2. Refusals that need no key.
+    for ins, p1, p2, data, sw in ((7, 0, 0, b"", 0x6D00), (3, 1, 0, b"", 0x6A86), (3, 0, 0, b"\0", 0x6A87),
+                                  (6, 1, 0, b"\1", 0x6A86), (6, 0, 0, bytes(40), 0x6A80), (8, 0, 0, b"", 0xB008)):
+        call(dev, ins, p1, p2, data, want=sw)
+    record("refusals", checked=6)
+    # 3. The key.
+    if i["state"] == 0:
+        dev.send(9)
+        if dev.recv(0.5) is not None:
+            raise Stop("key creation was answered before the question on the screen")
+        t_ok = dev.user('the screen asks "Create signing key / From recovery phrase": go to "Continue" and press '
+                        "both buttons", "Continue")
+        answer = dev.recv(900)
+        t_end = time.monotonic()
+        if answer is None:
+            raise Stop("key creation gave no answer within 900 s")
+        if answer[1] == 0xB00C:
+            record("key creation", refused="B00C")
+            raise Stop("B00C: the firmware refused the derivation, or ignores the master string "
+                       '"leanSPHINCS seed" (the app requires the two derivations to differ). This is the open '
+                       "question about production firmware, now answered: report it")
+        if answer[1] != 0x9000 or len(answer[0]) != ref.MSG_LEN:
+            raise Stop(f"key creation answered {answer[1]:04X}")
+        record("key creation", seconds=round(t_end - t_ok, 1), public_key=answer[0].hex())
+    elif i["state"] == 1:
+        raise Stop("a key creation was interrupted on this device: finish it by hand first (E0 09) and report")
+    elif i["state"] != 2:
+        raise Stop(f"the key state is {i['state']}")
+    pk = call(dev, 5)
+    i = info(dev)
+    if i["state"] != 2:
+        raise Stop("no ready key after the key creation")
+    record("key", public_key=pk.hex(), counter=i["count"])
+    # 4. The public key on the screen.
+    dev.send(5, 1)
+    dev.user(f"the screen shows the public key 0x{pk.hex()}: compare, go to \"Confirm\" and press both buttons",
+             "Confirm")
+    if dev.recv(120) != (pk, 0x9000):
+        raise Stop("the confirmed public key is not the one read before")
+    record("public key confirmed on the screen")
+    nonce = 1000 + i["count"]
+    # 5. A signature approved as soon as the review is there: all of the work after the approval.
+    sign(dev, pk, nonce, 0, "signature, approved at once")
+    # 6. A rejection.
+    tx = transaction(nonce + 1)
+    count = info(dev)["count"]
+    call(dev, 6, 0, 128, tx[:40])
+    dev.send(6, 1, 0, tx[40:])
+    dev.user('a review is on the screen: go to "Reject transaction" and press both buttons', "Reject transaction")
+    if dev.recv(60) != (b"", 0x6985):
+        raise Stop("the rejection was not answered 6985")
+    call(dev, 8, want=0xB008)
+    if info(dev)["count"] != count:
+        raise Stop("the counter moved at a rejection")
+    record("rejection", counter=count)
+    # 7. A signature whose review is left to work first, then more.
+    sign(dev, pk, nonce + 2, 45, "signature, approved after 45 s of review")
+    for k in range(signatures):
+        sign(dev, pk, nonce + 3 + k, 0 if k % 2 else 45, f"signature {k + 3}")
+    # 8. Closed, unplugged, plugged in again: the key and the counter are still there.
+    count = info(dev)["count"]
+    if not dev.emulator:
+        dev.ask('Quit the app on the device ("Quit app"), unplug the device, plug it in again, enter the PIN and '
+                f'open "{APP}" again. Is its home screen showing?')
+        dev.__init__()
+        again = info(dev)
+        if call(dev, 5) != pk or again["count"] != count or again["state"] != 2:
+            raise Stop(f"after the power cycle: state {again['state']}, counter {again['count']} (was {count})")
+        call(dev, 8, want=0xB008)
+        record("after a power cycle", public_key_same=True, counter=again["count"])
+        sign(dev, pk, nonce + 3 + signatures, 0, "signature after the power cycle")
+    record("done", counter=info(dev)["count"])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--emulator", action="store_true")
+    ap.add_argument("profile", nargs="?", help="(given by rust/test.sh in the emulator: ignored)")
+    ap.add_argument("--signatures", type=int, default=4, help="timed signatures after the first two (default 4)")
+    args = ap.parse_args()
+    args.emulator = args.emulator or os.environ.get("LSF_SESSION_EMULATOR") == "1"
+    OUT.mkdir(parents=True, exist_ok=True)
+    out = OUT / (("emulator-" if args.emulator else "session-") + time.strftime("%Y%m%d-%H%M%S") + ".json")
+    if STOPPED.exists() and not args.emulator:
+        sys.exit(f"{STOPPED} exists: an earlier session stopped. Read it, report, and delete it before another run.")
+    status = 0
+    try:
+        dev = Emulator() if args.emulator else Hid()
+        session(dev, args.signatures)
+        print("\nSESSION COMPLETE")
+    except (Stop, OSError, KeyboardInterrupt) as e:
+        status = 1
+        log["stopped"] = f"{type(e).__name__}: {e}"
+        print(f"\nSTOP: {e}\nDo not retry. Send nothing more. Write down what the screen shows, and report.")
+        if not args.emulator:
+            STOPPED.write_text(f"{log['started']}: {log['stopped']}\n")
+    out.write_text(json.dumps(log, indent=1) + "\n")
+    print(f"results: {out}")
+    sys.exit(status)
+
+
+if __name__ == "__main__":
+    main()

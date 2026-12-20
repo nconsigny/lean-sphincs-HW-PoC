@@ -1,0 +1,4 @@
+# Approved binaries of the Rust app: the ONLY files rust/device/load.sh sends to a device.
+# One "<sha256>  <file name>" per line (lsf-pr90.elf and lsf-pr90.apdu), as sha256sum prints them.
+#
+# EMPTY ON PURPOSE: the owner of the device adds the two hashes after reading rust/device/README.md.

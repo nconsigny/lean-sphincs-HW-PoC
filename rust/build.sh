@@ -30,6 +30,8 @@ for profile in "$@"; do
   if [[ ${ACTION:-build} == build ]]; then
     python3 tests/check_path.py "$profile" "$profile/target/$device/release/lsf-$profile"
     cp "$profile/target/$device/release/lsf-$profile" "out/lsf-$profile$suffix.elf"
+    # The install script of the same build (what device/load.sh sends), made by cargo ledger from this ELF.
+    cp "$profile/target/$device/release/lsf-$profile.apdu" "out/lsf-$profile$suffix.apdu"
     sha256sum "out/lsf-$profile$suffix.elf"
   fi
 done

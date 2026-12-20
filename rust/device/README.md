@@ -1,0 +1,64 @@
+# First device session of the Rust app (pr90, Nano S Plus)
+
+The app has never run on a device. This directory holds what the session needs. Everything runs on the
+machine the device is plugged into: the sandbox the app was built in cannot reach USB.
+
+## Before
+
+1. **Throwaway recovery phrase only.** Any crash of an unsigned app may wipe the device
+   (`../../legacy-p99r/SAFETY.md`). No passkeys, no Passwords entries, nothing you need.
+2. Firmware 1.6.x (the build pins API level 26). The loader checks and refuses otherwise.
+3. Auto-lock off or long. The device plugged in directly, no hub. Ledger Live closed.
+4. Approve the build: add the two lines `sha256sum rust/out/lsf-pr90.elf rust/out/lsf-pr90.apdu` prints to
+   `APPROVED-SHA256` (file names without their directory). The loader sends nothing else.
+5. A Python with `hidapi`, `ledgerblue` and `pycryptodome` (`../../host/requirements.txt`). The loader looks
+   for `.venv` in this tree, then in the `leanSPHINCS-ledger-poc` checkout next to it; or set `PY`.
+
+An older leanSPHINCS app on the device can stay: this one installs under its own name, "leanSPHINCS PR90",
+with its own storage.
+
+## The session
+
+```sh
+rust/device/load.sh                      # asks the throwaway question, checks the firmware, installs, opens
+$PY rust/device/session.py               # about 15 minutes; asks before each thing to do on the device
+```
+
+`session.py` does, in this order, and stops at the first answer it does not expect:
+
+| Step | What it shows |
+|---|---|
+| First contact, six refusals | The app answers as in the emulator |
+| Key creation, with consent | Whether production firmware honours the master string "leanSPHINCS seed" and the path (refusal `B00C` if not); how long key generation takes |
+| The public key on the screen | The screen and the host agree |
+| A signature approved at once | A full signature after the approval: its time; the signature verifies under the device's key with the upstream reference |
+| A rejection | `6985`, no signature readable, the counter unchanged |
+| Signatures after 45 s of review, and at once, alternating | How much of the work the review absorbs |
+| Quit, unplug, plug in, open | The key and the counter survive a power cycle; a signature after it |
+
+For each thing to do on the device it asks you to press Enter at the moment you do it: the times are from
+that moment, so they include your reaction (a few tenths of a second).
+
+Results go to `rust/results/device/session-<time>.json`. If the session stops it writes
+`rust/results/device/SESSION-STOPPED` and refuses to start again until that file is deleted.
+
+**At the first abnormal sign** (a USB error or a timeout where an answer was due, the Ledger logo or a reboot,
+a PIN prompt you did not cause, "Booting n%", a frozen screen): stop, send nothing more, do not rerun, write
+down what the screen shows.
+
+## What this session does not do
+
+- It cuts no power while the app works. Power loss during a flash write is tested natively
+  (`../tests/powerloss.c`); doing it on the device is a separate, opt-in step.
+- It does not check the public key against the recovery phrase: the script never sees the phrase. To check
+  the derivation, compute the key for the throwaway phrase with the wallet document's script and compare
+  it with the `public_key` in the results.
+- It does not test the lock, a disconnection during a review, the lifetime limit, or Bluetooth.
+
+## Rehearsal
+
+The same steps run against the emulator, with the buttons pressed by the script:
+
+```sh
+LSF_SESSION_EMULATOR=1 TEST_SCRIPT=../device/session.py TEST_TIMEOUT=900 rust/test.sh pr90
+```
