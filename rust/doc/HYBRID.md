@@ -1,8 +1,15 @@
 # Design: signing a user operation with ECDSA k1 and leanSPHINCS
 
-State: 2026-12-20. A design, nothing of it is implemented. It follows the decisions of 2026-12-20: one app
-and one review produce both signatures; the k1 key comes from a hardened derivation under a master key string
-of its own; the ERC-4337 user operation comes first, the frame transaction later.
+State: 2026-12-21. Implemented in the `pr90` build for the lean-account of
+github.com/kassandraoftroy/lean-account (commit `c7b41de`), in the emulator only; section 8 says what is in
+and what is not. It follows the decisions of 2026-12-20: one app and one review produce both signatures;
+the k1 key comes from a hardened derivation under a master key string of its own; the ERC-4337 user
+operation comes first, the frame transaction later.
+
+**Shown to work:** a user operation signed by the app in the emulator passes that repository's own
+contracts. Its EntryPoint v0.9 runs the operation of a default account made of the app's two keys, and the
+payment goes through (`tests/hybrid.py` writes the fixture; `test/Device.t.sol`, kept in a scratch copy of
+that repository, runs it).
 
 ## Open points, with the default this design takes
 
@@ -131,3 +138,32 @@ which the host then reads in chunks as today.
 - More than one account or index, and the move to index n + 1 after a restore.
 - Migrating an existing EOA with its own key as the ECDSA signer: that key stays in the Ethereum app.
 - Token names and decimals, ENS names, contract metadata.
+
+## 8. What is implemented (2026-12-21)
+
+| Part | State |
+|---|---|
+| The k1 key: derivation under `leanSPHINCS k1 seed`, the scalar check, the three derivations pairwise different | In (`shim/lsf_platform.c`); the address equals the test's own derivation |
+| `0B`: the k1 owner address | In. Not shown on the device yet (P1 = 1 is refused) |
+| `0C`: a user operation in chunks, one review, both signatures | In |
+| The hash | In (`lsf-shell/src/userop.rs`), equal to the EntryPoint's on lean-account's own test operation and on 160 generated ones |
+| The message leanSPHINCS signs | The hash then eight zero bytes: what lean-account's verifier checks |
+| The call data | lean-account executes ERC-7821 batches: `execute(bytes32 mode, bytes executionData)` in the atomic batch mode, with `abi.encode((address,uint256,bytes)[])`. Up to four calls, each a payment or an ERC-20 `transfer`, in the one layout a standard encoder writes |
+| Everything else in the call data | Refused (`6A80`): there is no device setting yet, and the account's own calls (replace the signers, migrate) are not decoded |
+| Other refusals | Another EntryPoint, a nonce key, an EIP-7702 `initCode`, a paymaster signature, an amount or a fee of 2^96 wei or more |
+| The operation's size | At most 2,048 bytes, kept whole in RAM: it is not hashed as it arrives |
+| The LSTX demonstration format | Still there (`06`): the two messages cannot be confused, one ends in `LST 01` and zeros, the other in eight zeros |
+
+What the host sends for `0C`, in chunks of at most 255 bytes (P1 the chunk's number, P2 `80` when more
+follows):
+
+    01 | chain ID (8) | EntryPoint (20) | sender (20) | nonce (32) | accountGasLimits (32) |
+    preVerificationGas (32) | gasFees (32) | len (2) initCode | len (2) callData | len (2) paymasterAndData
+
+The answer after the approval: `userOpHash (32) | r | s | v (65) | 1a74`, then the leanSPHINCS signature
+through `08` as before. The account's `signature` is `0041 | r | s | v | 1a74 | leanSPHINCS signature`.
+
+Tests: `lsf-shell/tests/userop.rs` (vectors worked out by `tests/gen_userop_vectors.py`, every single-bit
+change of accepted operations, random bytes), `tests/hybrid.py` in the emulator, the two commands in
+`tests/apdu_fuzz.py`. Not done: a device session, the touch devices' review of an operation beyond the
+random-APDU test, the validation-update signature (`BL01`), ERC-1271 messages, installation digests.

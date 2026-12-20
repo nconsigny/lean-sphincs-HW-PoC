@@ -29,6 +29,8 @@ sys.path[:0] = [str(HERE.parent / "tests"), str(ROOT / "tests" / "signer"), str(
 
 from Crypto.Hash import keccak  # noqa: E402
 import ref_pr90 as ref  # noqa: E402
+import k1  # noqa: E402
+import userop_ref as U  # noqa: E402
 
 ref.keccak256 = lambda data: keccak.new(digest_bits=256, data=data).digest()
 ref.shake256 = lambda data, n: hashlib.shake_256(data).digest(n)
@@ -216,6 +218,93 @@ def sign(dev, pk, nonce, wait_s, label):
     return sig
 
 
+def hybrid(dev, out_dir):
+    """A lean-account user operation signed by both keys (doc/HYBRID.md): the operation of lean-account's
+    own test, so that its contracts can be run on what the device signed."""
+    v, name, i = call(dev, 3), call(dev, 4), info(dev)
+    record("first contact", version=v.hex(), name=name.decode(), **i)
+    if v != bytes([0, 9, 0]) or name != APP.encode() or i["flags"] != 0x31:
+        raise Stop("this is not the pr90 build 0.9.0 with its countermeasures (flags 31)")
+    if i["state"] == 0:
+        dev.send(9)
+        t_ok = dev.user('no key yet: the screen asks "Create signing key / From recovery phrase": go to "Continue" '
+                        "and press both buttons", "Continue")
+        answer = dev.recv(900)
+        if answer is None or answer[1] != 0x9000:
+            raise Stop("key creation answered " + ("nothing" if answer is None else f"{answer[1]:04X}"))
+        record("key creation", seconds=round(time.monotonic() - t_ok, 1))
+        i = info(dev)
+    if i["state"] != 2:
+        raise Stop(f"the key state is {i['state']}")
+    pk = call(dev, 5)
+    owner = call(dev, 11)
+    if len(owner) != 20:
+        raise Stop(f"the ECDSA address has {len(owner)} bytes")
+    record("keys", public_key=pk.hex(), ecdsa_owner="0x" + owner.hex(), counter=i["count"])
+    sender = bytes.fromhex("1d1499e622D69689cdf9004d05Ec547d650Ff211")
+    recipient = bytes.fromhex("006217c47ffA5Eb3F3c92247ffFE22AD998242c5")
+    chain = 31337
+    op = U.pay(sender, 0, recipient, 1_500_000_000_000_000_000)
+    raw = U.wire(chain, U.ENTRY_POINT_V09, op)
+    h = U.user_op_hash(chain, U.ENTRY_POINT_V09, op)
+
+    def send():
+        chunks = [raw[k:k + 240] for k in range(0, len(raw), 240)]
+        for k, chunk in enumerate(chunks[:-1]):
+            call(dev, 12, k, 128, chunk)
+        t = time.monotonic()
+        dev.send(12, len(chunks) - 1, 0, chunks[-1])
+        early = dev.recv(0.5)
+        if early is not None:
+            record("user operation", answered_early=f"{early[1]:04X}", data=early[0].hex())
+            raise Stop(f"the user operation was answered {early[1]:04X} before any review")
+        return t
+
+    shown = ('the review ("Review operation of your account") shows Account 0x1d14..f211, Send 1.5 ETH, '
+             "To 0x0062..42c5, Max fees 0.0053 ETH, Chain ID 31337, Nonce 0, then Signature")
+    # A rejection first.
+    send()
+    dev.user(shown + ': check them, then go to "Reject transaction" and press both buttons', "Reject transaction")
+    answer = dev.recv(240)
+    if answer != (b"", 0x6985):
+        raise Stop("the rejection was not answered 6985: " + ("no answer" if answer is None else f"{answer[1]:04X}"))
+    call(dev, 8, want=0xB008)
+    if info(dev)["count"] != i["count"]:
+        raise Stop("the counter moved at a rejection")
+    record("user operation rejected", counter=i["count"])
+    # The approval, twice: once at once, once when the Signature line says "Ready to sign".
+    results = []
+    for label, wait in (("approved at once", 'go straight to "Sign transaction"'),
+                        ("approved when ready", 'wait until the Signature line says "Ready to sign", then go to '
+                                                '"Sign transaction"')):
+        t_send = send()
+        t_ok = dev.user(f"{shown}: {wait} and press both buttons", "Sign transaction")
+        answer = dev.recv(240)
+        t_end = time.monotonic()
+        if answer is None or answer[1] != 0x9000 or len(answer[0]) != 99:
+            raise Stop("the approval was answered " + ("nothing" if answer is None else f"{answer[1]:04X}"))
+        got, ecdsa, length = answer[0][:32], answer[0][32:97], answer[0][97:]
+        if got != h or length != ref.SIG.to_bytes(2, "big"):
+            raise Stop("the device's userOpHash is not the operation's")
+        if k1.recover(h, ecdsa) != owner:
+            raise Stop("THE ECDSA SIGNATURE IS NOT the owner's over the operation's hash")
+        sig = b"".join(call(dev, 8, k) for k in range(CHUNKS))
+        if len(sig) != ref.SIG or not ref.verify(pk, h + bytes(8), sig):
+            raise Stop("THE leanSPHINCS SIGNATURE DOES NOT VERIFY for the hash and eight zero bytes")
+        results.append((ecdsa, sig))
+        record("user operation " + label, send_to_answer_s=round(t_end - t_send, 1),
+               approval_to_answer_s=round(t_end - t_ok, 1), counter=info(dev)["count"], ecdsa_signer_is_owner=True,
+               leansphincs_verified=True)
+    if results[0] != results[1]:
+        raise Stop("the same operation gave two different pairs of signatures")
+    ecdsa, sig = results[0]
+    fixture = out_dir / "hybrid-fixture.json"
+    fixture.write_text(json.dumps({
+        "owner": "0x" + owner.hex(), "publicKey": "0x" + pk.hex(), "userOpHash": "0x" + h.hex(),
+        "signature": "0x" + (b"\x00\x41" + ecdsa + ref.SIG.to_bytes(2, "big") + sig).hex()}) + "\n")
+    record("done", fixture=str(fixture), counter=info(dev)["count"])
+
+
 def session(dev, signatures):
     # 1. First contact.
     v, name, i = call(dev, 3), call(dev, 4), info(dev)
@@ -308,8 +397,11 @@ def main():
     ap.add_argument("--emulator", action="store_true")
     ap.add_argument("profile", nargs="?", help="(given by rust/test.sh in the emulator: ignored)")
     ap.add_argument("--signatures", type=int, default=4, help="timed signatures after the first two (default 4)")
+    ap.add_argument("--hybrid", action="store_true",
+                    help="a lean-account user operation signed by both keys, in place of the usual steps")
     args = ap.parse_args()
     args.emulator = args.emulator or os.environ.get("LSF_SESSION_EMULATOR") == "1"
+    args.hybrid = args.hybrid or os.environ.get("LSF_SESSION_HYBRID") == "1"
     OUT.mkdir(parents=True, exist_ok=True)
     out = OUT / (("emulator-" if args.emulator else "session-") + time.strftime("%Y%m%d-%H%M%S") + ".json")
     if STOPPED.exists() and not args.emulator:
@@ -317,7 +409,10 @@ def main():
     status = 0
     try:
         dev = Emulator() if args.emulator else Hid()
-        session(dev, args.signatures)
+        if args.hybrid:
+            hybrid(dev, OUT)
+        else:
+            session(dev, args.signatures)
         print("\nSESSION COMPLETE")
     except (Stop, OSError, KeyboardInterrupt) as e:
         status = 1

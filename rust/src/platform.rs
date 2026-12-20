@@ -61,6 +61,11 @@ unsafe extern "C" {
     fn lsf_wipe_all();
 
     fn lsf_os_distinct(path: *const u32, key: *const u8) -> u32;
+    // The ECDSA secp256k1 key of a hybrid account (the shim, doc/HYBRID.md): 0 or an error.
+    #[cfg(pr90)]
+    fn lsf_k1_address(path: *const u32, out: *mut u8) -> u32;
+    #[cfg(pr90)]
+    fn lsf_k1_sign(path: *const u32, hash: *const u8, out: *mut u8) -> u32;
 }
 /// The master key string of the user's decision (16 ASCII bytes).
 const MASTER_KEY: &[u8; 16] = b"leanSPHINCS seed";
@@ -148,6 +153,8 @@ struct Ui {
     hex: Text<84>,
     progress: [[u8; 16]; 2],
     progress_next: usize,
+    /// The review's last line: how far the signature's preparation is (`review_status`).
+    status: Text<24>,
 }
 static mut UI: MaybeUninit<Ui> = MaybeUninit::zeroed();
 #[cfg(any(ledger_device = "stax", ledger_device = "flex"))]
@@ -486,6 +493,43 @@ pub fn transaction(tx: &[u8]) -> Result<([u8; MSG], u8), u16> {
     m[32..36].copy_from_slice(b"LST\x01");
     Ok((m, n))
 }
+/// The owner address of the hybrid account's ECDSA key.
+#[cfg(pr90)]
+pub fn k1_address() -> Result<[u8; 20], u16> {
+    if locked() {
+        return Err(0xb00c);
+    }
+    let mut out = [0u8; 20];
+    // SAFETY: the static path has the length the shim reads, and `out` holds the 20 bytes it writes.
+    if unsafe { lsf_k1_address(LSF_PATH.as_ptr(), out.as_mut_ptr()) } != 0 {
+        return Err(0xb00c);
+    }
+    Ok(out)
+}
+/// The ECDSA signature of a user operation's hash: r, s, v.
+#[cfg(pr90)]
+pub fn k1_sign(hash: &[u8; 32]) -> Result<[u8; 65], u16> {
+    if locked() {
+        return Err(0xb00c);
+    }
+    let mut out = [0u8; 65];
+    // SAFETY: as k1_address; `hash` is 32 bytes and `out` holds the 65 the shim writes.
+    if unsafe { lsf_k1_sign(LSF_PATH.as_ptr(), hash.as_ptr(), out.as_mut_ptr()) } != 0 {
+        out.zeroize();
+        return Err(0xb00c);
+    }
+    Ok(out)
+}
+/// A user operation: its screens, and the 40-byte message leanSPHINCS signs for it, the operation's hash
+/// followed by eight zero bytes.
+#[cfg(pr90)]
+pub fn user_op(raw: &[u8]) -> Result<([u8; MSG], u8), u16> {
+    // SAFETY: no review is active. The fields outlive the review.
+    let (n, hash) = unsafe { (*ui()).fields.user_op(raw)? };
+    let mut m = [0; MSG];
+    m[..32].copy_from_slice(&hash);
+    Ok((m, n))
+}
 unsafe extern "C" fn quit_cb() {
     QUIT.store(true, Relaxed);
 }
@@ -570,30 +614,76 @@ pub fn confirm_key(pk: &[u8; PK]) -> Result<(), u16> {
     }
     Ok(())
 }
-pub fn show_review(n: u8) -> Result<(), u16> {
-    if !(5..=PAIRS).contains(&usize::from(n)) {
+/// What the review's last line says while the signature is prepared.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// The work that can be done before the approval, in percent.
+    Preparing(u32),
+    /// Nothing is left but what the approval starts: the answer follows the button at once.
+    Ready,
+    /// This review prepares nothing (two reviews were refused since the last signature): the work
+    /// starts with the approval.
+    OnApproval,
+}
+
+/// Writes the review's last line and, if it changed, draws the screen again: the line may be the one on
+/// the screen. Returns whether it changed.
+pub fn review_status(status: Status) -> bool {
+    let mut text = Text([0u8; 24]);
+    let written = match status {
+        Status::Preparing(p) => write!(text, "Preparing {}%", p.min(99)),
+        Status::Ready => text.write_str("Ready to sign"),
+        Status::OnApproval => text.write_str("Starts on approval"),
+    };
+    let u = ui();
+    // SAFETY: main-loop access to the static UI buffer. The review keeps the buffer's address, and reads
+    // it only when it draws: the bytes are replaced whole between two drawings, then the screen is drawn.
+    unsafe {
+        if written.is_err() || (*u).status.0 == text.0 {
+            return false;
+        }
+        (*u).status.0 = text.0;
+        sys::nbgl_screenRedraw();
+        sys::nbgl_refresh();
+    }
+    true
+}
+
+pub fn show_review(n: u8, status: Status, operation: bool) -> Result<(), u16> {
+    // One more pair than the transaction's: the line of `review_status`.
+    if !(5..PAIRS).contains(&usize::from(n)) {
         return Err(0x6a80);
     }
     let u = ui();
-    // SAFETY: every pair points at its own static NUL-terminated field. No changes until a decision.
+    // SAFETY: every pair points at its own static NUL-terminated field. Only the status line changes until
+    // a decision, and only through `review_status`.
     unsafe {
+        (*u).status.0.fill(0);
         for i in 0..usize::from(n) {
             (*u).pairs[i].item = (*u).fields.labels[i].0.as_ptr().cast();
             (*u).pairs[i].value = (*u).fields.values[i].0.as_ptr().cast();
         }
+        (*u).pairs[usize::from(n)].item = c"Signature".as_ptr();
+        (*u).pairs[usize::from(n)].value = (*u).status.0.as_ptr().cast();
         (*u).list.pairs = (&raw const (*u).pairs).cast();
-        (*u).list.nbPairs = n;
+        (*u).list.nbPairs = n + 1;
         (*u).list.wrapping = true;
         sys::nbgl_useCaseReview(
             sys::TYPE_TRANSACTION as sys::nbgl_operationType_t,
             &raw const (*u).list,
             &raw const (*u).icon,
-            c"Review transaction\nto send LSX".as_ptr(),
+            if operation {
+                c"Review operation\nof your account"
+            } else {
+                c"Review transaction\nto send LSX"
+            }
+            .as_ptr(),
             null(),
             null(),
             Some(review_choice),
         );
     }
+    review_status(status);
     Ok(())
 }
 pub fn status(sw: u16, signed: bool) {

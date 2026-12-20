@@ -20,6 +20,7 @@ from pathlib import Path
 
 from Crypto.Hash import keccak
 from transport import Dev
+import userop_ref as U
 
 pr90 = sys.argv[1] == "pr90"
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/signer"))
@@ -35,7 +36,7 @@ CASES = int(os.environ.get("FUZZ_CASES", "1500"))
 model_name = os.environ.get("DEVICE", "nanosplus")
 touch = model_name in ("flex", "stax")
 NAME = b"leanSPHINCS PR90" if pr90 else b"leanSPHINCS"
-MAX_TX, CHUNKS = 510, (ref.SIG + 239) // 240
+MAX_TX, MAX_OP, CHUNKS = 510, 2048, (ref.SIG + 239) // 240
 d = Dev()
 seen = Counter()
 
@@ -105,18 +106,45 @@ class Model:
         self.key = False
         self.sig = False
         self.rx, self.next = b"", 0
+        self.rxop, self.nextop = b"", 0
 
     def reset_rx(self):
         self.rx, self.next = b"", 0
+
+    def reset_rxop(self):
+        self.rxop, self.nextop = b"", 0
 
     def expect(self, cla, ins, p1, p2, data):
         """(sw, data or None for "not checked", screen): what the app must do with this command."""
         if cla != 0xE0:
             # Answered by the SDK before the app sees it: a transaction being received is not interrupted.
             return 0x6E00, b"", None
+        # A chunk continues only the message of its own command.
         if ins != 6:
             self.reset_rx()
-            if ins not in (3, 4, 5, 8, 9, 10):
+        if ins != 12:
+            self.reset_rxop()
+        if pr90 and ins == 12:
+            # A chunk of a user operation. What random bytes complete is never an operation: 6A80.
+            self.sig = False
+            if p1 == 0:
+                self.reset_rxop()
+            if p1 != self.nextop or p1 == 255 or p2 not in (0, 128) or (p1 == 254 and p2 != 0):
+                self.reset_rxop()
+                return 0x6A86, b"", None
+            if len(self.rxop) + len(data) > MAX_OP or (p2 and not data):
+                self.reset_rxop()
+                return 0x6A87, b"", None
+            self.rxop += data
+            if p2:
+                self.nextop = p1 + 1
+                return 0x9000, b"", None
+            whole, self.rxop, self.nextop = self.rxop, b"", 0
+            if whole not in self.operations:
+                return 0x6A80, b"", None
+            return (None, None, "review") if self.key else (0xB007, b"", None)
+        if ins != 6:
+            if ins not in (3, 4, 5, 8, 9, 10) and not (pr90 and ins == 11):
                 return 0x6D00, b"", None
             if p2 != 0 or not (p1 == 0 or ins == 8 or (ins == 5 and p1 == 1)):
                 return 0x6A86, b"", None
@@ -138,6 +166,8 @@ class Model:
                 return 0x9000, self.signature[240 * p1 : 240 * p1 + 240], None
             if ins == 9:
                 return (0xB009, b"", None) if self.key else (None, None, "create")
+            if ins == 11:
+                return 0x9000, self.owner, None
             return 0x9000, None, None  # 10: checked by its caller
         # A transaction chunk. Any of them ends a released signature.
         self.sig = False
@@ -163,6 +193,7 @@ class Model:
 
 
 m = Model()
+m.operations = set()  # the user operations this script has made: the only ones that open a review
 
 
 def valid_tx():
@@ -172,9 +203,30 @@ def valid_tx():
     return b"\1" + bytes(rng.randrange(256) for _ in range(52)) + len(memo).to_bytes(2, "big") + memo
 
 
+def operation():
+    """A user operation of a lean-account: one or two payments or token transfers."""
+    calls = []
+    for _ in range(rng.randrange(1, 3)):
+        to = bytes(rng.randrange(256) for _ in range(20))
+        if rng.randrange(2):
+            calls.append((to, rng.randrange(2**70), b""))
+        else:
+            calls.append((to, 0, U.erc20_transfer(bytes(rng.randrange(256) for _ in range(20)), rng.randrange(2**80))))
+    op = dict(sender=bytes(rng.randrange(256) for _ in range(20)), nonce=rng.randrange(2**32), initCode=b"",
+              callData=U.batch(calls), accountGasLimits=U.gas_word(rng.randrange(1, 10**6), rng.randrange(1, 10**6)),
+              preVerificationGas=rng.randrange(1, 10**5), gasFees=U.gas_word(1, rng.randrange(1, 10**10)),
+              paymasterAndData=b"")
+    return U.wire(rng.choice([1, 31337]), U.ENTRY_POINT_V09, op)
+
+
 def random_command():
     """A command, biased to the ones that get far."""
-    kind = rng.randrange(20)
+    kind = rng.randrange(22 if pr90 else 20)
+    if kind >= 20:  # a chunk of a user operation, mostly the one that is expected
+        p1 = m.nextop if rng.randrange(8) else rng.choice([0, 1, 254, 255, rng.randrange(256)])
+        p2 = rng.choice([0, 128, 128, 128, 1, rng.randrange(256)])
+        n = rng.choice([0, 1, 177, 240, 255, rng.randrange(256)])
+        return 0xE0, 12, p1, p2, bytes(rng.randrange(256) for _ in range(n))
     cla = 0xE0 if rng.randrange(12) else rng.randrange(256)
     if cla == 0xB0:
         cla = 0xB1  # B0 is the system's class, answered by the SDK (B0 A7 leaves the app): not the app's protocol
@@ -188,7 +240,7 @@ def random_command():
         if rng.randrange(3) == 0:
             tx[rng.randrange(len(tx))] ^= 1 << rng.randrange(8)
         return cla, 6, 0, 0, bytes(tx)
-    ins = rng.choice([3, 4, 5, 8, 9, 10, 10, 8, 5, rng.randrange(256), rng.randrange(16)])
+    ins = rng.choice([3, 4, 5, 8, 9, 10, 10, 8, 5, 11, rng.randrange(256), rng.randrange(16)])
     p1 = rng.choice([0, 0, 0, 1, CHUNKS - 1, CHUNKS, 255, rng.randrange(256)])
     p2 = rng.choice([0, 0, 0, 0, 1, 128, rng.randrange(256)])
     n = rng.choice([0, 0, 0, 0, 1, 32, ref.MSG_LEN, 255])
@@ -202,9 +254,35 @@ def info():
 
 
 def step(count):
-    cla, ins, p1, p2, data = random_command()
+    changed = False
+    if pr90 and rng.randrange(25) == 0:
+        # A whole user operation, valid or with one bit changed, in its chunks: only the last may open a screen.
+        whole = bytearray(operation())
+        if rng.randrange(3):
+            m.operations.add(bytes(whole))
+        else:
+            whole[rng.randrange(1, len(whole))] ^= 1 << rng.randrange(8)
+            assert bytes(whole) not in m.operations
+            changed = True
+        chunks = [bytes(whole[i:i + 240]) for i in range(0, len(whole), 240)]
+        for i, chunk in enumerate(chunks[:-1]):
+            assert m.expect(0xE0, 12, i, 128, chunk)[0] == 0x9000
+            assert raw(apdu(0xE0, 12, i, 128, chunk)) == (b"", 0x9000)
+        cla, ins, p1, p2, data = 0xE0, 12, len(chunks) - 1, 0, chunks[-1]
+    else:
+        cla, ins, p1, p2, data = random_command()
     want_sw, want_data, screen = m.expect(cla, ins, p1, p2, data)
-    answer = raw(apdu(cla, ins, p1, p2, data), 0.4 if screen else 4.0)
+    if changed and want_sw == 0x6A80:
+        want_sw = None  # (one changed bit can leave an operation the app shows, or one it refuses)
+    answer = raw(apdu(cla, ins, p1, p2, data), 0.4 if screen or want_sw is None else 4.0)
+    if want_sw is None and screen is None:
+        if answer is None:
+            screen = "review" if m.key else None
+            assert screen, "a review without a key"
+        else:
+            assert answer in ((b"", 0x6A80), (b"", 0xB007)), answer
+            seen[(ins, "changed bit refused")] += 1
+            return
     label = (ins if cla == 0xE0 else "cla", screen or hex(want_sw))
     seen[label] += 1
     if screen is None:
@@ -217,7 +295,7 @@ def step(count):
             assert len(got) == 13 and got[1:5] == count.to_bytes(4, "big") and got[0] == (2 if m.key else 0), got.hex()
         return
     assert answer is None, ("an answer where a screen was due", answer, ins, p1, p2)
-    word = {"create": "key", "key": "Verify", "review": "Review transaction"}[screen]
+    word = {"create": "key", "key": "Verify", "review": "Review "}[screen]
     assert word in d.wait_screen(lambda s: word in s), (screen, d.screen())
     # A command during the screen: refused by the SDK, the screen stays, nothing is readable.
     for _ in range(rng.randrange(3)):
@@ -274,6 +352,9 @@ def malformed():
 
 print(d.wait_screen(lambda s: "demo" in s or "leanSPHINCS" in s))
 d.pause()
+if pr90:
+    m.owner, sw = raw(apdu(0xE0, 11, 0, 0, b""))
+    assert sw == 0x9000 and len(m.owner) == 20, (m.owner.hex(), hex(sw))
 assert info()[0] == 0
 malformed()
 for _ in range(CASES):

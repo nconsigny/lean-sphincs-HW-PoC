@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -70,16 +71,20 @@ def swipe():
 
 def touch_review(reject,nonce):
     pages=[]
-    for page in range(2,5):
+    for page in range(2,12):
         swipe()
-        label=f"{page} of 4"
+        label=f"{page} of "
         screen=d.wait_screen(lambda s:label in s)
         assert label in screen,screen
-        pages.append(screen.split(" | Reject")[0])
+        pages.append(re.sub(r"\d+ of \d+$","",screen.split(" | Reject")[0]).rstrip(" |"))
+        if "Hold to sign" in screen:
+            break
     print(pages)
     fields="".join(pages).replace(" | ","")
-    assert fields==("Amount1.5 LSXTo0x"+bytes(range(20)).hex()+
-        f"Max fees0.0021 LSXChain ID1Nonce{nonce}Memorent for DecemberSign transaction"),fields
+    expected=("Amount1.5 LSXTo0x"+bytes(range(20)).hex()+
+        f"Max fees0.0021 LSXChain ID1Nonce{nonce}Memorent for December")
+    # The last line says how far the signature's preparation is.
+    assert re.fullmatch(re.escape(expected)+r"Signature(Preparing \d+%|Ready to sign|Starts on approval)Sign transaction.*",fields),fields
     assert "Hold to sign" in d.screen()
     if reject:
         click("Reject")

@@ -3,7 +3,8 @@
 #   native    the shell crate's tests (the parser and the reassembly on random input among them), the engine's
 #             storage policies under AddressSanitizer, power loss at every store write and damage to every page
 #   emulator  per device: the review flow against the reference signer, random and malformed APDUs against a
-#             model of the protocol, the deepest stack reached
+#             model of the protocol, the deepest stack reached; on the Nano S Plus a lean-account user operation
+#             signed by both keys (tests/hybrid.py)
 # Builds first: rust/build.sh, and DEVICE=nanox|stax|flex rust/build.sh. SKIP_POWERLOSS=1 leaves out the
 # power-loss runs (about 6 minutes on 16 cores).
 set -euo pipefail
@@ -13,6 +14,12 @@ mkdir -p out out/emu
 cargo clippy --locked --manifest-path lsf-shell/Cargo.toml --all-targets -- -D warnings
 [[ ${SKIP_POWERLOSS:-0} == 1 ]] || ./powerloss.sh | tee out/powerloss.txt
 python="$(realpath ../env)/venv-speculos/bin/python"
+# The user operation's reference against the hash and call data lean-account's contracts give, and the
+# parser's vectors as that reference writes them.
+"$python" -B tests/userop_ref.py
+cp lsf-shell/tests/userop_vectors.txt .build/userop_vectors.before
+"$python" -B tests/gen_userop_vectors.py >/dev/null
+cmp lsf-shell/tests/userop_vectors.txt .build/userop_vectors.before
 : >out/stack.txt
 for device in nanosplus nanox stax flex; do
     case "$device" in nanosplus) suffix=; profiles="stand pr90" ;; *) suffix="-$device"; profiles=pr90 ;; esac
@@ -25,6 +32,11 @@ for device in nanosplus nanox stax flex; do
         DEVICE=$device TEST_SCRIPT=apdu_fuzz.py TEST_TIMEOUT=1500 ./test.sh "$profile" default |
             tail -n 1 | tee "out/emu/$profile-$device-default-apdu_fuzz.txt"
         "$python" -B tests/stack.py "$elf" "$profile" "$device" | grep STACK | tee -a out/stack.txt
+        # A lean-account user operation signed by both keys (Nano S Plus: the test drives its buttons).
+        if [[ $profile == pr90 && $device == nanosplus ]]; then
+            TEST_SCRIPT=hybrid.py TEST_TIMEOUT=900 ./test.sh pr90 default | tail -n 1 | tee out/emu/pr90-nanosplus-hybrid.txt
+            TEST_SCRIPT=hybrid.py TEST_TIMEOUT=900 ./test.sh pr90 second | tail -n 1
+        fi
     done
 done
 (cd out && sha256sum lsf-*.elf >SHA256SUMS)

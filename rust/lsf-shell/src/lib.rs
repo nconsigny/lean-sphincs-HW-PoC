@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 pub mod seed;
+pub mod userop;
 
 use core::fmt::{self, Write};
 
@@ -11,22 +12,23 @@ pub const INVALID: u16 = 0x6a80;
 pub const LENGTH: u16 = 0x6a87;
 pub const ORDER: u16 = 0x6a86;
 
-/// Only a complete, contiguous LSTX may reach the parser.
-pub struct Reception {
-    data: [u8; MAX_TX],
+/// Only a complete, contiguous message of at most N bytes may reach its parser (an LSTX by default; a
+/// user operation with N = `userop::MAX_OP`).
+pub struct Reception<const N: usize = MAX_TX> {
+    data: [u8; N],
     used: usize,
     next: u8,
 }
-impl Default for Reception {
+impl<const N: usize> Default for Reception<N> {
     fn default() -> Self {
         Self {
-            data: [0; MAX_TX],
+            data: [0; N],
             used: 0,
             next: 0,
         }
     }
 }
-impl Reception {
+impl<const N: usize> Reception<N> {
     pub fn clear(&mut self) {
         self.data.fill(0);
         self.used = 0;
@@ -46,7 +48,7 @@ impl Reception {
         }
         let end = self.used.checked_add(bytes.len());
         let Some(end) =
-            end.filter(|n| *n <= MAX_TX && bytes.len() <= 255 && !(flag != 0 && bytes.is_empty()))
+            end.filter(|n| *n <= N && bytes.len() <= 255 && !(flag != 0 && bytes.is_empty()))
         else {
             self.clear();
             return Err(LENGTH);
@@ -238,7 +240,7 @@ mod tests {
     }
     #[test]
     fn reassembly() {
-        let mut r = Reception::default();
+        let mut r: Reception = Reception::default();
         assert_eq!(r.push(0, 128, &[1; 255]), Ok(None));
         assert_eq!(r.push(2, 0, &[2]), Err(ORDER));
         assert_eq!(r.push(1, 0, &[]), Err(ORDER));

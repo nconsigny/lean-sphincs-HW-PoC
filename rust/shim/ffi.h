@@ -9,3 +9,7 @@ enum { LSF_STORAGE = LSF_STORE_BYTES, LSF_SIGNATURE_LENGTH = LSF_SIG_BYTES, LSF_
 #else
 #define LSF_PATH_WORDS 4u
 #endif
+
+// The ECDSA secp256k1 key of a hybrid account (shim/lsf_platform.c, doc/HYBRID.md).
+uint32_t lsf_k1_address(const uint32_t path[LSF_PATH_WORDS], uint8_t out[20]);
+uint32_t lsf_k1_sign(const uint32_t path[LSF_PATH_WORDS], const uint8_t hash[32], uint8_t out[65]);

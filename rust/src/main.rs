@@ -34,6 +34,14 @@ struct App {
     pk: [u8; PK],
     credit: u8,
     bucket: u32,
+    /// A user operation of a hybrid account (INS 0C): its bytes as they arrive, and, from the approval to the
+    /// answer, the ECDSA signature of its hash.
+    #[cfg(pr90)]
+    rxop: Reception<{ lsf_shell::userop::MAX_OP }>,
+    #[cfg(pr90)]
+    ecdsa: Option<[u8; 65]>,
+    #[cfg(pr90)]
+    hybrid: bool,
 }
 
 impl App {
@@ -42,6 +50,15 @@ impl App {
         self.check.zeroize();
         self.pk.zeroize();
         self.rx.clear();
+        #[cfg(pr90)]
+        {
+            self.rxop.clear();
+            if let Some(sig) = self.ecdsa.as_mut() {
+                sig.zeroize();
+            }
+            self.ecdsa = None;
+            self.hybrid = false;
+        }
         self.bucket = 0;
         self.op = Op::Idle;
     }
@@ -101,9 +118,16 @@ impl App {
         if h.cla != 0xe0 {
             return Err(0x6e00);
         }
+        // A chunk continues only the message of its own command.
         if h.ins != 6 {
             self.rx.clear();
-            if !matches!(h.ins,3..=5|8..=10) {
+        }
+        #[cfg(pr90)]
+        if h.ins != 12 {
+            self.rxop.clear();
+        }
+        if h.ins != 6 && !(cfg!(pr90) && h.ins == 12) {
+            if !matches!(h.ins, 3..=5 | 8..=10) && !(cfg!(pr90) && h.ins == 11) {
                 return Err(0x6d00);
             }
             if h.p2 != 0 || !(h.p1 == 0 || h.ins == 8 || h.ins == 5 && h.p1 == 1) {
@@ -135,8 +159,34 @@ impl App {
                 }
                 self.message = m;
                 self.check = m.map(|b| !b);
-                hw::show_review(n)?;
                 // Defer all message-dependent work until a review tick, with bounded retries.
+                hw::show_review(n, self.preparing(), false)?;
+                self.op = Op::Deferred;
+                return Ok(None);
+            }
+            #[cfg(pr90)]
+            11 => {
+                out[..20].copy_from_slice(&hw::k1_address()?);
+                return Ok(Some(20));
+            }
+            #[cfg(pr90)]
+            12 => {
+                // A user operation of a hybrid account: the same review and the same engine as INS 06; the
+                // message is the operation's hash and eight zero bytes, and the approval also signs the hash
+                // with the ECDSA key.
+                hw::abort();
+                let Some(raw) = self.rxop.push(h.p1, h.p2, data)? else {
+                    return Ok(Some(0));
+                };
+                let (m, n) = hw::user_op(raw)?;
+                self.rxop.clear();
+                if hw::key_state()? != 2 {
+                    return Err(0xb007);
+                }
+                self.message = m;
+                self.check = m.map(|b| !b);
+                hw::show_review(n, self.preparing(), true)?;
+                self.hybrid = true;
                 self.op = Op::Deferred;
                 return Ok(None);
             }
@@ -157,6 +207,14 @@ impl App {
         };
         out[..reply.len()].copy_from_slice(reply);
         Ok(Some(reply.len()))
+    }
+    /// What a review that starts now says of its signature: prepared during the review, or not.
+    fn preparing(&self) -> hw::Status {
+        if (1..=2).contains(&self.credit) {
+            hw::Status::Preparing(0)
+        } else {
+            hw::Status::OnApproval
+        }
     }
     fn begin(&mut self) -> Result<(), u16> {
         match hw::start(&self.message)? {
@@ -197,6 +255,13 @@ impl App {
                     if self.op == Op::Deferred {
                         self.begin()?;
                     }
+                    // A hybrid account: the ECDSA signature of the hash first, kept until both are released.
+                    #[cfg(pr90)]
+                    if self.hybrid {
+                        let mut hash = [0u8; 32];
+                        hash.copy_from_slice(&self.message[..32]);
+                        self.ecdsa = Some(hw::k1_sign(&hash)?);
+                    }
                     if !hw::approve(word, &self.message) {
                         return Err(FAULT);
                     }
@@ -223,10 +288,18 @@ impl App {
                     self.op = Op::Review;
                 }
                 self.op = match hw::step(false, 500) {
-                    hw::MORE => Op::Review,
-                    hw::WAIT => Op::Prepared,
+                    hw::MORE => {
+                        // The review's last line follows the work, a tenth at a time.
+                        hw::review_status(hw::Status::Preparing(hw::progress(false) / 100 * 10));
+                        Op::Review
+                    }
+                    hw::WAIT => {
+                        hw::review_status(hw::Status::Ready);
+                        Op::Prepared
+                    }
                     _ => {
                         hw::abort();
+                        hw::review_status(hw::Status::OnApproval);
                         Op::Failed
                     }
                 };
@@ -244,6 +317,19 @@ impl App {
                     hw::OK if create => {
                         let pk = hw::public_key()?;
                         self.finish(comm, SUCCESS, &pk);
+                    }
+                    #[cfg(pr90)]
+                    hw::OK if hw::released() && self.hybrid => {
+                        // The operation's hash, the ECDSA signature, the length of the leanSPHINCS signature.
+                        let Some(ecdsa) = self.ecdsa else {
+                            return Err(FAULT);
+                        };
+                        let mut out = [0; 32 + 65 + 2];
+                        out[..32].copy_from_slice(&self.message[..32]);
+                        out[32..97].copy_from_slice(&ecdsa);
+                        out[97..].copy_from_slice(&(SIG as u16).to_be_bytes());
+                        self.finish(comm, SUCCESS, &out);
+                        out.zeroize();
                     }
                     hw::OK if hw::released() => {
                         let mut out = [0; MSG + 2];
@@ -273,6 +359,12 @@ extern "C" fn app_body() {
         pk: [0; PK],
         credit: 2,
         bucket: 0,
+        #[cfg(pr90)]
+        rxop: Reception::default(),
+        #[cfg(pr90)]
+        ecdsa: None,
+        #[cfg(pr90)]
+        hybrid: false,
     };
     loop {
         let tick = match comm.next_event() {

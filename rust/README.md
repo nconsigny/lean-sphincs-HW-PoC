@@ -61,6 +61,8 @@ Use CLA `E0`, short APDUs and big-endian integers. P1 and P2 default to zero. Se
 | `06` | Submit LSTX. P1 is the zero-based chunk index, P2 is 0x80 when more follows. After approval, receive the message and two-byte signature length |
 | `08` | Read up to 240 bytes of the released signature at chunk P1 |
 | `09` | Request creation or resumption of a key. The user must confirm |
+| `0B` | `pr90` only: read the owner address of the ECDSA secp256k1 key of a hybrid account ([doc/HYBRID.md](doc/HYBRID.md)) |
+| `0C` | `pr90` only: submit a lean-account user operation in chunks, as `06`. After approval, receive its hash, the ECDSA signature and the two-byte length of the leanSPHINCS signature |
 | `0A` | Read key state, count, limit, flags, countermeasures and progress in the 13-byte layout of the [reference app](../doc/APDU.md#16-get_key_info-e0-0a) |
 
 There is no blind signing or test command set. Rejection returns `6985`. The SDK rejects a second command during transaction review with `6901`. The next signing request invalidates the previously released signature.

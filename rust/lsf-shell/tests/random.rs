@@ -299,7 +299,7 @@ impl Model {
 #[test]
 fn reassembly_random_sequences() {
     let mut r = Rng(0x0DDB_A11C_0FFE_E000);
-    let mut real = Reception::default();
+    let mut real: Reception = Reception::default();
     let mut model = Model::default();
     let (mut complete, mut refused) = (0usize, 0usize);
     let mut expect = 0u8;

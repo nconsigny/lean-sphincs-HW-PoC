@@ -107,11 +107,15 @@ filling the stack area and reading it back.
 
 | Build | Stack area | Deepest | Free |
 |---|---:|---:|---:|
-| `pr90` Nano S Plus | 26,988 | 5,652 | 21,336 |
-| `stand` Nano S Plus | 28,316 | 5,604 | 22,712 |
-| `pr90` Nano X | 14,680 | 5,860 | 8,820 |
-| `pr90` Stax | 21,792 | 5,644 | 16,148 |
-| `pr90` Flex | 21,792 | 5,644 | 16,148 |
+| `pr90` Nano S Plus | 26,964 | 8,308 | 18,656 |
+| `stand` Nano S Plus | 28,292 | 5,636 | 22,656 |
+| `pr90` Nano X | 14,656 | 8,572 | 6,084 |
+| `pr90` Stax | 21,768 | 8,348 | 13,420 |
+| `pr90` Flex | 21,768 | 8,348 | 13,420 |
+
+The `pr90` figures are with the user operation of `HYBRID.md`: its 2,048-byte buffer is on the stack,
+which is what took the deepest point from about 5.7 KB to about 8.4 KB. The Nano X has 6 KB left; the buffer
+can move to static memory if that margin is wanted back.
 
 Bytes. The emulator runs system calls and the OS's side of the screens in host code and models no
 interrupt frames: a device adds those. The figure includes the 3,072 bytes the engine wipes below its own
@@ -186,7 +190,7 @@ every other. The `stand` profile keeps every countermeasure. The signatures are 
 | Flash layout changes (`FLASH.md`) | Applied to `pr90` on 2026-12-20 |
 | Which app the repository's manifest and CI describe | The root manifest still describes the C app |
 | The second computations in `pr90` | Left out on 2026-12-20 (4.5) |
-| Signing for lean-account with ECDSA k1 and leanSPHINCS | Designed in `HYBRID.md`, not implemented |
+| Signing for lean-account with ECDSA k1 and leanSPHINCS | In the `pr90` build, emulator only (`HYBRID.md`, section 8) |
 
 ## 6. First device session (2026-12-20, Nano S Plus, firmware 1.6.x, a throwaway phrase)
 
