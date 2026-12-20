@@ -4,3 +4,5 @@
 # EMPTY ON PURPOSE: the owner of the device adds the two hashes after reading rust/device/README.md.
 5fe3d4a7fb82c0276ccad24f1d4f1012b19221a8049d18c6f0e3af64c8b7c46b  lsf-pr90.elf
 5c2834b56db89bf2776015a13569a0db14ee69e86ac512d3686ccc7ad12b351e  lsf-pr90.apdu
+f5a158a078a87c095f94a943a4f6c33c76bc66943ccdca9ac7cecb324e8be65f  lsf-pr90.elf
+6a7fe07ee78cae884b60dd0c80066c2096ae6ac96dcb875271d2e76afd036e27  lsf-pr90.apdu

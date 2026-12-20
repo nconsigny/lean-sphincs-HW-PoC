@@ -212,7 +212,7 @@ for reject, review_ticks in [
         call(8, sw=0xB008)
     else:
         assert answer == (m + ref.SIG.to_bytes(2, "big"), 0x9000)
-        assert ticks < 8 if count == 0 else ticks > 40, ticks
+        assert ticks < 8 if count == 0 else ticks > 25, ticks  # (all of it after the consent: at least 25 slices)
         count += 1
         sig = b"".join(call(8, i) for i in range((ref.SIG + 239) // 240))
         assert ref.verify(expected_pk, m, sig)

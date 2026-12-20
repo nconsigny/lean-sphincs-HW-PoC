@@ -33,7 +33,7 @@ $PY rust/device/session.py               # about 15 minutes; asks before each th
 | The public key on the screen | The screen and the host agree |
 | A signature approved at once | A full signature after the approval: its time; the signature verifies under the device's key with the upstream reference |
 | A rejection | `6985`, no signature readable, the counter unchanged |
-| Signatures after 45 s of review, and at once, alternating | How much of the work the review absorbs |
+| Signatures after 25 s of review, and at once, alternating | How much of the work the review absorbs |
 | Quit, unplug, plug in, open | The key and the counter survive a power cycle; a signature after it |
 
 For each thing to do on the device it asks you to press Enter at the moment you do it: the times are from

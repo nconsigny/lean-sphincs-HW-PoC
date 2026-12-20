@@ -235,7 +235,7 @@ for d in LSF_CM_TOP_TAGS=0 LSF_CM_DOUBLE_MIDDLE=0 LSF_CM_DOUBLE_BOTTOM=0 LSF_CM_
     if $CC $WARN -O2 -D$d -I "$S" -c "$S/lsf_dev.c" -o "$OUT/lsf_dev_refused.o" 2>"$OUT/lsf_dev_refused.log"; then
         echo "FAIL  a device build that is not a TEST build compiles with $d"; exit 1
     fi
-    grep -q 'a production build has every LSF_CM_\* at 1' "$OUT/lsf_dev_refused.log" \
+    grep -q 'a production build has its profile.s countermeasures' "$OUT/lsf_dev_refused.log" \
         || { echo "FAIL  a device build with $d fails, but not by lsf_dev.h's #error"; cat "$OUT/lsf_dev_refused.log"; exit 1; }
 done
 echo "PASS  a device build that is not a TEST build does not compile with a countermeasure off, another lifetime or the fault injector (lsf_dev.h's #error, 8 builds)"

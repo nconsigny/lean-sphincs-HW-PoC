@@ -32,7 +32,15 @@ pub const OK: i32 = 0;
 pub const MORE: i32 = 1;
 pub const WAIT: i32 = 2;
 const _: () =
-    assert!(lsf::LSF_SEED_BYTES == 32 && SIG <= u16::MAX as usize && lsf::LSF_FLAGS == 63);
+    assert!(lsf::LSF_SEED_BYTES == 32 && SIG <= u16::MAX as usize && lsf::LSF_FLAGS == FLAGS);
+/// The fault countermeasures the engine was built with, as INFO reports them (lsf_dev.h, LSF_CM_FLAGS): every one
+/// for `stand`; for `pr90` the tags, the second counter search and the walk run again, without the three second
+/// computations.
+// (The binding's type follows the value's size, so each profile names its own.)
+#[cfg(pr90)]
+const FLAGS: u16 = 0x31;
+#[cfg(not(pr90))]
+const FLAGS: u32 = 0x3f;
 /// What the review callback stores: two words whose every bit differs. The approval word is the engine's token.
 const APPROVE: u32 = lsf::LSF_APPROVE_TOKEN;
 const REJECT: u32 = !lsf::LSF_APPROVE_TOKEN;

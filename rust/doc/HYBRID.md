@@ -1,0 +1,133 @@
+# Design: signing a user operation with ECDSA k1 and leanSPHINCS
+
+State: 2026-12-20. A design, nothing of it is implemented. It follows the decisions of 2026-12-20: one app
+and one review produce both signatures; the k1 key comes from a hardened derivation under a master key string
+of its own; the ERC-4337 user operation comes first, the frame transaction later.
+
+## Open points, with the default this design takes
+
+| # | Point | Default taken |
+|---|---|---|
+| 1 | The master key string of the k1 key | `leanSPHINCS k1 seed` (19 ASCII bytes) |
+| 2 | The 40-byte message leanSPHINCS signs for a user operation | `userOpHash` then eight zero bytes |
+| 3 | A call the app cannot decode | Shown as "Unverified call" with the target, the value and the data's hash; refused unless a setting on the device allows it |
+| 4 | Which EntryPoints | v0.9 at `0x433709009B8330FDa32311DF1C2AFA402eD8D009` only; any chain, the chain ID shown |
+| 5 | The LSTX demonstration format | Removed from this build when the user operation is in |
+| 6 | Account and index (rule 6 of the wallet document: index n + 1 after a restore) | Account 0, index 0 for both keys, as today |
+
+Point 2 depends on lean-account, which still pins the 36-byte parameter set (hash then four zero bytes). The
+app must sign what the account's verifier checks: lean-account moves first.
+
+## 1. Keys
+
+Two trees from the same recovery phrase, independent of each other and of the phrase's other keys:
+
+| Key | Master key string | Path | Use of the 32 bytes |
+|---|---|---|---|
+| leanSPHINCS | `leanSPHINCS seed` | `m/44'/1272979177'/0'/0'/0'` | The scheme's seed S (unchanged) |
+| ECDSA secp256k1 | `leanSPHINCS k1 seed` | `m/44'/1272979177'/0'/0'/0'` | The private scalar d |
+
+- The derivation is the one of the wallet document: HMAC-SHA512, every step hardened, the child key taken as
+  is. The OS computes it; the app declares one path prefix, `44'/1272979177'`, and needs no other.
+- d must be between 1 and the order of the curve minus 1. Otherwise the app refuses (it does not retry): the
+  chance is about 2^-128.
+- The k1 key is never S, never an ancestor of an S, and no node of the leanSPHINCS tree gets a public key:
+  the wallet document's rules hold as they are written. An ECDSA signature exposes the k1 public key, and with
+  it, to a quantum computer, d. That gives nothing of the other tree.
+- At start the app checks, as it does today for the first string, that the three derivations differ pairwise:
+  the two strings and the OS's default. A firmware that ignores a string is refused.
+- The k1 key has no extended public key: one key per account and index, nothing derived from it in public.
+- The owner address is `keccak256(X ‖ Y)[12..32)` of this key. It is not the user's Ethereum address, and an
+  ordinary Ethereum wallet cannot derive it. An EOA that migrates keeps its own key in the Ethereum app.
+
+The wallet document is upstream's. It needs a companion text for the k1 key (the string, the validity rule,
+that the two trees share a path shape), or lean-account's documentation carries it.
+
+## 2. What is signed
+
+    userOpHash = keccak256(0x1901 ‖ domainSeparator ‖ structHash)
+    domainSeparator = keccak256(abi.encode(typeHash("EIP712Domain(string name,string version,uint256 chainId,
+                      address verifyingContract)"), keccak256("ERC4337"), keccak256("1"), chainId, entryPoint))
+    structHash = keccak256(abi.encode(PACKED_USEROP_TYPEHASH, sender, nonce, keccak256(initCode),
+                 keccak256(callData), accountGasLimits, preVerificationGas, gasFees, hash(paymasterAndData)))
+
+as EntryPoint v0.9 computes it. The app computes every hash itself from the fields the host sends. It never
+signs a hash the host gives it.
+
+| Signature | Message | Form |
+|---|---|---|
+| ECDSA | `userOpHash` | `r ‖ s ‖ v`, 65 bytes, s in the lower half, v 27 or 28, deterministic nonce (RFC 6979) |
+| leanSPHINCS | `userOpHash ‖ 00 00 00 00 00 00 00 00` | 6,772 bytes |
+
+The host assembles the account's `signature`: `0x0041 ‖ ECDSA ‖ 0x1a74 ‖ leanSPHINCS`.
+
+Not supported at first, and refused: an `initCode` that marks an EIP-7702 account (the EntryPoint then hashes
+something else), and a paymaster signature suffix.
+
+## 3. What the user sees
+
+One review. The fields are decoded on the device from the bytes that are hashed, so the screens and the
+signatures are about the same thing.
+
+| Screen | From |
+|---|---|
+| Account | `sender` |
+| What it does | `callData`, decoded as below |
+| Max fees | (the gas limits and `preVerificationGas`) x `maxFeePerGas`, in ETH |
+| Network | `chainId` |
+| Creates the account | Shown when `initCode` is not empty |
+| Paymaster | Its address, when `paymasterAndData` is not empty |
+| Nonce | `nonce` (key and sequence) |
+
+`callData` the app decodes:
+
+| Call | Shown as |
+|---|---|
+| `execute(target, value, "")` | Send `value` ETH to `target` |
+| `execute(token, 0, transfer(to, amount))` | Token transfer: the token contract, `to`, the raw `amount` (the app knows no token's decimals) |
+| `execute(sender, 0, removeSigner / addSigner / upgradeToAndCall ...)` | A warning screen naming the change: a signer removed or added, the account's code replaced |
+| `executeBatch(calls)` | Each call as above, up to a fixed number; more is refused |
+| Anything else | "Unverified call": target, value, the hash of the data (open point 3) |
+
+## 4. Protocol
+
+New commands next to the existing ones (which keep their numbers):
+
+| Command | Does |
+|---|---|
+| Get the k1 address | Returns the 20-byte owner address; with P1 = 1 shows it on the device first |
+| Sign a user operation | The fields in chunks: the fixed part (chain ID, EntryPoint, sender, nonce, gas fields), then `initCode`, `callData`, `paymasterAndData`, each with its length first |
+
+`callData` can be longer than the app's buffer. The app hashes it as it arrives and keeps only what it needs
+to display (the outer call, and the inner calls it decodes). A field longer than a fixed limit of what can be
+displayed is still hashed whole; what is not decoded falls under "Unverified call".
+
+After approval the answer is `userOpHash`, the ECDSA signature, and the length of the leanSPHINCS signature,
+which the host then reads in chunks as today.
+
+## 5. Consent, order and the counter
+
+- The leanSPHINCS work starts when the review appears, as today. Nothing of either signature is readable
+  before the approval of that hash.
+- After approval: the ECDSA signature is computed (a few milliseconds), then the leanSPHINCS signature is
+  completed, verified and counted. Both are released together, or neither: an error after the ECDSA
+  signature was computed wipes it.
+- One approval is one count of the leanSPHINCS key's lifetime, as today. The k1 key has no limit.
+- A rejection, a lock or an error wipes d, S and all working values.
+
+## 6. What it changes in the app
+
+| Part | Change |
+|---|---|
+| `lsf-shell` | A user-operation parser and the EIP-712 hashing, with the randomised tests the LSTX parser has; the LSTX parser goes (open point 5) |
+| `src/platform.rs`, the shim | The second derivation, the scalar check, the three-way difference test, ECDSA through the OS |
+| The engine | Nothing: it signs a 40-byte message |
+| Flash | The OS provides ECDSA and Keccak; a few KB for the parser and the screens |
+| Tests | Vectors against lean-account's own contracts (a signature the device makes must pass `validateUserOp`); the emulator suites; a device session |
+
+## 7. Not in this design
+
+- The frame transaction of EIP-8141 (later; the same keys and the same review).
+- More than one account or index, and the move to index n + 1 after a restore.
+- Migrating an existing EOA with its own key as the ECDSA signer: that key stays in the Ethereum app.
+- Token names and decimals, ENS names, contract metadata.

@@ -220,8 +220,8 @@ def session(dev, signatures):
     # 1. First contact.
     v, name, i = call(dev, 3), call(dev, 4), info(dev)
     record("first contact", version=v.hex(), name=name.decode(), **i)
-    if v != bytes([0, 9, 0]) or name != APP.encode() or i["lifetime"] != LIFETIME or i["flags"] != 63:
-        raise Stop("this is not the pr90 build 0.9.0 with every countermeasure")
+    if v != bytes([0, 9, 0]) or name != APP.encode() or i["lifetime"] != LIFETIME or i["flags"] != 0x31:
+        raise Stop("this is not the pr90 build 0.9.0 with its countermeasures (flags 31)")
     # 2. Refusals that need no key.
     for ins, p1, p2, data, sw in ((7, 0, 0, b"", 0x6D00), (3, 1, 0, b"", 0x6A86), (3, 0, 0, b"\0", 0x6A87),
                                   (6, 1, 0, b"\1", 0x6A86), (6, 0, 0, bytes(40), 0x6A80), (8, 0, 0, b"", 0xB008)):
@@ -285,9 +285,9 @@ def session(dev, signatures):
         raise Stop("the counter moved at a rejection")
     record("rejection", counter=count)
     # 7. A signature whose review is left to work first, then more.
-    sign(dev, pk, nonce + 2, 45, "signature, approved after 45 s of review")
+    sign(dev, pk, nonce + 2, 25, "signature, approved after 25 s of review")
     for k in range(signatures):
-        sign(dev, pk, nonce + 3 + k, 0 if k % 2 else 45, f"signature {k + 3}")
+        sign(dev, pk, nonce + 3 + k, 0 if k % 2 else 25, f"signature {k + 3}")
     # 8. Closed, unplugged, plugged in again: the key and the counter are still there.
     count = info(dev)["count"]
     if not dev.emulator:

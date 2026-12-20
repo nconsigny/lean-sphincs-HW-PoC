@@ -158,14 +158,25 @@ LSF_STATIC_ASSERT(LSF_NODES_PER_PG *LSF_N + 8u <= LSF_PAGE && LSF_KEPT % LSF_TAG
 #ifndef LSF_CM_TOP_TAGS
 #define LSF_CM_TOP_TAGS 1
 #endif
+// The three second computations (the FORS key, the bottom tree, the middle tree at a top leaf's first signature)
+// are half of a signature's work. The profile of lean-sphincs commit 1acb541 (LSF_PR90) leaves them out: the
+// owner's decision of 2026-12-20 (rust/doc/SECURITY.md, 4.5). What they stop is a transient fault that makes a
+// one-time key sign a wrong value, used by someone who holds the unlocked device and has fault equipment; such
+// a person can already sign anything. The tags, the second counter search, the walk run again and the
+// verification before release stay.
+#if defined(LSF_PR90)
+#define LSF_CM_DOUBLE_DEFAULT 0
+#else
+#define LSF_CM_DOUBLE_DEFAULT 1
+#endif
 #ifndef LSF_CM_DOUBLE_MIDDLE
-#define LSF_CM_DOUBLE_MIDDLE 1
+#define LSF_CM_DOUBLE_MIDDLE LSF_CM_DOUBLE_DEFAULT
 #endif
 #ifndef LSF_CM_DOUBLE_BOTTOM
-#define LSF_CM_DOUBLE_BOTTOM 1
+#define LSF_CM_DOUBLE_BOTTOM LSF_CM_DOUBLE_DEFAULT
 #endif
 #ifndef LSF_CM_DOUBLE_FORS
-#define LSF_CM_DOUBLE_FORS 1
+#define LSF_CM_DOUBLE_FORS LSF_CM_DOUBLE_DEFAULT
 #endif
 #ifndef LSF_CM_COUNTER_RECHECK
 #define LSF_CM_COUNTER_RECHECK 1
@@ -183,9 +194,10 @@ LSF_STATIC_ASSERT(LSF_NODES_PER_PG *LSF_N + 8u <= LSF_PAGE && LSF_KEPT % LSF_TAG
 #define LSF_TEST_HARNESS 0
 #endif
 #if !LSF_TEST_MODE && !LSF_TEST_HARNESS                                                                           \
-    && (LSF_CM_TOP_TAGS != 1 || LSF_CM_DOUBLE_MIDDLE != 1 || LSF_CM_DOUBLE_BOTTOM != 1 || LSF_CM_DOUBLE_FORS != 1 \
+    && (LSF_CM_TOP_TAGS != 1 || LSF_CM_DOUBLE_MIDDLE != LSF_CM_DOUBLE_DEFAULT                                      \
+        || LSF_CM_DOUBLE_BOTTOM != LSF_CM_DOUBLE_DEFAULT || LSF_CM_DOUBLE_FORS != LSF_CM_DOUBLE_DEFAULT            \
         || LSF_CM_COUNTER_RECHECK != 1 || LSF_CM_WALK_RECHECK != 1 || LSF_LIFETIME != (LSF_N == 20u ? 130687u : 287700u) || LSF_FAULT_HOOK)
-#error "a production build has every LSF_CM_* at 1, the profile lifetime and no fault injector"
+#error "a production build has its profile's countermeasures (lsf_dev.h), the profile lifetime and no fault injector"
 #endif
 
 // A test-only fault injector (LSF_FAULT_HOOK, lsf.h: the native tests, and an emulator-only build of the app

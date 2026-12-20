@@ -21,7 +21,7 @@ device session.
 | A user who is tricked: a transaction that displays as another | Yes | The parser accepts one encoding for each transaction and the screens give it back byte for byte | `lsf-shell/tests/random.rs` |
 | Power loss at any moment | Yes | Two header slots, a counter record written and read back before release, records that carry their own check | `tests/powerloss.c` |
 | Flash wear and bit errors | Yes | Every page and record carries a keyed check; the counter does not fall back | `tests/powerloss.c damage` |
-| A transient fault during signing (glitch) | Partly | The engine's countermeasures: second computations, the top-layer tags, the verification before release | The engine's suite (`../tests/signer`) for `stand`; for `pr90` only the tags, in `tests/tagfault.c` |
+| A transient fault during signing (glitch) | Partly | `stand`: second computations, the top-layer tags, the verification before release. `pr90`: the tags, the second counter search, the walk run again and the verification before release, without the second computations (4.5) | The engine's suite (`../tests/signer`) for `stand`; for `pr90` only the tags, in `tests/tagfault.c` |
 | An attacker who reads or writes the app's flash directly | No | None. Such an attacker can put back an older store and with it an older counter. See 4.1 | |
 | Side channels on the Keccak code, physical probing | No | Not evaluated. Needs a device and a lab | |
 | A malicious or outdated OS | No | The app refuses a firmware that ignores the master string (the two derivations must differ) | `shim/lsf_platform.c` |
@@ -159,6 +159,23 @@ frames.
   the top-layer tags have a `pr90` counterpart (`tests/tagfault.c`, written for the compact tag record of
   `FLASH.md`).
 
+### 4.5 Accepted for `pr90`: no second computations (2026-12-20)
+
+The `pr90` build computes the FORS key, the bottom tree and the middle tree once. Building each twice and
+comparing was half of a signature's work: about 170,000 permutations a signature with them, about 93,000
+without (`tests/cost.c`), which on the Nano S Plus is about 32 s against about 18 s.
+
+What the second computations stop: a transient fault that makes a one-time key sign a wrong value, which
+together with a later correct signature under the same key lets an attacker forge. To use it an attacker
+needs the device, unlocked, and fault equipment. Someone with the unlocked device can already sign anything;
+what the fault adds is forgeries after the device is given back. The owner's decision is that this case does
+not justify the time.
+
+What stays: the top-layer tags (a top leaf's key signs one middle root only: `tests/tagfault.c`), the second
+counter search, the randomizer walk run again, and the verification of the whole signature before release.
+A fault at a top leaf's first signature now gives one signature that verifies, and that leaf then refuses
+every other. The `stand` profile keeps every countermeasure. The signatures are the same bytes either way.
+
 ## 5. Decisions for the owner
 
 | Decision | Default taken here |
@@ -168,6 +185,8 @@ frames.
 | Rebuild a damaged key cache in place | Not implemented |
 | Flash layout changes (`FLASH.md`) | Applied to `pr90` on 2026-12-20 |
 | Which app the repository's manifest and CI describe | The root manifest still describes the C app |
+| The second computations in `pr90` | Left out on 2026-12-20 (4.5) |
+| Signing for lean-account with ECDSA k1 and leanSPHINCS | Designed in `HYBRID.md`, not implemented |
 
 ## 6. First device session (2026-12-20, Nano S Plus, firmware 1.6.x, a throwaway phrase)
 

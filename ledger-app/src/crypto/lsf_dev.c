@@ -1852,7 +1852,7 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
             // An early stop: a top key that has signed does not even compute a signature of anything
             // else. (What decides is the comparison of the finished signature with the record in
             // flash, in LSF_PH_VERIFY.)
-#if LSF_TAG_COMPACT
+#if LSF_TAG_COMPACT && LSF_CM_TOP_TAGS
             if (d->u.s.tag_state == LSF_TAG_VALID && tag_match(d, leaf, d->u.s.msg, d->u.s.counter) != LSF_TAG_VALID) {
                 return LSF_ERR_FAULT;
             }
@@ -2071,13 +2071,14 @@ int lsf_dev_sign_approve(lsf_dev_t *d, uint32_t token, const uint8_t m[LSF_MSG_B
 #define SP_BEGIN   2u
 #define SP_WALK    (1u << (LSF_HTOP - LSF_KEPT_B))
 #define SP_COUNTER 1720u
-#define SP_LAYER   (2u * SP_COUNTER + 2u * LSF_PERMS_TREE(LSF_H0))  // a lower layer: two searches, two builds
+#define SP_TWICE   (LSF_CM_DOUBLE_DEFAULT ? 2u : 1u)                // a profile computes the FORS key and a tree twice, or once
+#define SP_LAYER   (2u * SP_COUNTER + SP_TWICE * LSF_PERMS_TREE(LSF_H0))  // a lower layer: two searches, its builds
 #define SP_ROPEN   (2u + SP_WALK)
 #define SP_FORS    (LSF_K * LSF_PERMS_FORS_TREE)
 #define SP_TOTAL                                                                                                    \
-    (SP_BEGIN + SP_WALK + 2u * SP_FORS + (LSF_LAYERS - 1u) * SP_LAYER + 2u * SP_COUNTER + SP_ROPEN + LSF_PERMS_LEAF \
+    (SP_BEGIN + SP_WALK + SP_TWICE * SP_FORS + (LSF_LAYERS - 1u) * SP_LAYER + 2u * SP_COUNTER + SP_ROPEN + LSF_PERMS_LEAF \
      + LSF_PERMS_VERIFY)
-LSF_STATIC_ASSERT(LSF_H0 == LSF_H1 && (SP_TOTAL == (LSF_N == 20u ? 167225u : 152724u)) && SP_TOTAL < 0xFFFFFFFFu / 1000u, progress_of_a_signature);
+LSF_STATIC_ASSERT(LSF_H0 == LSF_H1 && (SP_TOTAL == (LSF_N == 20u ? 90565u : 152724u)) && SP_TOTAL < 0xFFFFFFFFu / 1000u, progress_of_a_signature);
 
 uint32_t lsf_dev_sign_progress(const lsf_dev_t *d) {
     uint32_t done = SP_BEGIN, phase = d->u.s.phase, layer = min_u32(d->u.s.layer, LSF_LAYERS - 1u);
@@ -2105,7 +2106,7 @@ uint32_t lsf_dev_sign_progress(const lsf_dev_t *d) {
         case LSF_PH_RECHECK:
         case LSF_PH_TREE:
         case LSF_PH_TREE2:
-            done += SP_WALK + 2u * SP_FORS + layer * SP_LAYER;
+            done += SP_WALK + SP_TWICE * SP_FORS + layer * SP_LAYER;
             if (phase == LSF_PH_COUNTER) {
                 done += min_u32(d->u.s.counter, SP_COUNTER);
             } else if (phase == LSF_PH_RECHECK) {
@@ -2115,12 +2116,12 @@ uint32_t lsf_dev_sign_progress(const lsf_dev_t *d) {
             }
             break;
         case LSF_PH_R_OPEN:
-            done += SP_WALK + 2u * SP_FORS + (LSF_LAYERS - 1u) * SP_LAYER + 2u * SP_COUNTER
+            done += SP_WALK + SP_TWICE * SP_FORS + (LSF_LAYERS - 1u) * SP_LAYER + 2u * SP_COUNTER
                     + (d->u.s.walk2_on != 0 ? min_u32(2u + d->u.s.attempts2, SP_ROPEN) : 0u);
             break;
         case LSF_PH_TOP:
         case LSF_PH_VERIFY:
-            done += SP_WALK + 2u * SP_FORS + (LSF_LAYERS - 1u) * SP_LAYER + 2u * SP_COUNTER + SP_ROPEN
+            done += SP_WALK + SP_TWICE * SP_FORS + (LSF_LAYERS - 1u) * SP_LAYER + 2u * SP_COUNTER + SP_ROPEN
                     + (phase == LSF_PH_VERIFY ? LSF_PERMS_LEAF : 0u);
             break;
         default:

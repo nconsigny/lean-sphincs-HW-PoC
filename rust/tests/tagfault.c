@@ -1,11 +1,12 @@
 // The top-layer tags of the smaller store (the compact record: lsf_dev.h, LSF_TAG_COMPACT) against injected
 // faults. A test harness build of the pr90 engine with the fault injector (tagfault.sh); never a device build.
 //
-// A top leaf's one-time key must sign one middle root only. At the leaf's first signature the middle tree is
-// built twice; from then on the tag is the only thing that sees a middle tree that came out different. So:
+// A top leaf's one-time key must sign one middle root only: the tag, written at the leaf's first signature, is
+// what sees a middle tree that came out different. So:
 //   - a fault in the middle tree's signing key, at a signature under a leaf that has signed: refused, nothing
 //     written, nothing readable (points 17 and 26 give a signature that would verify: only the tag stops it);
-//   - the same faults at a leaf's first signature: refused, and no tag is written;
+//   - the same faults at a leaf's first signature: this profile builds the middle tree once, so a fault that
+//     gives a verifying signature is released once, the tag records it, and the leaf then signs nothing else;
 //   - a tag whose check, kind or zero byte is damaged: that leaf refuses; put back, it signs.
 // Built with -DTAG_MUTANT (tagfault.sh changes the engine so that any tag matches) the first group must RELEASE a
 // signature that verifies: the test then prints MUTANT RELEASED and exits 3. That is the proof that it bites.
@@ -119,7 +120,9 @@ int main(void) {
     CHECK(sign(b, LSF_FP_NONE) == LSF_OK && writes == 1 && dev.count == count + 1u);
     printf("PASS without a fault the same message signs under its leaf's tag\n");
 
-    // A leaf's first signature: the second build of the middle tree refuses, and no tag is written.
+    // A leaf's first signature. This profile builds the middle tree once (lsf_dev.h), so a fault there that gives
+    // a signature that verifies is released, and the tag records what was signed. From then on the leaf's key
+    // signs nothing else: the same message without the fault is refused.
     for (unsigned t = 1000; t < 1400 && !fresh; t++) {
         restart(before_b);
         if (sign(t, LSF_FP_NONE) == LSF_OK && writes == 2) fresh = t;
@@ -128,8 +131,12 @@ int main(void) {
     for (unsigned i = 0; i < 3; i++) {
         restart(before_b);
         rc = sign(fresh, faults[i]);
-        CHECK(rc == LSF_ERR_FAULT && g_lsf_fault == LSF_FP_NONE && writes == 0 && !memcmp(flash, before_b, sizeof(flash)));
-        printf("PASS fault %u at a leaf's first signature: refused (FAULT), no tag written\n", faults[i]);
+        CHECK(g_lsf_fault == LSF_FP_NONE);
+        CHECK(rc == LSF_OK && writes == 2 && dev.count == count + 1u);
+        rc = sign(fresh, LSF_FP_NONE);
+        CHECK(rc == LSF_ERR_FAULT && writes == 0 && dev.count == count + 1u);
+        printf("PASS fault %u at a leaf's first signature: released once (it verifies), the tag holds what was signed, "
+               "and the leaf then refuses the unfaulted signature (FAULT)\n", faults[i]);
     }
 
     // Damaged records. Every tag's check, then its kind, then its zero byte; then every empty record's check.
