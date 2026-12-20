@@ -49,3 +49,6 @@ fuzzing/build/
 /rust/**/target/
 /rust/out/
 /rust/.build/
+
+# The device session script's stop marker (rust/device/session.py)
+/rust/results/device/SESSION-STOPPED

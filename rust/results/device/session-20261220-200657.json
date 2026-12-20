@@ -1,0 +1,42 @@
+{
+ "started": "2026-12-20 20:06:57",
+ "steps": [
+  {
+   "step": "first contact",
+   "version": "000900",
+   "name": "leanSPHINCS PR90",
+   "state": 2,
+   "count": 7,
+   "lifetime": 130687,
+   "released": 8,
+   "flags": 63,
+   "progress": 1000
+  },
+  {
+   "step": "refusals",
+   "checked": 6
+  },
+  {
+   "step": "key",
+   "public_key": "ed8ccd311b87eb46baed967fd1e4f2f820944204e98a629d4aaab93f834dce2bcbec4a61070a17f5",
+   "counter": 7
+  },
+  {
+   "step": "public key confirmed on the screen"
+  },
+  {
+   "step": "signature, approved at once",
+   "nonce": 1007,
+   "waited_s": 0,
+   "send_to_answer_s": 33.6,
+   "approval_to_answer_s": 24.5,
+   "counter": 8,
+   "verified": true
+  }
+ ],
+ "app": [
+  "leanSPHINCS PR90",
+  "0.9.0"
+ ],
+ "stopped": "OSError: read error"
+}

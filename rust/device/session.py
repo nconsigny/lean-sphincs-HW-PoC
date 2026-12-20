@@ -58,6 +58,13 @@ class Hid:
         from ledger_hid import Ledger
 
         self.l = Ledger()
+        # An answer the device sent after an earlier run had given up waiting is still in the USB queue: read it
+        # away, or it would be taken for the answer to the next command.
+        stale = 0
+        while self.l.dev.read(64, 100):
+            stale += 1
+        if stale:
+            print(f"  (discarded {stale} USB report(s) left over from an earlier run)")
         name, version = self.l.running_app()
         if name != APP:
             raise Stop(f'the open app is "{name}", not "{APP}": open it on the device (or run load.sh)')
@@ -82,7 +89,8 @@ class Hid:
             left = deadline - time.monotonic()
             if left <= 0:
                 return None
-            r = bytes(self.l.dev.read(64, int(min(left, 1.0) * 1000)))
+            # Never 0: hidapi reads a timeout of 0 ms as "block until the device answers".
+            r = bytes(self.l.dev.read(64, max(1, int(min(left, 1.0) * 1000))))
             if not r:
                 continue
             if seq == 0:
@@ -96,10 +104,22 @@ class Hid:
 
     def user(self, what, _action=None):
         """The user does `what` on the device and presses Enter here at that moment. Returns that time."""
+        self.flush_keys()
         input(f"\n>>> ON THE DEVICE: {what}\n    Press Enter here at the moment you do it: ")
         return time.monotonic()
 
+    @staticmethod
+    def flush_keys():
+        """Forgets keys typed before the question (an Enter pressed twice would answer the next one at once)."""
+        try:
+            import termios
+
+            termios.tcflush(sys.stdin, termios.TCIFLUSH)
+        except Exception:
+            pass
+
     def ask(self, question):
+        self.flush_keys()
         answer = input(f"\n??? {question}\n    Type ok and press Enter to go on; anything else stops the session: ")
         if answer.strip().lower() not in ("ok", "yes"):
             raise Stop(f'the answer to "{question}" was "{answer.strip()}"')
@@ -168,8 +188,10 @@ def sign(dev, pk, nonce, wait_s, label):
     call(dev, 6, 0, 128, tx[:40])
     t_send = time.monotonic()
     dev.send(6, 1, 0, tx[40:])
-    if dev.recv(0.5) is not None:
-        raise Stop("the transaction was answered before any review")
+    early = dev.recv(0.5)
+    if early is not None:
+        record(label, answered_early=f"{early[1]:04X}", data=early[0].hex())
+        raise Stop(f"the transaction was answered {early[1]:04X} before any review")
     if wait_s:
         print(f"    (the review is on the screen; waiting {wait_s} s before the approval is asked for)")
         time.sleep(wait_s)
@@ -208,8 +230,10 @@ def session(dev, signatures):
     # 3. The key.
     if i["state"] == 0:
         dev.send(9)
-        if dev.recv(0.5) is not None:
-            raise Stop("key creation was answered before the question on the screen")
+        early = dev.recv(0.5)
+        if early is not None:
+            record("key creation", answered_early=f"{early[1]:04X}", data=early[0].hex())
+            raise Stop(f"key creation was answered {early[1]:04X} before the question on the screen")
         t_ok = dev.user('the screen asks "Create signing key / From recovery phrase": go to "Continue" and press '
                         "both buttons", "Continue")
         answer = dev.recv(900)
@@ -237,8 +261,10 @@ def session(dev, signatures):
     dev.send(5, 1)
     dev.user(f"the screen shows the public key 0x{pk.hex()}: compare, go to \"Confirm\" and press both buttons",
              "Confirm")
-    if dev.recv(120) != (pk, 0x9000):
-        raise Stop("the confirmed public key is not the one read before")
+    answer = dev.recv(240)
+    if answer != (pk, 0x9000):
+        raise Stop("the confirmed public key is not the one read before: "
+                   + ("no answer within 240 s" if answer is None else f"{answer[1]:04X} with {len(answer[0])} bytes"))
     record("public key confirmed on the screen")
     nonce = 1000 + i["count"]
     # 5. A signature approved as soon as the review is there: all of the work after the approval.
@@ -249,8 +275,11 @@ def session(dev, signatures):
     call(dev, 6, 0, 128, tx[:40])
     dev.send(6, 1, 0, tx[40:])
     dev.user('a review is on the screen: go to "Reject transaction" and press both buttons', "Reject transaction")
-    if dev.recv(60) != (b"", 0x6985):
-        raise Stop("the rejection was not answered 6985")
+    answer = dev.recv(240)
+    if answer != (b"", 0x6985):
+        record("rejection", answer="none within 240 s" if answer is None else f"{answer[1]:04X} {answer[0].hex()}")
+        raise Stop("the rejection was not answered 6985: "
+                   + ("no answer within 240 s" if answer is None else f"{answer[1]:04X} with {len(answer[0])} bytes"))
     call(dev, 8, want=0xB008)
     if info(dev)["count"] != count:
         raise Stop("the counter moved at a rejection")

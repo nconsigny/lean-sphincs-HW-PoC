@@ -1,7 +1,7 @@
 # Security of the Rust app: threat model, evidence, what is left
 
-State: 2026-12-20, app 0.9.0, profiles `pr90` and `stand`. Nothing here has run on a device. Every test
-uses public emulator phrases.
+State: 2026-12-20, app 0.9.0, profiles `pr90` and `stand`. Sections 1 to 5 are the work done without a device, with public emulator phrases. Section 6 is the first
+device session.
 
 ## 1. What the app protects
 
@@ -168,3 +168,28 @@ frames.
 | Rebuild a damaged key cache in place | Not implemented |
 | Flash layout changes (`FLASH.md`) | Applied to `pr90` on 2026-12-20 |
 | Which app the repository's manifest and CI describe | The root manifest still describes the C app |
+
+## 6. First device session (2026-12-20, Nano S Plus, firmware 1.6.x, a throwaway phrase)
+
+The `pr90` build of commit `a353dad` (ELF SHA-256 `5fe3d4a7...c8b7c46b`), loaded with `device/load.sh` and
+driven by `device/session.py`. Records: `results/device/`.
+
+| Check | Result |
+|---|---|
+| Production firmware and the master string "leanSPHINCS seed" with the path m/44'/1272979177'/0'/0'/0' | Accepted: the key was created, and the app's own test that the two derivations differ passed |
+| Protocol answers and six refusals | As in the emulator |
+| The public key on the screen against the host | Equal, confirmed four times |
+| Signatures | 14 counted by the device; the 10 the script read verify under the device's key with the upstream reference, and not for another message |
+| Rejection | `6985`, no signature readable, the counter unchanged (twice) |
+| The counter | Exact across five host sessions, and after quit, unplug, plug in, PIN |
+| The device unplugged during a review, before approval (not planned: the cable was pulled) | The key loads, the counter is unchanged, no signature is readable, the app works |
+| A full signature approved as soon as the review is there | 29 to 36 s from the transaction to the answer (six runs); 20 to 28 s of it after the approval |
+| A signature approved after 45 s of review | The answer comes with the button press |
+
+Not done in this session: the time of key generation (lost to a bug of the session script, fixed since); a
+signature after the power cycle; the public key against the recovery phrase (the script never sees the
+phrase); a power cut during a flash write; the lock; the other devices.
+
+Three stops of the session were the script's or the operator's, not the app's: a read timeout of 0 ms that
+waited without limit (twice), an approval given more than four minutes after it was announced, and an
+approval where a rejection was asked for.

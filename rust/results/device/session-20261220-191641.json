@@ -1,0 +1,25 @@
+{
+ "started": "2026-12-20 19:16:41",
+ "steps": [
+  {
+   "step": "first contact",
+   "version": "000900",
+   "name": "leanSPHINCS PR90",
+   "state": 0,
+   "count": 0,
+   "lifetime": 130687,
+   "released": 0,
+   "flags": 63,
+   "progress": 0
+  },
+  {
+   "step": "refusals",
+   "checked": 6
+  }
+ ],
+ "app": [
+  "leanSPHINCS PR90",
+  "0.9.0"
+ ],
+ "stopped": "Stop: key creation was answered before the question on the screen"
+}

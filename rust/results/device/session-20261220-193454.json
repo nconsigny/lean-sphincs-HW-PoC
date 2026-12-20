@@ -1,0 +1,38 @@
+{
+ "started": "2026-12-20 19:34:54",
+ "steps": [
+  {
+   "step": "first contact",
+   "version": "000900",
+   "name": "leanSPHINCS PR90",
+   "state": 2,
+   "count": 0,
+   "lifetime": 130687,
+   "released": 0,
+   "flags": 63,
+   "progress": 1000
+  },
+  {
+   "step": "refusals",
+   "checked": 6
+  },
+  {
+   "step": "key",
+   "public_key": "ed8ccd311b87eb46baed967fd1e4f2f820944204e98a629d4aaab93f834dce2bcbec4a61070a17f5",
+   "counter": 0
+  },
+  {
+   "step": "public key confirmed on the screen"
+  },
+  {
+   "step": "signature, approved at once",
+   "answered_early": "9000",
+   "data": "cfe6976b8f1875e75ec0f7665994c784be147a5471f5d68c1f4c0c21cd261e0f4c535401000000001a74"
+  }
+ ],
+ "app": [
+  "leanSPHINCS PR90",
+  "0.9.0"
+ ],
+ "stopped": "Stop: the transaction was answered 9000 before any review"
+}

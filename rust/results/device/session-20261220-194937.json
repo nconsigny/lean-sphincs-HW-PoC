@@ -1,0 +1,64 @@
+{
+ "started": "2026-12-20 19:49:37",
+ "steps": [
+  {
+   "step": "first contact",
+   "version": "000900",
+   "name": "leanSPHINCS PR90",
+   "state": 2,
+   "count": 1,
+   "lifetime": 130687,
+   "released": 8,
+   "flags": 63,
+   "progress": 1000
+  },
+  {
+   "step": "refusals",
+   "checked": 6
+  },
+  {
+   "step": "key",
+   "public_key": "ed8ccd311b87eb46baed967fd1e4f2f820944204e98a629d4aaab93f834dce2bcbec4a61070a17f5",
+   "counter": 1
+  },
+  {
+   "step": "public key confirmed on the screen"
+  },
+  {
+   "step": "signature, approved at once",
+   "nonce": 1001,
+   "waited_s": 0,
+   "send_to_answer_s": 34.7,
+   "approval_to_answer_s": 21.7,
+   "counter": 2,
+   "verified": true
+  },
+  {
+   "step": "rejection",
+   "counter": 2
+  },
+  {
+   "step": "signature, approved after 45 s of review",
+   "nonce": 1003,
+   "waited_s": 45,
+   "send_to_answer_s": 45.5,
+   "approval_to_answer_s": 0.0,
+   "counter": 3,
+   "verified": true
+  },
+  {
+   "step": "signature 3",
+   "nonce": 1004,
+   "waited_s": 45,
+   "send_to_answer_s": 45.5,
+   "approval_to_answer_s": 0.0,
+   "counter": 4,
+   "verified": true
+  }
+ ],
+ "app": [
+  "leanSPHINCS PR90",
+  "0.9.0"
+ ],
+ "stopped": "Stop: no answer within 240 s of the approval"
+}

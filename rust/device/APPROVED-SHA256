@@ -2,3 +2,5 @@
 # One "<sha256>  <file name>" per line (lsf-pr90.elf and lsf-pr90.apdu), as sha256sum prints them.
 #
 # EMPTY ON PURPOSE: the owner of the device adds the two hashes after reading rust/device/README.md.
+5fe3d4a7fb82c0276ccad24f1d4f1012b19221a8049d18c6f0e3af64c8b7c46b  lsf-pr90.elf
+5c2834b56db89bf2776015a13569a0db14ee69e86ac512d3686ccc7ad12b351e  lsf-pr90.apdu
