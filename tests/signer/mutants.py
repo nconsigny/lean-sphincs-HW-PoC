@@ -91,8 +91,9 @@ TREE2_LEAF_MARKED = ("            { extern uint32_t MUT_second; MUT_second = 1; 
 TAG_EARLY = ("            if (d->u.s.tag_state == LSF_TAG_VALID\n"
              "                && (!equal(d->u.s.msg, d->u.s.tag_root, LSF_N) || d->u.s.counter != d->u.s.tag_counter)) {\n"
              "                return LSF_ERR_FAULT;\n            }\n")
-TAG_RELEASE = ("                    if (!equal(top_msg, root, LSF_N) || top_counter != counter) {\n"
-               "                        return LSF_ERR_FAULT;\n                    }\n")
+# (The comparison at the release is tag_match's, since the tag records have two formats: lsf_dev.c, LSF_TAG_COMPACT.)
+TAG_RELEASE = "    return equal(r, root, LSF_N) && c == counter ? LSF_TAG_VALID : LSF_ERR_FAULT;\n"
+TAG_RELEASE_OFF = "    (void) root; (void) counter; return LSF_TAG_VALID;\n"
 CACHED_LEAF = ("            if (!equal(lv, cached, LSF_N)) {\n"
                "                return LSF_ERR_FAULT;  // the one-time key differs from the cached leaf\n            }\n")
 VERIFY = ("            if (!lsf_verify_top(pk, d->u.s.m, d->sig, &idx, top_msg)) {\n"
@@ -191,9 +192,9 @@ MUTANTS = {
     "no-gate": ("no release gate of check bits (the approval word is still tested there)", "faults", [
         ("lsf_dev.c", GATE, GATE.replace("!checks_have(d, need) || ", ""))]),
     "tag-no-compare": ("neither comparison with the tag (in RAM before the top key, against the flash at release)", "faults", [
-        ("lsf_dev.c", TAG_EARLY, ""), ("lsf_dev.c", TAG_RELEASE, "")]),
+        ("lsf_dev.c", TAG_EARLY, ""), ("lsf_dev.c", TAG_RELEASE, TAG_RELEASE_OFF)]),
     "tag-not-read-back": ("the tag record is not read back after it is written", "faults", [
-        ("lsf_dev.c", "    return tag_read(d, leaf, back, &bc) == LSF_TAG_VALID && equal(back, root, LSF_N) && bc == counter;", "    return true;")]),
+        ("lsf_dev.c", "    return tag_match(d, leaf, root, counter) == LSF_TAG_VALID;", "    return true;")]),
     "ring-not-read-back": ("the counter record is not read back after it is written", "faults", [
         ("lsf_dev.c", "    if (!ring_read(d, count % LSF_RING_SLOTS, &back) || back != count) {\n        return false;\n    }\n", "    (void) back;\n")]),
     "zeros-are-empty": ("an erased tag record (zeros) is taken for an empty one", "faults", [
@@ -354,8 +355,8 @@ MUTANTS = {
     "kg-pages-not-read-back": ("sub-step 4 of the last unit does not check the 74 pages it reads back", "slices", [
         ("lsf_dev.c", "                if (!page_ok(d, pg)) {", "                if (!page_ok(d, pg) && 0) {")]),
     "kg-tags-not-read-back": ("sub-step 9 of the last unit does not check the 1,024 tag records it reads back", "slices", [
-        ("lsf_dev.c", "                if (tag_read(d, d->kg_item, root, &counter) != LSF_TAG_EMPTY) {",
-         "                if (tag_read(d, d->kg_item, root, &counter) != LSF_TAG_EMPTY && 0) {")]),
+        ("lsf_dev.c", "                if (tag_peek(d, d->kg_item) != LSF_TAG_EMPTY) {",
+         "                if (tag_peek(d, d->kg_item) != LSF_TAG_EMPTY && 0) {")]),
     "keygen-begin-keeps-operation": ("lsf_dev_keygen_begin does not wipe the operation in progress (a signature's buffer, approval, check "
                                      "bits, the carried state of its FORS tree)", "slices", [
         ("lsf_dev.c", "    forget(d);\n    d->seq = seq;\n", "    d->seq = seq;\n")]),

@@ -121,20 +121,33 @@
 #define LSF_HDR_OFF      0u
 #define LSF_TREE_OFF     (2u * LSF_PAGE)
 #define LSF_NODES        (2u * LSF_KEPT - 1u)  // 2,047
-#define LSF_NODES_PER_PG (LSF_N == 20u ? 24u : 28u)
+// The profile of lean-sphincs commit 1acb541 (LSF_PR90) has a smaller store: 25 nodes a page, a counter ring of 8
+// pages, and a tag record of 10 bytes (its check, its kind, a zero) in place of the root, the counter and those.
+#if defined(LSF_PR90)
+#define LSF_NODES_PER_PG 25u
+#define LSF_RING_SLOTS   8u
+#define LSF_TAG_COMPACT  1
+#define LSF_TAG_SLOT     10u
+#else
+#define LSF_NODES_PER_PG 28u
+#define LSF_RING_SLOTS   32u
+#define LSF_TAG_COMPACT  0
+#define LSF_TAG_SLOT     (LSF_N + 14u)
+#endif
 #define LSF_TREE_PAGES   ((LSF_NODES + LSF_NODES_PER_PG - 1u) / LSF_NODES_PER_PG)  // 74
 #define LSF_LEAF_PAGES   (LSF_KEPT / LSF_NODES_PER_PG)                             // 36 pages of leaves only
 #define LSF_RING_OFF     (LSF_TREE_OFF + LSF_TREE_PAGES * LSF_PAGE)
-#define LSF_RING_SLOTS   32u
 #define LSF_TAG_OFF      (LSF_RING_OFF + LSF_RING_SLOTS * LSF_PAGE)
-#define LSF_TAG_SLOT     (LSF_N + 14u)
 #define LSF_TAGS_PER_PG  (LSF_PAGE / LSF_TAG_SLOT)     // 16
 #define LSF_TAG_PAGES    ((LSF_KEPT + LSF_TAGS_PER_PG - 1u) / LSF_TAGS_PER_PG)
 #define LSF_STORE_BYTES  (LSF_TAG_OFF + LSF_TAG_PAGES * LSF_PAGE)
 
 #if defined(LSF_PR90)
-LSF_STATIC_ASSERT(LSF_TREE_PAGES == 86u && LSF_LEAF_PAGES == 42u && LSF_TAG_PAGES == 69u &&
-                  LSF_RING_OFF == 45056u && LSF_TAG_OFF == 61440u && LSF_STORE_BYTES == 96768u, store_layout);
+LSF_STATIC_ASSERT(LSF_TREE_PAGES == 82u && LSF_LEAF_PAGES == 40u && LSF_TAGS_PER_PG == 51u && LSF_TAG_PAGES == 21u &&
+                  LSF_RING_OFF == 43008u && LSF_TAG_OFF == 47104u && LSF_STORE_BYTES == 57856u &&
+                  LSF_NODES_PER_PG * LSF_N + 8u <= LSF_PAGE, store_layout);
+// The counter ring's endurance: a page is written once every LSF_RING_SLOTS signatures.
+LSF_STATIC_ASSERT(LSF_LIFETIME / LSF_RING_SLOTS < 20000u, ring_writes_a_page);
 #else
 LSF_STATIC_ASSERT(LSF_NODES == 2047u && LSF_TREE_PAGES == 74u && LSF_LEAF_PAGES == 36u && LSF_TAG_PAGES == 64u,
                   store_pages);

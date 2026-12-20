@@ -2,7 +2,7 @@
 // storage policies the Rust app links (native.sh builds it once per profile).
 //
 //   powerloss keygen <mode>   key generation cut at each of its writes, the write left as <mode> says
-//   powerloss sign <mode>     the same for signatures (at counts 0, 1, 31, 32 and 40)
+//   powerloss sign <mode>     the same for signatures (at counts 0, 1 and around the ring's first turn)
 //   powerloss damage          every page of a ready store damaged four ways, the ring's newest records, replays
 //
 // What must hold after every cut or damage, once the engine has started again (lsf_dev_init):
@@ -257,7 +257,8 @@ static void sign_up_to(uint32_t count) {
 }
 
 static void test_sign(unsigned mode) {
-    static const uint32_t counts[] = {0, 1, 31, 32, 40};
+    // (Around the ring's first turn: record c lives in slot c mod LSF_RING_SLOTS.)
+    static const uint32_t counts[] = {0, 1, LSF_RING_SLOTS - 1u, LSF_RING_SLOTS, LSF_RING_SLOTS + 8u};
     make_key();
     for (unsigned k = 0; k < sizeof(counts) / sizeof(counts[0]); k++) {
         uint32_t c0 = counts[k];

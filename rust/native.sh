@@ -13,3 +13,4 @@ for profile in stand pr90;do
       tests/store.c "$src/keccak.c" "$scheme/lsf.c" "$src/lsf_dev.c" -o ".build/test-$profile"
   ".build/test-$profile"
 done
+./tagfault.sh

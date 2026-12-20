@@ -1,6 +1,6 @@
 # Security of the Rust app: threat model, evidence, what is left
 
-State: 2026-12-19, app 0.9.0, profiles `pr90` and `stand`. Nothing here has run on a device. Every test
+State: 2026-12-20, app 0.9.0, profiles `pr90` and `stand`. Nothing here has run on a device. Every test
 uses public emulator phrases.
 
 ## 1. What the app protects
@@ -21,7 +21,7 @@ uses public emulator phrases.
 | A user who is tricked: a transaction that displays as another | Yes | The parser accepts one encoding for each transaction and the screens give it back byte for byte | `lsf-shell/tests/random.rs` |
 | Power loss at any moment | Yes | Two header slots, a counter record written and read back before release, records that carry their own check | `tests/powerloss.c` |
 | Flash wear and bit errors | Yes | Every page and record carries a keyed check; the counter does not fall back | `tests/powerloss.c damage` |
-| A transient fault during signing (glitch) | Partly | The engine's countermeasures: second computations, the top-layer tags, the verification before release | The engine's suite (`../tests/signer`), inherited from the C app; not re-run for `pr90` here |
+| A transient fault during signing (glitch) | Partly | The engine's countermeasures: second computations, the top-layer tags, the verification before release | The engine's suite (`../tests/signer`) for `stand`; for `pr90` only the tags, in `tests/tagfault.c` |
 | An attacker who reads or writes the app's flash directly | No | None. Such an attacker can put back an older store and with it an older counter. See 4.1 | |
 | Side channels on the Keccak code, physical probing | No | Not evaluated. Needs a device and a lab | |
 | A malicious or outdated OS | No | The app refuses a firmware that ignores the master string (the two derivations must differ) | `shim/lsf_platform.c` |
@@ -34,17 +34,18 @@ All of it runs with `rust/check.sh` (builds first: `rust/build.sh`, and `DEVICE=
 
 Native, on the engine and the storage policy the app links, for both profiles.
 
-- **Key generation cut at every one of its writes** (232 for `pr90`, 209 for `stand`), each write left in
+- **Key generation cut at every one of its writes** (154 for `pr90`, 209 for `stand`), each write left in
   seven states: not written, written, the page all `FF`, all zeros, half written, random, the record random.
   After each cut, up to three more cuts at the first write of each new start. Result: every case ends with
   the key of the seed, counter 0, and it signs. No case is refused.
 - **A signature cut at each of its writes** (the tag of a top leaf's first use, then the counter), at
-  counts 0, 1, 31, 32 and 40, in the same seven states: 47 cases per state and profile. Result: no
+  counts 0, 1 and around the ring's first turn, in the same seven states: 50 cases per state for `pr90`, 47 for
+  `stand`. Result: no
   signature is readable from a cut operation; the key loads; the counter is the count before or one above
   it; the same message and another then sign and verify.
 - **Every page of a ready store damaged four ways** (one bit, zeros, `FF`, random) at counts 0, 3, 40 and
-  70, then the newest 1 to 32 counter records lost, then both headers lost: 3,164 cases for `pr90`, 2,892
-  for `stand`. Result: the
+  70, then the newest records of the counter ring lost one after another, then both headers lost: 1,852
+  cases for `pr90`, 2,892 for `stand`. Result: the
   store loads with the right key and the exact counter, or one above it, or it is refused. It never loads
   with a lower counter, another key, or as "no key".
 - The store never holds the seed or `SK.prf` (checked on every write and after every start).
@@ -53,7 +54,7 @@ Changes this testing led to:
 
 1. **The counter no longer falls back.** Before, damage to the newest counter record made the app start
    again one signature lower, with no error. Now a slot after the newest valid record that holds neither
-   the record of 32 signatures earlier nor an empty slot counts as one signature. A slot never written is
+   the record of one ring turn earlier nor an empty slot counts as one signature. A slot never written is
    marked (`LSFE`), so a zeroed or erased page is seen as damage. Cost: no extra write per signature; a
    write that was cut costs one count of the lifetime.
 2. **A first header write that is cut no longer blocks the app.** Before, a power loss during the very
@@ -125,14 +126,14 @@ frames.
   is then enforced per installation only. The wallet document's rule (after a restore, move to the next
   index) is not implemented: the app derives account 0, index 0 only. This needs a decision, see 5.
 - **An older store put back.** An attacker who can write the app's flash can restore an earlier image, or
-  one counter page as it was 32 signatures earlier (the test prints this case). Nothing in the app's own
+  one counter page as it was one ring turn earlier (the test prints this case). Nothing in the app's own
   flash can detect it.
 - **The phrase length.** The wallet document requires 24 words. The OS gives the app a derived key and
   not the phrase, so the app cannot check it. The requirement has to be stated to the user.
 
 ### 4.2 Loss of availability, by design
 
-- A damaged page of the key cache makes the key refuse to load on this installation (1,376 of the 3,164
+- A damaged page of the key cache makes the key refuse to load on this installation (1,312 of the 1,852
   damage cases). Recovery today is a reinstall and a restore, which loses the counter (4.1). The engine
   could rebuild the cache in place from the seed and keep the counter and the tags; that is not
   implemented.
@@ -143,7 +144,8 @@ frames.
 
 - The lock screen: the emulator always reports the PIN as validated. The lock checks are read, not run.
 - Disconnection: the emulator does not tell the app that the host went away.
-- Real flash behaviour at a power loss (the seven states of 3.1 are a model).
+- Real flash behaviour at a power loss (the seven states of 3.1 are a model). On the Nano X a flash page
+  is 256 bytes, so each 512-byte store page is two device pages there.
 - Whether production firmware honours the custom master string and the path (the app refuses if it does
   not).
 - Timing, side channels, fault resistance, responsiveness.
@@ -153,8 +155,9 @@ frames.
 - The work done before approval (at most two reviews per released signature compute with the secret).
 - The FFI boundary and the `unsafe` blocks of `src/platform.rs`.
 - The optimised Keccak, pending the discussion with Ledger.
-- The engine's own suite (`../tests/signer`) runs the `stand` scheme. Its fault-injection stages have no
-  `pr90` counterpart yet.
+- The engine's own suite (`../tests/signer`) runs the `stand` scheme. Of its fault-injection stages only
+  the top-layer tags have a `pr90` counterpart (`tests/tagfault.c`, written for the compact tag record of
+  `FLASH.md`).
 
 ## 5. Decisions for the owner
 
@@ -163,5 +166,5 @@ frames.
 | How a restored wallet learns its index and who authorises the first signature under it | Nothing implemented; account 0 and index 0 fixed |
 | The wallet's real transaction format | The app signs the LSTX demo format only |
 | Rebuild a damaged key cache in place | Not implemented |
-| Flash layout changes (`FLASH.md`) | None applied |
+| Flash layout changes (`FLASH.md`) | Applied to `pr90` on 2026-12-20 |
 | Which app the repository's manifest and CI describe | The root manifest still describes the C app |

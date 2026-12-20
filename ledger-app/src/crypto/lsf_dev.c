@@ -152,7 +152,9 @@ static void check8(const char tag[4], const uint8_t *P, uint32_t index, const ui
 #if defined(LSF_PR90)
 // Distinct from both the original v4 and the PR90 proof of concept's v4 flash-seed layout.
 // P at 52, zero PRF slot at 72, root at 104, surrogates at 124, checksum at 324.
-#define HDR_VERSION 5u
+// Version 6: the smaller store (25 nodes a page, a ring of 8 pages, tag records of 10 bytes; lsf_dev.h). Version 5
+// had the same header over 24 nodes a page, a ring of 32 pages and tag records of 34 bytes.
+#define HDR_VERSION 6u
 #else
 #define HDR_VERSION 4u
 #endif
@@ -167,7 +169,7 @@ static void check8(const char tag[4], const uint8_t *P, uint32_t index, const ui
 #if defined(LSF_PR90)
 LSF_STATIC_ASSERT(HDR_P == 52u && HDR_ZERO == 72u && HDR_ROOT == 104u && HDR_SUR == 124u &&
                   HDR_DATA == 324u && HDR_BYTES == 332u && HDR_BYTES <= LSF_PAGE, header_layout);
-LSF_STATIC_ASSERT(HDR_VERSION == 5u && LSF_SCHEME_ID == 0x1ACB5413u && LSF_N == 20u &&
+LSF_STATIC_ASSERT(HDR_VERSION == 6u && LSF_SCHEME_ID == 0x1ACB5413u && LSF_N == 20u &&
                   LSF_HTOP == 20u && LSF_H1 == 5u && LSF_H0 == 5u && LSF_K == 17u &&
                   LSF_A == 10u && LSF_V == 40u && LSF_CHAIN == 16u && LSF_T == 375u &&
                   LSF_KEPT_B == 10u && LSF_MSG_BYTES == 40u && LSF_SEED_BYTES == 32u &&
@@ -201,7 +203,7 @@ LSF_STATIC_ASSERT(CHECK8_PERMS(HDR_DATA) == 3u && CHECK8_PERMS(LSF_NODES_PER_PG 
                       && CHECK8_PERMS(2u * LSF_N + 5u) == 1u && CHECK8_PERMS(8u + LSF_N) == 1u
                       && LSF_NODES_PER_PG * LSF_PERMS_LEAF + CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N)
                                  + CHECK8_PERMS(HDR_DATA) + 2u * LSF_WRITE_COST
-                             == (LSF_N == 20u ? 14749u : 15465u),
+                             == (LSF_N == 20u ? 15362u : 15465u),
                   permutations_of_the_store_checks);
 // The sizes the slice rule names (lsf_dev.h), from the same counts. The last sub-step of a signature, at a top
 // leaf's first use: the verification, the tag read, its write (the record read, built, read back) and the
@@ -423,6 +425,7 @@ static void ring_clear(void) {
 
 // ---- The top-layer tags: one 32-byte record per kept top leaf ----
 //   0 middle root (18) | 18 counter (4, big-endian) | 22 check (8) | 30 kind | 31 zero
+// (the compact record of the smaller store, LSF_TAG_COMPACT: 0 check (8) | 8 kind | 9 zero; see tag_build)
 // kind 0xE5: empty, written when the key is made (root and counter zero); kind 0x7A: what the leaf's
 // key signed at its first signature. The check covers kind, root, counter, the leaf and the key
 // (P, root). Anything else, zeros (an erased page) included, is a damaged record.
@@ -454,13 +457,57 @@ static uint32_t tag_off(uint32_t leaf) {
 
 static void tag_build(const lsf_dev_t *d, uint32_t leaf, uint8_t kind, const uint8_t root[LSF_N], uint32_t counter,
                       uint8_t s[LSF_TAG_SLOT]) {
+#if LSF_TAG_COMPACT
+    // The compact record: 0 check (8) | 8 kind | 9 zero. The check covers the root and the counter, which the
+    // record itself no longer holds: a tag is compared with what a signature's top key is about to sign.
+    tag_check(d, leaf, kind, root, counter, s);
+#else
     memcpy(s, root, LSF_N);
     put_be32(s + LSF_N, counter);
     tag_check(d, leaf, kind, root, counter, s + LSF_N + 4u);
+#endif
     s[LSF_TAG_SLOT - 2u] = kind;
     s[LSF_TAG_SLOT - 1u] = 0;
 }
 
+#if LSF_TAG_COMPACT
+// What the record of `leaf` is, read without knowing what its key signed: LSF_TAG_EMPTY (an empty record, its check
+// verified), LSF_TAG_VALID (its kind says "tag": what it is a tag of is compared by tag_match), or LSF_ERR_STORE (a
+// damaged record). 1 permutation for an empty record.
+static int tag_peek(const lsf_dev_t *d, uint32_t leaf) {
+    static const uint8_t zeros[LSF_N] = {0};
+    uint8_t              s[LSF_TAG_SLOT], ck[8];
+    if (leaf >= LSF_KEPT) {
+        return LSF_ERR_STORE;
+    }
+    lsf_store_read(tag_off(leaf), s, LSF_TAG_SLOT);
+    if (s[LSF_TAG_SLOT - 1u] != 0) {
+        return LSF_ERR_STORE;
+    }
+    if (s[LSF_TAG_SLOT - 2u] == TAG_KIND_TAG) {
+        return LSF_TAG_VALID;
+    }
+    if (s[LSF_TAG_SLOT - 2u] != TAG_KIND_EMPTY) {
+        return LSF_ERR_STORE;
+    }
+    tag_check(d, leaf, TAG_KIND_EMPTY, zeros, 0, ck);
+    return equal(ck, s, 8) ? LSF_TAG_EMPTY : LSF_ERR_STORE;
+}
+
+// The record of `leaf` against what its key is about to sign: LSF_TAG_EMPTY (the leaf has not signed),
+// LSF_TAG_VALID (it is the tag of exactly this root and counter), LSF_ERR_FAULT (a tag of something else, or a
+// damaged tag: the two cannot be told apart, and both refuse), LSF_ERR_STORE (a damaged record). 1 permutation.
+static int tag_match(const lsf_dev_t *d, uint32_t leaf, const uint8_t root[LSF_N], uint32_t counter) {
+    uint8_t s[LSF_TAG_SLOT], ck[8];
+    int     ts = tag_peek(d, leaf);
+    if (ts != LSF_TAG_VALID) {
+        return ts;
+    }
+    lsf_store_read(tag_off(leaf), s, LSF_TAG_SLOT);
+    tag_check(d, leaf, TAG_KIND_TAG, root, counter, ck);
+    return equal(ck, s, 8) ? LSF_TAG_VALID : LSF_ERR_FAULT;
+}
+#else
 // LSF_TAG_EMPTY, LSF_TAG_VALID (then root and *counter), or LSF_ERR_STORE (a damaged record).
 static int tag_read(const lsf_dev_t *d, uint32_t leaf, uint8_t root[LSF_N], uint32_t *counter) {
     uint8_t  s[LSF_TAG_SLOT], ck[8];
@@ -489,17 +536,35 @@ static int tag_read(const lsf_dev_t *d, uint32_t leaf, uint8_t root[LSF_N], uint
     return LSF_TAG_VALID;
 }
 
+// The same two readings over the full record: what the record is, and the record against a root and a counter
+// (LSF_ERR_FAULT for a valid tag of something else, LSF_ERR_STORE for a damaged record).
+static int tag_peek(const lsf_dev_t *d, uint32_t leaf) {
+    uint8_t  root[LSF_N];
+    uint32_t counter = 0;
+    return tag_read(d, leaf, root, &counter);
+}
+
+static int tag_match(const lsf_dev_t *d, uint32_t leaf, const uint8_t root[LSF_N], uint32_t counter) {
+    uint8_t  r[LSF_N];
+    uint32_t c = 0;
+    int      ts = tag_read(d, leaf, r, &c);
+    if (ts != LSF_TAG_VALID) {
+        return ts;
+    }
+    return equal(r, root, LSF_N) && c == counter ? LSF_TAG_VALID : LSF_ERR_FAULT;
+}
+#endif
+
 // Writes the tag of a leaf whose record is empty, and reads it back. A record that is not empty is
 // never written: a tag is not overwritten.
 static bool tag_write(const lsf_dev_t *d, uint32_t leaf, const uint8_t root[LSF_N], uint32_t counter) {
-    uint8_t  s[LSF_TAG_SLOT], back[LSF_N];
-    uint32_t bc = 0;
-    if (tag_read(d, leaf, back, &bc) != LSF_TAG_EMPTY) {
+    uint8_t s[LSF_TAG_SLOT];
+    if (tag_peek(d, leaf) != LSF_TAG_EMPTY) {
         return false;
     }
     tag_build(d, leaf, TAG_KIND_TAG, root, counter, s);
     store_write(tag_off(leaf), s, LSF_TAG_SLOT);
-    return tag_read(d, leaf, back, &bc) == LSF_TAG_VALID && equal(back, root, LSF_N) && bc == counter;
+    return tag_match(d, leaf, root, counter) == LSF_TAG_VALID;
 }
 
 // Page p of the tag records: its 16 records written empty for this key (its root is known). Uses the
@@ -519,13 +584,14 @@ static void tag_page_put(lsf_dev_t *d, uint32_t p) {
 // another key, an erased store and a store of another app give false. Always false without the tags.
 static bool tag_signed(const lsf_dev_t *d, uint32_t leaf) {
 #if LSF_CM_TOP_TAGS
-    uint8_t  kind = 0, root[LSF_N];
-    uint32_t counter = 0;
+    uint8_t kind = 0;
     if (leaf >= LSF_KEPT) {
         return false;
     }
     lsf_store_read(tag_off(leaf) + LSF_TAG_SLOT - 2u, &kind, 1);
-    return kind == TAG_KIND_TAG && tag_read(d, leaf, root, &counter) == LSF_TAG_VALID;
+    // (A compact record's check cannot be verified without what was signed: its kind and its zero byte decide. A
+    // record damaged into this shape says "has signed", which only ever refuses.)
+    return kind == TAG_KIND_TAG && tag_peek(d, leaf) == LSF_TAG_VALID;
 #else
     (void) d;
     (void) leaf;
@@ -815,14 +881,15 @@ int lsf_dev_keygen_step(lsf_dev_t *d, uint32_t budget) {
 #define KG_READY_UNITS   (LSF_RING_SLOTS * CHECK8_PERMS(8u + LSF_N) + CHECK8_PERMS(HDR_DATA) + LSF_WRITE_COST)
 // The items of sub-step 5: the 32 ring slots, then the 1,024 tag records (none without the tags).
 #define KG_SCAN_END (LSF_RING_SLOTS + (LSF_CM_TOP_TAGS ? LSF_KEPT : 0u))
-LSF_STATIC_ASSERT(KG_SEAL_UNITS == (LSF_N == 20u ? 43u : 39u) && KG_RECORD0_UNITS == 17u && KG_READY_UNITS == 50u
+LSF_STATIC_ASSERT(KG_SEAL_UNITS == (LSF_N == 20u ? 43u : 39u) && KG_RECORD0_UNITS == 17u && KG_READY_UNITS == LSF_RING_SLOTS + 18u
                       && KG_READY_UNITS < LSF_ATOM_KEYGEN && LSF_PERMS_LEAF < LSF_ATOM_KEYGEN,
                   whole_sub_steps_of_the_last_unit);
 // The largest item of a run of the last unit, in units, is one more than LSF_KG_OVER: a page of tag records and its
 // write (LSF_KG_OVER's own assertion). The others: a node and the page it closes (1 + 4 + a write), a ring page
 // cleared (a write), a page checked (4), a slot or a record (1).
 LSF_STATIC_ASSERT(1u + CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N) + LSF_WRITE_COST <= LSF_KG_OVER + 1u
-                      && LSF_KEPT - LSF_LEAF_PAGES * LSF_NODES_PER_PG == 16u && LSF_KEPT % LSF_NODES_PER_PG == 16u,
+                      && LSF_KEPT - LSF_LEAF_PAGES * LSF_NODES_PER_PG == LSF_KEPT % LSF_NODES_PER_PG
+                      && LSF_KEPT % LSF_NODES_PER_PG == (LSF_NODES_PER_PG == 25u ? 24u : 16u),
                   items_of_the_runs_of_key_generation);
 
 static uint32_t kg_whole_size(const lsf_dev_t *d) {
@@ -1094,12 +1161,10 @@ static int keygen_substep(lsf_dev_t *d, uint32_t limit) {
         case LSF_KG_TAGS_BACK:
             // 9. Only then: a run of the 1,024 records read back, each empty (1 permutation).
             do {
-                uint8_t  root[LSF_N];
-                uint32_t counter = 0;
                 if (d->kg_item >= LSF_KEPT) {
                     return LSF_ERR_FAULT;
                 }
-                if (tag_read(d, d->kg_item, root, &counter) != LSF_TAG_EMPTY) {
+                if (tag_peek(d, d->kg_item) != LSF_TAG_EMPTY) {
                     return LSF_ERR_STORE;
                 }
                 d->kg_item++;
@@ -1174,7 +1239,7 @@ static uint32_t min_u32(uint32_t a, uint32_t b) {
 // the last page, the surrogates and the root twice; 74 pages checked; the scan (0 on an erased store); 32 ring pages;
 // the record of 0; 64 tag pages; 1,024 records; the READY header with the record of 0.
 #define KP_BEGIN (1u + CHECK8_PERMS(HDR_DATA) + LSF_WRITE_COST)
-#define KP_PAGE  (LSF_N == 20u ? 14749u : 15465u)
+#define KP_PAGE  (LSF_N == 20u ? 15362u : 15465u)
 #define KP_NODES            \
     ((LSF_NODES - LSF_KEPT) \
      + (LSF_TREE_PAGES - LSF_LEAF_PAGES - 1u) * (CHECK8_PERMS(LSF_NODES_PER_PG * LSF_N) + LSF_WRITE_COST))
@@ -1191,7 +1256,7 @@ static const uint32_t KP_SUB[LSF_KG_N] = {
     CHECK8_PERMS(8u + LSF_N) + CHECK8_PERMS(HDR_DATA) + LSF_WRITE_COST,
 };
 #if defined(LSF_PR90)
-#define KP_TOTAL 635122u  // conservative progress estimate including padding in the last tag page
+#define KP_TOTAL 633903u  // 631,593 permutations and 154 writes (rust/tests/cost.c)
 #else
 #define KP_TOTAL 571160u  // 568,025 permutations and 209 writes
 LSF_STATIC_ASSERT(KP_BEGIN == 19u && KP_NODES == 1726u && KP_BEGIN + LSF_LEAF_PAGES * KP_PAGE + 14401u == KP_TOTAL
@@ -1487,7 +1552,11 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
                         // What this top leaf's key signed first, if it has signed: read before any work.
                         int ts;
                         lsf_position(d->u.s.idx, LSF_LAYERS - 1u, &tree, &leaf);
+#if LSF_TAG_COMPACT
+                        ts = tag_peek(d, leaf);
+#else
                         ts = tag_read(d, leaf, d->u.s.tag_root, &d->u.s.tag_counter);
+#endif
                         if (ts < 0) {
                             return LSF_ERR_STORE;  // a damaged record: this leaf does not sign (fail closed)
                         }
@@ -1783,10 +1852,16 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
             // An early stop: a top key that has signed does not even compute a signature of anything
             // else. (What decides is the comparison of the finished signature with the record in
             // flash, in LSF_PH_VERIFY.)
+#if LSF_TAG_COMPACT
+            if (d->u.s.tag_state == LSF_TAG_VALID && tag_match(d, leaf, d->u.s.msg, d->u.s.counter) != LSF_TAG_VALID) {
+                return LSF_ERR_FAULT;
+            }
+#else
             if (d->u.s.tag_state == LSF_TAG_VALID
                 && (!equal(d->u.s.msg, d->u.s.tag_root, LSF_N) || d->u.s.counter != d->u.s.tag_counter)) {
                 return LSF_ERR_FAULT;
             }
+#endif
             fault_secrets_at(LSF_FP_TOP_SECRETS);
             lsf_wots_leaf(&d->key, LSF_LAYERS - 1u, 0, leaf, d->u.s.x, base, lv);
             read_node(node_index(0, leaf), cached);
@@ -1837,18 +1912,15 @@ static int sign_substep(lsf_dev_t *d, uint32_t limit) {
             {
                 // The top leaf's record, read from flash now. A tag: this signature's top key must
                 // sign exactly what the tag says. Empty: this is the leaf's first signature.
-                uint8_t  root[LSF_N];
-                uint32_t counter = 0, top_counter = get_be32(d->sig + LSF_OFF_LAYER2);
+                uint32_t top_counter = get_be32(d->sig + LSF_OFF_LAYER2);
                 uint32_t top_leaf = idx >> (LSF_H0 + LSF_H1);
-                int      ts = tag_read(d, top_leaf, root, &counter);  // a leaf that is not kept has no record
+                // (A leaf that is not kept has no record. A damaged record: LSF_ERR_STORE; a tag of anything
+                // else than this root and this counter: LSF_ERR_FAULT.)
+                int ts = tag_match(d, top_leaf, top_msg, top_counter);
                 if (ts < 0) {
-                    return LSF_ERR_STORE;
+                    return ts;
                 }
-                if (ts == LSF_TAG_VALID) {
-                    if (!equal(top_msg, root, LSF_N) || top_counter != counter) {
-                        return LSF_ERR_FAULT;
-                    }
-                } else {
+                if (ts != LSF_TAG_VALID) {
                     need |= CHECK_MIDDLE;
                 }
                 // THE RELEASE GATE: every check passed, in check bits that agree with their complement, the
