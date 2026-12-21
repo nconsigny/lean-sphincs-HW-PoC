@@ -1,0 +1,28 @@
+{
+ "started": "2026-12-21 16:58:23",
+ "steps": [
+  {
+   "step": "first contact",
+   "version": "000900",
+   "name": "leanSPHINCS PR90",
+   "state": 2,
+   "count": 8,
+   "lifetime": 130687,
+   "released": 8,
+   "flags": 49,
+   "progress": 1000
+  },
+  {
+   "step": "keys",
+   "public_key": "ed8ccd311b87eb46baed967fd1e4f2f820944204e98a629d4aaab93f834dce2bcbec4a61070a17f5",
+   "ecdsa_owner": "0xea3b8a33539caecef5d6d727a72e033a9e325c44",
+   "account": "0x431db3a3d345b377843a8cde052b758ed71563e9",
+   "counter": 8
+  }
+ ],
+ "app": [
+  "leanSPHINCS PR90",
+  "0.9.0"
+ ],
+ "stopped": "KeyboardInterrupt: "
+}

@@ -62,6 +62,17 @@ def call(to, signature, *args):
     return cast("call", to, signature, *args)
 
 
+def wait_for(condition, what, seconds=120):
+    """A public endpoint can answer from nodes that are a block apart: a check is asked again until it holds."""
+    deadline = time.time() + seconds
+    while True:
+        if condition():
+            return
+        if time.time() > deadline:
+            raise SystemExit(f"{what}: not so after {seconds} s")
+        time.sleep(3)
+
+
 def tuple_list(signers):
     return "[" + ",".join(f"({R.x(v)},{R.x(k)})" for v, k in signers) + "]"
 
@@ -147,37 +158,45 @@ def submit(path):
         return call(account, "signers()((address,bytes)[])").lower()
 
     def run_op(name, signature):
-        before, n = balance(recipient), nonce()
+        # An operation that already ran (an earlier run of this script stopped after it) is not sent again.
+        n = ops[name]["nonce"]
+        wait_for(lambda: nonce() >= n, f"{name}: the account's nonce is at least {n}")
+        if nonce() > n:
+            print(f"  {name}: already run (the account's nonce is past {n})")
+            return
         send(name, ep, handle, op_tuple(ops[name], signature), funder, gas=14_000_000)
-        if nonce() != n + 1:
-            raise SystemExit(f"{name}: the account's nonce did not move: the operation was not run")
-        return balance(recipient) - before
+        wait_for(lambda: nonce() == n + 1, f"{name}: the account's nonce moved to {n + 1} (the operation ran)")
 
     print(f"account {account} on chain {cfg['chain']}, relayed and paid for by {funder}")
-    if cast("code", account) not in ("", "0x"):
-        raise SystemExit("the account already exists: this fixture was submitted before, or the keys were used")
+    def code_is(address):
+        return lambda: cast("storage", account, IMPLEMENTATION_SLOT)[-40:].lower() == address[2:].lower()
+
     # 1. The installation, relayed: the proxy is made, its signers stored, the wallet installed.
-    send("install", factory, "createAndMigrateWithSig((address,bytes)[],uint256,address,bytes,uint256,bytes)",
-         tuple_list(both), "0", cfg["wallet"], "0x", str(cfg["deadline"]), f["install"], gas=20_000_000)
-    slot = cast("storage", account, IMPLEMENTATION_SLOT)
-    assert slot[-40:].lower() == cfg["wallet"][2:].lower(), "the wallet code after the installation"
-    assert R.x(owner) in signers() and R.x(pk) in signers()
+    if cast("code", account) in ("", "0x"):
+        send("install", factory, "createAndMigrateWithSig((address,bytes)[],uint256,address,bytes,uint256,bytes)",
+             tuple_list(both), "0", cfg["wallet"], "0x", str(cfg["deadline"]), f["install"], gas=20_000_000)
+        wait_for(code_is(cfg["wallet"]), "the wallet code after the installation")
+        wait_for(lambda: R.x(owner) in signers() and R.x(pk) in signers(), "the account's two signers")
+    else:
+        print("  install: the account exists already (an earlier run of this script)")
     per_op = (cfg["verificationGas"] + cfg["callGas"] + cfg["preVerificationGas"]) * cfg["maxFee"]
-    send("fund the account", account, None, value=4 * cfg["amountWei"] + 4 * per_op, gas=400_000)
+    if balance(account) < per_op + cfg["amountWei"]:
+        send("fund the account", account, None, value=4 * cfg["amountWei"] + 4 * per_op, gas=400_000)
+        wait_for(lambda: balance(account) >= per_op + cfg["amountWei"], "the account's balance")
     # 2. A payment by both keys.
-    got = run_op("pay", f["pay"])
-    print(f"  the recipient's balance moved by {got} wei (the payment is {cfg['amountWei']}; it also pays or is paid gas if it is the relay)")
+    run_op("pay", f["pay"])
     # 3. The list without ECDSA: proved, then adopted by the account.
-    send("prove", account, "proveSigners4337((address,bytes)[],bytes[])", tuple_list(alone), f"[{f['prove']}]", gas=10_000_000)
+    if nonce() <= ops["rotate"]["nonce"]:
+        send("prove", account, "proveSigners4337((address,bytes)[],bytes[])", tuple_list(alone), f"[{f['prove']}]", gas=10_000_000)
+        time.sleep(15)  # (the proof is in the chain before the operation that uses it is sent)
     run_op("rotate", f["rotate"])
-    assert R.x(owner) not in signers() and R.x(pk) in signers(), "the signers after the change"
+    wait_for(lambda: R.x(owner) not in signers() and R.x(pk) in signers(), "the signers after the change")
     # 4. A payment by leanSPHINCS alone.
     run_op("payAlone", f["payAlone"])
     # 5. Other wallet code in a validation update: BL01 | the update's length | the update | the signatures.
     update = bytes.fromhex(cfg["second"][2:])
     run_op("update", R.x(b"BL01" + len(update).to_bytes(4, "big") + update + bytes.fromhex(f["update"][2:])))
-    slot = cast("storage", account, IMPLEMENTATION_SLOT)
-    assert slot[-40:].lower() == cfg["second"][2:].lower(), "the wallet code after the update"
+    wait_for(code_is(cfg["second"]), "the wallet code after the update")
     # 6. A message of an application, checked by a call.
     magic = call(account, "isValidSignature(bytes32,bytes)(bytes4)", R.x(U.k(b"order")), f["order"])
     assert magic == "0x1626ba7e", magic

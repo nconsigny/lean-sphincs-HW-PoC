@@ -1,0 +1,81 @@
+{
+ "started": "2026-12-21 17:06:32",
+ "steps": [
+  {
+   "step": "first contact",
+   "version": "000900",
+   "name": "leanSPHINCS PR90",
+   "state": 2,
+   "count": 8,
+   "lifetime": 130687,
+   "released": 0,
+   "flags": 49,
+   "progress": 1000
+  },
+  {
+   "step": "keys",
+   "public_key": "ed8ccd311b87eb46baed967fd1e4f2f820944204e98a629d4aaab93f834dce2bcbec4a61070a17f5",
+   "ecdsa_owner": "0xea3b8a33539caecef5d6d727a72e033a9e325c44",
+   "account": "0x431db3a3d345b377843a8cde052b758ed71563e9",
+   "counter": 8
+  },
+  {
+   "step": "install",
+   "digest": "099abc0fe13ccfe70b58882380d96280c97f908cc6457099c39d9490ceb71d30",
+   "signed_by": "ECDSA + leanSPHINCS",
+   "counter": 9,
+   "verified": true
+  },
+  {
+   "step": "pay",
+   "digest": "f4ab0780dc84edf48ba0a3bb8d280bfec08954c2ad3243eb709074619c25d486",
+   "signed_by": "ECDSA + leanSPHINCS",
+   "counter": 10,
+   "verified": true
+  },
+  {
+   "step": "prove",
+   "digest": "af4d14cad4049d591fb2850e060298e5f8d6cc028d3333fbdd5d01741f40b627",
+   "signed_by": "leanSPHINCS",
+   "counter": 11,
+   "verified": true
+  },
+  {
+   "step": "rotate",
+   "digest": "07ca6e6baa011d8d4083fcc872ce88b5dba44b8fdfd3b4ed0bbade2f3edae399",
+   "signed_by": "ECDSA + leanSPHINCS",
+   "counter": 12,
+   "verified": true
+  },
+  {
+   "step": "payAlone",
+   "digest": "10a6850234a78166fa316d636041dccf6b25c9c56834f40e7a2bbb981e5a6bb9",
+   "signed_by": "leanSPHINCS",
+   "counter": 13,
+   "verified": true
+  },
+  {
+   "step": "update",
+   "digest": "9ec4db0092b6d3a4ac89a3adc825d23d7e157f9d474129728cf266b090fbf959",
+   "signed_by": "leanSPHINCS",
+   "counter": 14,
+   "verified": true
+  },
+  {
+   "step": "order",
+   "digest": "63a7f9efb0fb658a723cbdd1303b6ef83f8cdc5dd0708bae895655d53565a519",
+   "signed_by": "leanSPHINCS",
+   "counter": 15,
+   "verified": true
+  },
+  {
+   "step": "done",
+   "fixture": "rust/results/device/life-fixture-20261221-182823.json",
+   "counter": 15
+  }
+ ],
+ "app": [
+  "leanSPHINCS PR90",
+  "0.9.0"
+ ]
+}

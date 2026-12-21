@@ -282,3 +282,19 @@ both keys (`0x48b9ce4a...7c2b5739`), the list without ECDSA proved (`0xb2305982.
 (`0x51babd5f...f9e9bf3a`), a payment by leanSPHINCS alone (`0xbd28dd36...8db99630`), other wallet code in a
 validation update (`0x28f59705...99ea3c57`), and `isValidSignature` answers `0x1626ba7e`. An operation used
 about 0.5 to 0.6 million gas there.
+
+**With the device's keys** (a Nano S Plus, `results/device/life-fixture-20261221-182823.json`), account
+`0x431db3a3d345b377843a8cde052b758ed71563e9`, every signature made on the device after its review:
+
+| Step | Transaction |
+|---|---|
+| Installation, relayed | `0x91ed7752dd26c4531d009da9ee3773650cb9229552a7a025658e781762279da6` |
+| Payment by both keys | `0xfe0dbf5c0a16905093962debdad75023f6713a6249094d91229ab63fba87bd68` |
+| The list without ECDSA, proved | `0xac74dd4f0292a7710df0fb8cd96ed025965d8d5e40df0b682ca6ea4e1d16c852` |
+| That list adopted | `0xc293195d3fd267edab41e79f34bfbbd041370814bb39c0c6cecba9e7b2e2ca70` |
+| Payment by leanSPHINCS alone | `0x492855c804ab629013c8d18f05a121ce5609ad494c528ebf0982ca3f5505bf71` |
+| Other wallet code, in a validation update | `0xbd28699d0af68e5095701b974316e438b9bec0b67e671d9499300b0dfc3ccaf6` |
+
+`isValidSignature` answers `0x1626ba7e` for the message. The public endpoint answers from nodes a block
+apart: `chain.py submit` asks its checks again until they hold, and a run that stopped is run again from
+where the chain is.

@@ -1,0 +1,21 @@
+{
+ "started": "2026-12-21 17:01:04",
+ "steps": [
+  {
+   "step": "first contact",
+   "version": "000900",
+   "name": "leanSPHINCS PR90",
+   "state": 2,
+   "count": 8,
+   "lifetime": 130687,
+   "released": 0,
+   "flags": 49,
+   "progress": 1000
+  }
+ ],
+ "app": [
+  "leanSPHINCS PR90",
+  "0.9.0"
+ ],
+ "stopped": "FileNotFoundError: [Errno 2] No such file or directory: '../results/device/hegota-config.jso'"
+}
