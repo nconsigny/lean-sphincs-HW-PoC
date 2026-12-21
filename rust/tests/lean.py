@@ -112,12 +112,12 @@ out["pay"], _ = sign(op_wire(pay), op_hash(pay), False, ["Account=" + x(account)
 
 # 3. The list without ECDSA: its key proves it (leanSPHINCS alone signs), then both keys adopt it.
 _, out_prove = sign(L.wire_prove(CHAIN, account, alone), L.set_signers_hash(CHAIN, account, alone), True,
-                    ["Action=Prove new signers", "Account=" + x(account), "New PQ key 1/2=" + x(pk[:20]),
-                     "New PQ key 2/2=" + x(pk[20:])])
+                    ["Action=Prove a signer list", "Account=" + x(account), "Signers after=1: PQ",
+                     "Signer 1=PQ, this device's key"])
 out["prove"] = x(out_prove)
 rotate = dict(pay, nonce=1, callData=U.batch([(account, 0, L.call_set_signers(alone))]))
 out["rotate"], _ = sign(op_wire(rotate), op_hash(rotate), False,
-                        ["Account change=New signers", "New PQ key 1/2=" + x(pk[:20]), "New PQ key 2/2=" + x(pk[20:]), "Nonce=1"])
+                        ["Account change=New signers", "Signers after=1: PQ", "Signer 1=PQ, this device's key", "Nonce=1"])
 
 # 4. A payment by leanSPHINCS alone.
 pay2 = dict(pay, nonce=2)
@@ -153,7 +153,8 @@ if "TEST_BIP39" not in os.environ:
     assert first_hash.hex() == "de784fa615fb167267a87ae6ec3b2d71e0d0d9df79d7b5f49a5f37d9bbab45d9", first_hash.hex()
 eoa_sig, _ = sign(L.wire_delegated(CHAIN, U.ENTRY_POINT_V09, first, DELEGATE), first_hash, False,
                   ["Action=Operation of your EOA", "Runs the code=" + x(DELEGATE), "Setup=Stores its signers",
-                   "New ECDSA key=" + x(owner), "New PQ key 1/2=" + x(pk[:20]), "Account=" + x(EOA), "Call=None",
+                   "Signers after=2: ECDSA + PQ", "Signer 1=ECDSA, this device's key", "Signer 2=PQ, this device's key",
+                   "Account=" + x(EOA), "Call=None",
                    "Paymaster=" + x(PAYMASTER)])
 if os.environ.get("LEAN_FIXTURE_7702"):
     Path(os.environ["LEAN_FIXTURE_7702"]).write_text(json.dumps({"userOpHash": x(first_hash), "signature": x(eoa_sig)}) + "\n")

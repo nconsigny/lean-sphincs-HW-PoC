@@ -83,9 +83,9 @@ def steps(owner, pk, cfg=None):
           "Valid until=" + date(cfg["deadline"]), where]),
         ("pay", w(ops["pay"]), h(ops["pay"]), False, ["Account=" + x(account)] + sent + [fees, where, "Nonce=0"]),
         ("prove", L.wire_prove(chain, account, alone), L.set_signers_hash(chain, account, alone), True,
-         ["Action=Prove new signers", "Account=" + x(account), "New PQ key 1/2=" + x(pk[:20]), "New PQ key 2/2=" + x(pk[20:]), where]),
+         ["Action=Prove a signer list", "Account=" + x(account), "Signers after=1: PQ", "Signer 1=PQ, this device's key", where]),
         ("rotate", w(ops["rotate"]), h(ops["rotate"]), False,
-         ["Account=" + x(account), "Account change=New signers", "New PQ key 1/2=" + x(pk[:20]), "New PQ key 2/2=" + x(pk[20:]),
+         ["Account=" + x(account), "Account change=New signers", "Signers after=1: PQ", "Signer 1=PQ, this device's key",
           fees, where, "Nonce=1"]),
         ("payAlone", w(ops["payAlone"]), h(ops["payAlone"]), True, ["Account=" + x(account)] + sent + [where, "Nonce=2"]),
         ("update", L.wire_update(chain, ep, ops["update"], wallet, 2, alone, second),
@@ -105,5 +105,6 @@ def steps(owner, pk, cfg=None):
                      gasFees=U.gas_word(10**9, 2 * 10**9), paymasterAndData=PAYMASTER + U.gas_word(100_000, 0))
         out.append(("eoa", L.wire_delegated(chain, ep, first, DELEGATE), L.delegated_op_hash(chain, ep, first, DELEGATE), False,
                     ["Action=Operation of your EOA", "Runs the code=" + x(DELEGATE), "Setup=Stores its signers",
-                     "New ECDSA key=" + x(owner), "Account=" + x(EOA), "Call=None", "Paymaster=" + x(PAYMASTER)]))
+                     "Signers after=2: ECDSA + PQ", "Signer 1=ECDSA, this device's key", "Signer 2=PQ, this device's key",
+                     "Account=" + x(EOA), "Call=None", "Paymaster=" + x(PAYMASTER)]))
     return account, authorization, out

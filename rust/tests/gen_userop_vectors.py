@@ -162,18 +162,24 @@ def emit(raw, digest, screens):
 
 
 def a_list():
-    kind = rng.randrange(4)
+    """A list of signers: other keys, or the app's own (which the review names as such), or both."""
+    kind = rng.randrange(7)
     ecdsa, ls = (L.ECDSA_VERIFIER, addr()), (L.LEAN_SPHINCS_VERIFIER, some_bytes(40))
-    return [[ecdsa, ls], [ls], [ls, ecdsa], [ecdsa, ls, (L.LEAN_SPHINCS_VERIFIER, some_bytes(40))]][kind]
+    mine_e, mine_p = (L.ECDSA_VERIFIER, OWNER), (L.LEAN_SPHINCS_VERIFIER, PK)
+    return [[ecdsa, ls], [ls], [ls, ecdsa], [ecdsa, ls, (L.LEAN_SPHINCS_VERIFIER, some_bytes(40))],
+            [mine_p], [mine_e, mine_p], [mine_p, ls]][kind]
 
 
 def list_screens(lst):
-    out = []
-    for verifier, key in lst:
+    kinds = ["ECDSA" if verifier == L.ECDSA_VERIFIER else "PQ" for verifier, _ in lst]
+    out = [f"Signers after={len(lst)}: " + " + ".join(kinds)]
+    for n, (verifier, key) in enumerate(lst, 1):
         if verifier == L.ECDSA_VERIFIER:
-            out.append("New ECDSA key=0x" + key.hex())
+            out.append(f"Signer {n}=ECDSA, this device's key" if key == OWNER else f"Signer {n} ECDSA=0x" + key.hex())
+        elif key == PK:
+            out.append(f"Signer {n}=PQ, this device's key")
         else:
-            out += ["New PQ key 1/2=0x" + key[:20].hex(), "New PQ key 2/2=0x" + key[20:].hex()]
+            out += [f"Signer {n} PQ 1/2=0x" + key[:20].hex(), f"Signer {n} PQ 2/2=0x" + key[20:].hex()]
     return out
 
 
@@ -211,7 +217,7 @@ for n in range(60):
     elif kind == 1:  # the proof of possession of a list
         account, lst = addr(), a_list()
         emit(L.wire_prove(chain, account, lst), L.set_signers_hash(chain, account, lst),
-             ["Action=Prove new signers", "Account=0x" + account.hex()] + list_screens(lst) + ["Chain ID=" + str(chain)])
+             ["Action=Prove a signer list", "Account=0x" + account.hex()] + list_screens(lst) + ["Chain ID=" + str(chain)])
     elif kind == 2:  # a message of an application
         account, h = addr(), some_bytes(32)
         emit(L.wire_message(chain, account, h), L.message_hash(chain, account, h),
@@ -351,9 +357,12 @@ for build, why in (
     (lambda fr, s: fr + [ok_verify(s), F.frame(F.SENDER, addr(), bytes.fromhex("12345678"))], "a call that cannot be shown"),
     (lambda fr, s: fr + [ok_verify(s), F.frame(F.SENDER, b"", L.call_set_signers(a_list()))], "the user operation's change of signers"),
     (lambda fr, s: fr + [ok_verify(s), F.frame(F.SENDER, b"", L.call_migrate(addr()), value=1)], "a change of the account that sends ETH"),
-    (lambda fr, s: fr + [F.frame(F.PROOF, F.LEANSPHINCS_VERIFIER, [bytes([40, 40]) + some_bytes(40) + some_bytes(40), 6772]), ok_verify(s)], "a claim over another message"),
-    (lambda fr, s: fr + [F.frame(F.PROOF, F.SECP256K1_VERIFIER, [bytes([32, 32]) + bytes(12) + addr() + bytes(32), 64]), ok_verify(s)], "an ECDSA proof of 64 bytes"),
-    (lambda fr, s: fr + [F.frame(F.PROOF, addr(), [bytes([32, 32]) + some_bytes(32) + bytes(32), 65]), ok_verify(s)], "a proof by another verifier"),
+    (lambda fr, s: fr + [F.elided_proof(F.LEANSPHINCS_VERIFIER, bytes([40, 40]) + some_bytes(40) + some_bytes(40), 6772), ok_verify(s)], "a claim over another message"),
+    (lambda fr, s: fr + [F.elided_proof(F.SECP256K1_VERIFIER, bytes([32, 32]) + bytes(12) + addr() + bytes(32), 64), ok_verify(s)], "an ECDSA proof of 64 bytes"),
+    (lambda fr, s: fr + [F.elided_proof(addr(), bytes([32, 32]) + some_bytes(32) + bytes(32), 65), ok_verify(s)], "a proof by another verifier"),
+    (lambda fr, s: fr + [F.frame(F.PROOF, F.LEANSPHINCS_VERIFIER, bytes([40, 40]) + some_bytes(40) + bytes(40) + (6772).to_bytes(4, "big")), ok_verify(s)], "a proof frame without the flag of an elided proof"),
+    (lambda fr, s: fr + [F.frame(F.PROOF, F.LEANSPHINCS_VERIFIER, [bytes([40, 40]) + some_bytes(40) + bytes(40), 6772], flags=0x40), ok_verify(s)], "a proof frame in the earlier draft's list form"),
+    (lambda fr, s: fr + [F.frame(F.VERIFY, b"", b"", flags=0x43), pay()], "the flag of an elided proof on another frame"),
     (lambda fr, s: F.rlp([1, [b"\x01"], 0, s, fr + [ok_verify(s), pay()], [10**16, 0], []]), "a nonce key"),
     (lambda fr, s: F.rlp([1, [], 0, s, fr + [ok_verify(s), pay()], [10**16, 0], [some_bytes(32)]]), "a blob"),
     (lambda fr, s: F.rlp([1, [], 0, s, fr + [ok_verify(s), pay()], [10**16, 0, 1], []]), "a third fee"),

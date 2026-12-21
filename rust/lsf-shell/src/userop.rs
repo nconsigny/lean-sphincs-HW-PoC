@@ -270,6 +270,12 @@ pub fn calls<'a>(call_data: &'a [u8], out: &mut [Option<Call<'a>>; MAX_CALLS]) -
     (next == array.len()).then_some(count)
 }
 
+/// The text of a label buffer.
+fn text(label: &crate::Text<16>) -> Result<&str, fmt::Error> {
+    let end = label.0.iter().position(|b| *b == 0).ok_or(fmt::Error)?;
+    core::str::from_utf8(label.0.get(..end).ok_or(fmt::Error)?).map_err(|_| fmt::Error)
+}
+
 fn hex<W: Write>(out: &mut W, bytes: &[u8]) -> fmt::Result {
     out.write_str("0x")?;
     for b in bytes {
@@ -319,7 +325,10 @@ pub type Signers<'a> = [Option<Signer<'a>>; MAX_SIGNERS];
 /// signers. They say which signatures an approval gives, and they are the initial signers of the account the
 /// device installs.
 pub struct Keys<'a> {
+    /// The ECDSA owner address when the approval also signs with that key (an account of both signers).
     pub owner: Option<&'a [u8; 20]>,
+    /// The device's ECDSA owner address, whichever signers the account has: to tell its own key in a list.
+    pub device_owner: &'a [u8; 20],
     pub public_key: &'a [u8],
 }
 
@@ -547,24 +556,52 @@ impl Fields {
         Ok(value)
     }
 
-    /// A list of signers: an ECDSA key as its address, a leanSPHINCS key in two halves. Only the two default
+    /// A whole list of signers, as the account has it afterwards: first how many and of which kind ("1: PQ",
+    /// "2: ECDSA + PQ"), then each one. A key of the device is named as such; another ECDSA key is shown as
+    /// its address and another leanSPHINCS key (one key of 40 bytes) in its two halves. Only the two default
     /// verifiers, with keys of their sizes: another verifier is refused.
-    fn show_signers(&mut self, at: &mut usize, signers: &Signers) -> fmt::Result {
-        for s in list(signers) {
-            if s.verifier == &ECDSA_VERIFIER && s.key.len() == 20 {
-                hex(self.pair(at, "New ECDSA key")?, s.key)?;
-            } else if s.verifier == &LEAN_SPHINCS_VERIFIER && s.key.len() == 40 {
-                let (seed, root) = s.key.split_at_checked(20).ok_or(fmt::Error)?;
-                hex(self.pair(at, "New PQ key 1/2")?, seed)?;
-                hex(self.pair(at, "New PQ key 2/2")?, root)?;
+    fn show_signers(&mut self, at: &mut usize, signers: &Signers, keys: &Keys) -> fmt::Result {
+        let pq = |s: &Signer| s.verifier == &LEAN_SPHINCS_VERIFIER && s.key.len() == 40;
+        let ecdsa = |s: &Signer| s.verifier == &ECDSA_VERIFIER && s.key.len() == 20;
+        let summary = self.pair(at, "Signers after")?;
+        write!(summary, "{}: ", list(signers).count())?;
+        for (i, s) in list(signers).enumerate() {
+            if i > 0 {
+                summary.write_str(" + ")?;
+            }
+            summary.write_str(if pq(s) {
+                "PQ"
+            } else if ecdsa(s) {
+                "ECDSA"
             } else {
                 return Err(fmt::Error);
+            })?;
+        }
+        for (i, s) in list(signers).enumerate() {
+            let n = i + 1;
+            let mut label = crate::Text([0u8; 16]);
+            if pq(s) && s.key == keys.public_key {
+                write!(label, "Signer {n}")?;
+                self.pair(at, text(&label)?)?.write_str("PQ, this device's key")?;
+            } else if ecdsa(s) && s.key == keys.device_owner {
+                write!(label, "Signer {n}")?;
+                self.pair(at, text(&label)?)?.write_str("ECDSA, this device's key")?;
+            } else if ecdsa(s) {
+                write!(label, "Signer {n} ECDSA")?;
+                hex(self.pair(at, text(&label)?)?, s.key)?;
+            } else {
+                let (seed, root) = s.key.split_at_checked(20).ok_or(fmt::Error)?;
+                write!(label, "Signer {n} PQ 1/2")?;
+                hex(self.pair(at, text(&label)?)?, seed)?;
+                label = crate::Text([0u8; 16]);
+                write!(label, "Signer {n} PQ 2/2")?;
+                hex(self.pair(at, text(&label)?)?, root)?;
             }
         }
         Ok(())
     }
 
-    fn show_change(&mut self, at: &mut usize, change: &Change) -> fmt::Result {
+    fn show_change(&mut self, at: &mut usize, change: &Change, keys: &Keys) -> fmt::Result {
         self.pair(at, "Account change")?.write_str(match (&change.signers, &change.code) {
             (Some(_), Some(_)) => "New signers and code",
             (Some(_), None) => "New signers",
@@ -572,7 +609,7 @@ impl Fields {
             (None, None) => return Err(fmt::Error),
         })?;
         if let Some(signers) = &change.signers {
-            self.show_signers(at, signers)?;
+            self.show_signers(at, signers, keys)?;
         }
         if let Some(code) = change.code {
             hex(self.pair(at, "New code")?, code)?;
@@ -589,12 +626,19 @@ impl Fields {
     }
 
     /// The screens of the operation's fields: what it does, what it can cost, where, and its nonce.
-    fn show_op(&mut self, at: &mut usize, op: &UserOp, may_be_empty: bool) -> fmt::Result {
-        self.show_op_of(at, op, may_be_empty, true)
+    fn show_op(&mut self, at: &mut usize, op: &UserOp, may_be_empty: bool, keys: &Keys) -> fmt::Result {
+        self.show_op_of(at, op, may_be_empty, true, keys)
     }
 
     /// `deploys`: an `initCode` that is not empty creates the account (not so for a delegated EOA).
-    fn show_op_of(&mut self, at: &mut usize, op: &UserOp, may_be_empty: bool, deploys: bool) -> fmt::Result {
+    fn show_op_of(
+        &mut self,
+        at: &mut usize,
+        op: &UserOp,
+        may_be_empty: bool,
+        deploys: bool,
+        keys: &Keys,
+    ) -> fmt::Result {
         if op.entry_point != &ENTRY_POINT {
             return Err(fmt::Error);
         }
@@ -603,7 +647,7 @@ impl Fields {
         if op.call_data.is_empty() && may_be_empty {
             self.pair(at, "Call")?.write_str("None")?;
         } else if let Some(change) = Change::top_level(op.call_data) {
-            self.show_change(at, &change)?;
+            self.show_change(at, &change, keys)?;
         } else {
             let count = calls(op.call_data, &mut batch).ok_or(fmt::Error)?;
             for call in batch.iter().take(count) {
@@ -617,7 +661,7 @@ impl Fields {
                     if call.value != 0 {
                         return Err(fmt::Error);
                     }
-                    self.show_change(at, &Change::set_signers(call.data).ok_or(fmt::Error)?)?;
+                    self.show_change(at, &Change::set_signers(call.data).ok_or(fmt::Error)?, keys)?;
                 } else {
                     // transfer(address to, uint256 amount) of a token, with no ETH: the amount in the token's
                     // smallest unit (the app knows no token's decimals).
@@ -722,7 +766,7 @@ impl Fields {
             return Err(fmt::Error);
         }
         let mut at = 0usize;
-        self.show_op(&mut at, &op, false)?;
+        self.show_op(&mut at, &op, false, keys)?;
         self.done(at, keys, op.hash())
     }
 
@@ -793,9 +837,9 @@ impl Fields {
             return Err(fmt::Error);
         }
         let mut at = 0usize;
-        self.pair(&mut at, "Action")?.write_str("Prove new signers")?;
+        self.pair(&mut at, "Action")?.write_str("Prove a signer list")?;
         hex(self.pair(&mut at, "Account")?, account)?;
-        self.show_signers(&mut at, &signers)?;
+        self.show_signers(&mut at, &signers, keys)?;
         write!(self.pair(&mut at, "Chain ID")?, "{chain_id}")?;
         let message = keccak256(&[
             &keccak256(&[b"SetSigners(Signer[] signers)Signer(address verifier,bytes key)"]),
@@ -821,8 +865,8 @@ impl Fields {
         let change = Change::update(update).ok_or(fmt::Error)?;
         let mut at = 0usize;
         self.pair(&mut at, "Action")?.write_str("Update, then operation")?;
-        self.show_change(&mut at, &change)?;
-        self.show_op(&mut at, &op, true)?;
+        self.show_change(&mut at, &change, keys)?;
+        self.show_op(&mut at, &op, true, keys)?;
         // state = keccak256(abi.encode(source, nonce, current))
         let mut state = Keccak::default();
         put_address(&mut state, source);
@@ -878,9 +922,9 @@ impl Fields {
                 return Err(fmt::Error);
             }
             self.pair(&mut at, "Setup")?.write_str("Stores its signers")?;
-            self.show_signers(&mut at, &signers)?;
+            self.show_signers(&mut at, &signers, keys)?;
         }
-        self.show_op_of(&mut at, &op, !setup.is_empty(), false)?;
+        self.show_op_of(&mut at, &op, !setup.is_empty(), false, keys)?;
         let digest = op.hash_with(&keccak256(&[delegate, setup]));
         self.done(at, keys, digest)
     }
@@ -908,7 +952,7 @@ impl Fields {
     }
 }
 
-// ---- frame transactions (EIP-8141, the draft of pull request 12932 at soispoke/EIPs 4cebdca) ----
+// ---- frame transactions (EIP-8141 at ethereum/EIPs 9d3f9505, the revision hegota-devnet-1 pins) ----
 
 /// RLP, read strictly: every length and every integer in its one shortest form.
 #[derive(Clone, Copy)]
@@ -1011,8 +1055,8 @@ impl<'a> Change<'a> {
 
 impl Fields {
     /// 06 | the RLP of the transaction as it is hashed, without its type byte:
-    /// `[chain_id, [], nonce, sender, frames, [max_fee, max_priority_fee_per_gas], []]`, each PROOF frame's
-    /// data being `[claim, the proof's length]`.
+    /// `[chain_id, [], nonce, sender, frames, [max_fee, max_priority_fee_per_gas], []]`, each PROOF frame
+    /// in its elided form: the flag 0x40, and for data the claim followed by the proof's length on 4 bytes.
     ///
     /// What is accepted: PROOF frames first, each of one of the two protocol verifiers over the signature hash
     /// (the claim's message is zeros), the device's own keys among them; VERIFY frames of the account itself
@@ -1063,11 +1107,12 @@ impl Fields {
             let own = target.is_empty() || target == sender;
             let target: &[u8; 20] = if target.is_empty() { sender } else { target.try_into().map_err(|_| fmt::Error)? };
             if mode == 3 {
-                // A proof over the signature hash by one of the two protocol verifiers: [claim, its proof's length].
-                let mut data = f.list().ok_or(fmt::Error)?;
-                let claim = data.bytes().ok_or(fmt::Error)?;
-                let proof_len = data.uint().ok_or(fmt::Error)?;
-                if proofs_over || flags != 0 || value != 0 || !data.end() || !f.end() {
+                // A proof over the signature hash by one of the two protocol verifiers, as it is hashed: the flag
+                // of an elided proof (0x40), and for data the claim followed by the proof's length on 4 bytes.
+                let data = f.bytes().ok_or(fmt::Error)?;
+                let (claim, length) = data.split_last_chunk::<4>().ok_or(fmt::Error)?;
+                let proof_len = u32::from_be_bytes(*length);
+                if proofs_over || flags != 0x40 || value != 0 || !f.end() {
                     return Err(fmt::Error);
                 }
                 if target == &SECP256K1_VERIFIER {
@@ -1134,7 +1179,7 @@ impl Fields {
                         if value != 0 {
                             return Err(fmt::Error);
                         }
-                        self.show_change(&mut at, &Change::frame_call(data).ok_or(fmt::Error)?)?;
+                        self.show_change(&mut at, &Change::frame_call(data).ok_or(fmt::Error)?, keys)?;
                     } else {
                         let args = data.strip_prefix(&TRANSFER).ok_or(fmt::Error)?;
                         if args.len() != 64 || value != 0 {

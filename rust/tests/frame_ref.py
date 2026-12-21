@@ -1,7 +1,7 @@
-"""A frame transaction of EIP-8141 as the draft of pull request 12932 defines it (soispoke/EIPs at 4cebdca),
-written independently of the app: its RLP, the copy with the proofs left out that is hashed, and the
-40-byte signature hash (SHAKE256). `python tests/frame_ref.py VECTOR.json` checks it against the draft's
-own vector (assets/eip-8141/mixed-signatures.json)."""
+"""A frame transaction of EIP-8141 at ethereum/EIPs 9d3f9505, the revision hegota-devnet-1 pins, written
+independently of the app: its RLP, the copy with the proofs left out that is hashed, and the 40-byte
+signature hash (SHAKE256). `python tests/frame_ref.py VECTOR.json` checks it against the EIP's own vector
+(assets/eip-8141/mixed-signatures.json at that revision)."""
 
 import hashlib
 
@@ -34,13 +34,21 @@ def frame(mode, target, data, flags=0, execution=30000, state=0, value=0):
     return [mode, flags, target, [execution, state], value, data]
 
 
+ELIDED_FLAG = 0x40
+
+
+def elided_proof(target, claim, proof_len, execution=30000):
+    """A proof frame as it is hashed: the flag of an elided proof, and the claim followed by the proof's length."""
+    return frame(PROOF, target, claim + proof_len.to_bytes(4, "big"), flags=ELIDED_FLAG, execution=execution)
+
+
 def ecdsa_proof(owner):
-    """A proof frame of the ECDSA key over the signature hash, its proof left out: [claim, 65]."""
-    return frame(PROOF, SECP256K1_VERIFIER, [bytes([32, 32]) + bytes(12) + owner + bytes(32), 65], execution=3100)
+    """A proof frame of the ECDSA key over the signature hash, its proof (65 bytes) left out."""
+    return elided_proof(SECP256K1_VERIFIER, bytes([32, 32]) + bytes(12) + owner + bytes(32), 65, 3100)
 
 
 def leansphincs_proof(pk):
-    return frame(PROOF, LEANSPHINCS_VERIFIER, [bytes([40, 40]) + pk + bytes(40), 6772], execution=23600)
+    return elided_proof(LEANSPHINCS_VERIFIER, bytes([40, 40]) + pk + bytes(40), 6772, 23600)
 
 
 def elided(chain, nonce, sender, frames, max_fee, priority):
@@ -74,12 +82,14 @@ if __name__ == "__main__":
     pre = bytes.fromhex(v["signingPreimage"][2:])
     # The vector's transaction, built again here from its fields.
     owner = bytes.fromhex("7e5f4552091a69125d5dfcb7b8c2659029395bdf")
-    pk = bytes.fromhex(v["resolvedClaims"][1][6:86])
-    frames = [frame(PROOF, SECP256K1_VERIFIER, [bytes([32, 32]) + bytes(12) + owner + bytes(32), 65], execution=0x0c1c),
-              frame(PROOF, LEANSPHINCS_VERIFIER, [bytes([40, 40]) + pk + bytes(40), 6772], execution=0x5c30),
+    pk = bytes.fromhex(v["resolvedClaims"][1][6:86]) if "resolvedClaims" in v else None
+    resolved = [bytes.fromhex(c[2:]) for c in v["resolvedClaims"]] if "resolvedClaims" in v else None
+    pk = pk if resolved else bytes.fromhex("7738fcd7f59fb18e3bbc9fd651c118d08f24fa60061fe4e5792cf79cf3fd4b17397b1206a7a180c2")
+    frames = [elided_proof(SECP256K1_VERIFIER, bytes([32, 32]) + bytes(12) + owner + bytes(32), 65, 0x0c1c),
+              elided_proof(LEANSPHINCS_VERIFIER, bytes([40, 40]) + pk + bytes(40), 6772, 0x5c30),
               frame(VERIFY, b"", b"", flags=3, execution=0xea60),
               frame(SENDER, bytes.fromhex("33" * 20), bytes.fromhex("0102"), execution=0x7530)]
     payload = elided(1, 7, bytes.fromhex("11" * 20), frames, 0x0de0b6b3a7640000, 0x3b9aca00)
-    assert bytes([6]) + payload == pre, "the preimage of the draft's vector"
+    assert bytes([6]) + payload == pre, "the preimage of the EIP's vector"
     assert sig_hash_40(payload).hex() == v["wideSigHash"][2:] and sig_hash_40(payload)[:32].hex() == v["sigHash"][2:]
-    print("PASS frame_ref: the signing preimage and the 40-byte signature hash of the draft's vector")
+    print("PASS frame_ref: the signing preimage and the 40-byte signature hash of the EIP's vector (9d3f9505)")

@@ -1,6 +1,6 @@
-"""A frame transaction (EIP-8141, the draft of pull request 12932) signed in Speculos by both keys, then by
-leanSPHINCS alone: the signature hash against tests/frame_ref.py (which reproduces the draft's vector), and
-each proof as the draft's two protocol verifiers check it. Only public emulator phrases."""
+"""A frame transaction (EIP-8141 at the revision hegota-devnet-1 pins) signed in Speculos by both keys, then
+by leanSPHINCS alone: the signature hash against tests/frame_ref.py (which reproduces the EIP's vector), and
+each proof as the EIP's two protocol verifiers check it. Only public emulator phrases."""
 
 import hashlib
 import sys
@@ -89,7 +89,8 @@ sign(both, False, ["Action=Frame transaction", "Account=" + x(SENDER), "ECDSA pr
 # leanSPHINCS alone, and a change of the account: the list without ECDSA.
 alone = L.signers(None, pk)
 rotate = F.elided(31337, 8, SENDER, [F.leansphincs_proof(pk), approve, F.frame(F.SENDER, b"", F.call_set_signers(alone))], 10**16, 0)
-sign(rotate, True, ["PQ proof 1/2=" + x(pk[:20]), "Account change=New signers", "New PQ key 1/2=" + x(pk[:20]), "Nonce=8"])
+sign(rotate, True, ["PQ proof 1/2=" + x(pk[:20]), "Account change=New signers", "Signers after=1: PQ",
+                    "Signer 1=PQ, this device's key", "Nonce=8"])
 
 # Refused before any screen: a transaction without the device's proofs; both signers asked for one that
 # has the leanSPHINCS proof alone; a frame the review cannot show.

@@ -226,12 +226,15 @@ signature of that setup; that key is not the app's, and the device does not chec
 does). Shown to work: the first, sponsored operation of an EOA, signed by the app in the emulator, passes
 lean-account's contracts, and the EOA then has the app's two keys as its signers.
 
-**A frame transaction.** This follows a draft: EIP-8141 as pull request 12932 has it (soispoke/EIPs at
-`4cebdca`), the version lean-account models. No client runs it, and it can change.
+**A frame transaction.** This follows EIP-8141 at ethereum/EIPs `9d3f9505`, the revision hegota-devnet-1
+pins (160-bit leanSPHINCS, length-prefixed claims, the SHAKE256 signature hash of 40 bytes). That devnet was
+not up on 2026-12-21, and the EIP can still change. (The app first followed pull request 12932 at
+soispoke/EIPs `4cebdca`, which hashed a proof frame's data as the list `[claim, the proof's length]`.)
 
 - The device is sent what is hashed: `[chain_id, [], nonce, sender, frames, [max_fee,
-  max_priority_fee_per_gas], []]`, each PROOF frame's data being `[claim, the proof's length]`. It reads the
-  RLP strictly, shows the transaction, and computes `SHAKE256(06 | RLP)` on 40 bytes.
+  max_priority_fee_per_gas], []]`, each PROOF frame in its elided form (the flag `0x40`, and for data the
+  claim followed by the proof's length on 4 bytes). It reads the RLP strictly, shows the transaction, and
+  computes `SHAKE256(06 | RLP)` on 40 bytes.
 - Accepted: PROOF frames first, each of one of the two protocol verifiers (`0x81a1`, `0x81a3`) over the
   signature hash, with the device's own keys among them; VERIFY frames of the account itself
   (`verifyFrame()` or no data) with their approval shown, or of another account for the payment alone
@@ -243,8 +246,8 @@ lean-account's contracts, and the EOA then has the app's two keys as its signers
 - The answer holds the first 32 bytes of the hash. The host puts the ECDSA signature into its proof frame
   as `v | r | s` with v 0 or 1 (the app answers `r | s | v` with v 27 or 28).
 
-Tested: `tests/frame_ref.py` reproduces the draft's own vector (the signing preimage and the 40-byte hash of
-`mixed-signatures.json`); the app's parser agrees with it on generated transactions; `tests/frame.py` signs
+Tested: `tests/frame_ref.py` reproduces the EIP's own vector at that revision (the signing preimage and the
+40-byte hash of `mixed-signatures.json`); the app's parser agrees with it on generated transactions; `tests/frame.py` signs
 two transactions in the emulator, and each proof is what the draft's verifier functions accept. There is no
 chain to run it on, and lean-account's own tests use a stand-in for the hash: this is as far as it can be
 checked today.
@@ -298,3 +301,11 @@ about 0.5 to 0.6 million gas there.
 `isValidSignature` answers `0x1626ba7e` for the message. The public endpoint answers from nodes a block
 apart: `chain.py submit` asks its checks again until they hold, and a run that stopped is run again from
 where the chain is.
+
+## 12. How a list of signers is shown (2026-12-21)
+
+A change of signers replaces the whole list, so the review shows the list as it will be: first "Signers
+after" with how many and of which kind ("1: PQ", "2: ECDSA + PQ"), then each signer. A key of the device is
+named ("Signer 1: PQ, this device's key"); another ECDSA key is shown as its address ("Signer 1 ECDSA") and
+another leanSPHINCS key, one key of 40 bytes, in its two halves ("Signer 2 PQ 1/2", "2/2"). Dropping ECDSA
+from a default account therefore reads "Signers after: 1: PQ" and "Signer 1: PQ, this device's key".

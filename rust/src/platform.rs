@@ -536,9 +536,10 @@ pub fn user_op(raw: &[u8], hybrid: bool) -> Result<([u8; MSG], u8), u16> {
     // The device's own keys: they say which signatures the approval gives, and they are the initial signers of
     // the account a wallet is installed on.
     let pk = public_key()?;
-    let owner = if hybrid { Some(k1_address()?) } else { None };
+    let device_owner = k1_address()?;
     let keys = lsf_shell::userop::Keys {
-        owner: owner.as_ref(),
+        owner: hybrid.then_some(&device_owner),
+        device_owner: &device_owner,
         public_key: &pk,
     };
     // SAFETY: no review is active. The fields outlive the review.

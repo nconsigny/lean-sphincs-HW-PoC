@@ -33,7 +33,7 @@ fn public_key() -> [u8; 40] {
 }
 fn request(f: &mut Fields, raw: &[u8], hybrid: bool) -> Result<(u8, [u8; 40]), u16> {
     let pk = public_key();
-    f.request(raw, &Keys { owner: hybrid.then_some(&OWNER), public_key: &pk })
+    f.request(raw, &Keys { owner: hybrid.then_some(&OWNER), device_owner: &OWNER, public_key: &pk })
 }
 
 fn blank(f: &Fields) -> bool {
