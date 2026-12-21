@@ -268,6 +268,101 @@ for init, why in ((L.MARKER_7702[:19] + b"\x01", "a marker with another byte set
 refuse(L.wire_delegated(1, ENTRY_POINT_V09, dict(eoa_op, initCode=L.MARKER_7702), addr())[:-1], "a delegated EOA without its delegate")
 refuse(L.wire_delegated(1, ENTRY_POINT_V09, dict(eoa_op, initCode=L.MARKER_7702, callData=b""), addr()), "a delegated EOA: no setup and no call")
 
+# ---- frame transactions (tests/frame_ref.py) ----
+import frame_ref as F
+
+
+def own_proofs(extra=()):
+    """The proof frames of the app's keys for this line's kind of account, and their screens."""
+    frames, shown = [], []
+    for kind, key in ([("e", OWNER)] if hybrid() else []) + [("p", PK)] + list(extra):
+        if kind == "e":
+            frames.append(F.ecdsa_proof(key))
+            shown.append("ECDSA proof=0x" + key.hex())
+        else:
+            frames.append(F.leansphincs_proof(key))
+            shown += ["PQ proof 1/2=0x" + key[:20].hex(), "PQ proof 2/2=0x" + key[20:].hex()]
+    return frames, shown
+
+
+def frame_tx(frames, shown, sender=None, fee=None, chain=None, nonce=None):
+    sender = sender or addr()
+    fee = 10**16 if fee is None else fee
+    chain = rng.choice([1, 31337]) if chain is None else chain
+    nonce = rng.choice([0, 7, 2**40]) if nonce is None else nonce
+    payload = F.elided(chain, nonce, sender, frames, fee, rng.choice([0, 10**9]))
+    screens = ["Action=Frame transaction", "Account=0x" + sender.hex()] + shown
+    screens += ["Max fees=" + ether(fee), "Chain ID=" + str(chain), "Nonce=" + str(nonce)]
+    return payload, screens
+
+
+APPROVALS = {1: "Payment", 2: "Execution", 3: "Execution and payment"}
+for n in range(24):
+    sender, lst, code = addr(), a_list(), addr()
+    extra = [("p", some_bytes(40))] if n % 5 == 0 else [("e", addr())] if n % 7 == 0 else []
+    frames, shown = own_proofs(extra)
+    scope = [3, 3, 2][n % 3]
+    frames.append(F.frame(F.VERIFY, [b"", sender][n % 2], [b"", bytes.fromhex("4334241b")][n % 4 // 2], flags=scope))
+    shown.append("Approves=" + APPROVALS[scope])
+    if scope == 2:  # another account pays
+        payer = addr()
+        frames.append(F.frame(F.VERIFY, payer, some_bytes(rng.randrange(40)), flags=1))
+        shown.append("Paid by=0x" + payer.hex())
+    kind = n % 6
+    if kind == 0:
+        to, wei = addr(), amount()
+        frames.append(F.frame(F.SENDER, to, b"", value=wei))
+        shown += ["Send=" + ether(wei), "To=0x" + to.hex()]
+    elif kind == 1:
+        token, to, units = addr(), addr(), rng.randrange(2**80)
+        frames.append(F.frame(F.SENDER, token, erc20_transfer(to, units), flags=4))
+        to2, wei = addr(), amount()
+        frames.append(F.frame(F.SENDER, to2, b"", value=wei))
+        shown += ["Token=0x" + token.hex(), "Units=" + str(units), "To=0x" + to.hex(), "Send=" + ether(wei), "To=0x" + to2.hex()]
+    elif kind == 2:
+        frames.append(F.frame(F.SENDER, b"", F.call_set_signers(lst)))
+        shown += change_screens(lst, None)
+    elif kind == 3:
+        frames.append(F.frame(F.SENDER, sender, L.call_migrate(code)))
+        shown += change_screens(None, code)
+    elif kind == 4:
+        frames.append(F.frame(F.SENDER, b"", F.call_set_signers_and_migrate(lst, code)))
+        shown += change_screens(lst, code)
+    payload, screens = frame_tx(frames, shown, sender)
+    emit(F.wire(payload), F.sig_hash_40(payload), screens)
+
+# Frame transactions that are refused. (Each line's kind of account decides which proofs are the app's.)
+def refused_frame(build, why):
+    frames, _ = own_proofs()
+    sender = addr()
+    payload = build(frames, sender)
+    refuse(F.wire(payload) if isinstance(payload, bytes) else F.wire(F.elided(1, 0, sender, payload, 10**16, 0)), "a frame transaction: " + why)
+
+
+ok_verify = lambda sender: F.frame(F.VERIFY, b"", b"", flags=3)
+pay = lambda: F.frame(F.SENDER, addr(), b"", value=5)
+for build, why in (
+    (lambda fr, s: [F.leansphincs_proof(some_bytes(40)), ok_verify(s), pay()], "without the device's own proof"),
+    (lambda fr, s: fr + [ok_verify(s), F.frame(F.DEFAULT, addr(), b"")], "a DEFAULT frame"),
+    (lambda fr, s: [ok_verify(s)] + fr + [pay()], "a proof after another frame"),
+    (lambda fr, s: fr + [F.frame(F.VERIFY, b"", b"", flags=0), pay()], "an approval of nothing"),
+    (lambda fr, s: fr + [F.frame(F.VERIFY, addr(), b"", flags=3), pay()], "another account that approves the execution"),
+    (lambda fr, s: fr + [ok_verify(s), F.frame(F.SENDER, addr(), b"", flags=8)], "a reserved flag"),
+    (lambda fr, s: fr + [ok_verify(s), F.frame(F.SENDER, addr(), bytes.fromhex("12345678"))], "a call that cannot be shown"),
+    (lambda fr, s: fr + [ok_verify(s), F.frame(F.SENDER, b"", L.call_set_signers(a_list()))], "the user operation's change of signers"),
+    (lambda fr, s: fr + [ok_verify(s), F.frame(F.SENDER, b"", L.call_migrate(addr()), value=1)], "a change of the account that sends ETH"),
+    (lambda fr, s: fr + [F.frame(F.PROOF, F.LEANSPHINCS_VERIFIER, [bytes([40, 40]) + some_bytes(40) + some_bytes(40), 6772]), ok_verify(s)], "a claim over another message"),
+    (lambda fr, s: fr + [F.frame(F.PROOF, F.SECP256K1_VERIFIER, [bytes([32, 32]) + bytes(12) + addr() + bytes(32), 64]), ok_verify(s)], "an ECDSA proof of 64 bytes"),
+    (lambda fr, s: fr + [F.frame(F.PROOF, addr(), [bytes([32, 32]) + some_bytes(32) + bytes(32), 65]), ok_verify(s)], "a proof by another verifier"),
+    (lambda fr, s: F.rlp([1, [b"\x01"], 0, s, fr + [ok_verify(s), pay()], [10**16, 0], []]), "a nonce key"),
+    (lambda fr, s: F.rlp([1, [], 0, s, fr + [ok_verify(s), pay()], [10**16, 0], [some_bytes(32)]]), "a blob"),
+    (lambda fr, s: F.rlp([1, [], 0, s, fr + [ok_verify(s), pay()], [10**16, 0, 1], []]), "a third fee"),
+    (lambda fr, s: F.elided(1, 0, s, fr + [ok_verify(s), pay()], 10**16, 0) + b"\x00", "a byte after"),
+    (lambda fr, s: F.elided(1, 0, s, fr + [ok_verify(s), pay()], 10**16, 0).replace(b"\x87\x23\x86\xf2\x6f\xc1\x00\x00", b"\x88\x00\x23\x86\xf2\x6f\xc1\x00\x00"), "an integer with a leading zero"),
+    (lambda fr, s: F.elided(1, 0, s, fr + [ok_verify(s), pay()], 1 << 96, 0), "fees of 2^96 wei"),
+):
+    refused_frame(build, why)
+
 # Refused.
 sender, lst, code = addr(), a_list(), addr()
 strange = [(addr(), some_bytes(20))]
@@ -282,7 +377,7 @@ for raw, why in (
     (bytes([3]) + (1).to_bytes(8, "big") + addr() + bytes([0]), "an empty list"),
     (L.wire_prove(1, addr(), [(L.ECDSA_VERIFIER, addr())] * 5), "five signers"),
     (L.wire_message(1, addr(), some_bytes(32)) + b"\0", "a message with a byte after"),
-    (bytes([6]) + bytes(60), "another kind of request"),
+    (bytes([8]) + bytes(60), "another kind of request"),
     (wire(1, ENTRY_POINT_V09, plain_op(L.call_migrate(code) + bytes(32))[0]), "a migration with setup data"),
     (wire(1, ENTRY_POINT_V09, plain_op(bytes.fromhex("c3fbb6fd") + word(code) + word(96) + word(0) + word(0))[0]), "a migration encoded another way"),
     (wire(1, ENTRY_POINT_V09, plain_op(batch([(sender, 1, L.call_set_signers(lst))]), sender)[0]), "a change of signers that sends ETH"),

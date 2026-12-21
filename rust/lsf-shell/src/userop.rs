@@ -40,18 +40,32 @@ impl Keccak {
             }
         }
     }
-    pub fn finish(mut self) -> [u8; 32] {
+    pub fn finish(self) -> [u8; 32] {
         // The padding of the original Keccak: 0x01, zeros, 0x80 on the last byte of the block.
-        if let Some(lane) = self.a.get_mut(self.at / 8) {
-            *lane ^= 1u64 << (8 * (self.at % 8));
-        }
-        self.a[16] ^= 0x80u64 << 56;
-        let a = crate::seed::keccak_f(self.a);
+        let a = self.pad(0x01);
         let mut out = [0u8; 32];
         for (i, byte) in out.iter_mut().enumerate() {
             *byte = (a[i / 8] >> (8 * (i % 8))) as u8;
         }
         out
+    }
+
+    /// The first 40 bytes of SHAKE256 of what was absorbed (FIPS 202: the same sponge, padded with 0x1F).
+    pub fn finish_shake256_40(self) -> [u8; 40] {
+        let a = self.pad(0x1f);
+        let mut out = [0u8; 40];
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte = (a[i / 8] >> (8 * (i % 8))) as u8;
+        }
+        out
+    }
+
+    fn pad(mut self, first: u64) -> [u64; 25] {
+        if let Some(lane) = self.a.get_mut(self.at / 8) {
+            *lane ^= first << (8 * (self.at % 8));
+        }
+        self.a[16] ^= 0x80u64 << 56;
+        crate::seed::keccak_f(self.a)
     }
 }
 
@@ -522,7 +536,8 @@ fn date<W: Write>(out: &mut W, seconds: u64) -> fmt::Result {
     write!(out, "{year:04}-{month:02}-{day:02} {h:02}:{m:02} UTC")
 }
 
-type Shown = Result<(u8, [u8; 32]), fmt::Error>;
+/// The number of screens and the 40-byte message leanSPHINCS signs (ECDSA signs its first 32 bytes).
+type Shown = Result<(u8, [u8; 40]), fmt::Error>;
 
 impl Fields {
     fn pair(&mut self, at: &mut usize, label: &str) -> Result<&mut crate::Text<44>, fmt::Error> {
@@ -655,19 +670,23 @@ impl Fields {
         Ok(())
     }
 
-    /// Fills the screens for `raw` and gives their number and the 32-byte digest to sign. The first byte says
+    /// Fills the screens for `raw` and gives their number and the 40-byte message to sign. The first byte says
     /// what `raw` is:
+    ///
+    /// (For 1 to 5 and 7 the message is the 32-byte digest and eight zero bytes.)
     ///
     /// 1. a user operation: `userOpHash`;
     /// 2. the installation of a wallet on the account of the device's own keys: the `Migrate` digest;
     /// 3. the proof of possession of a list of signers: the `SetSigners` digest;
     /// 4. a user operation with a validation update: the `ValidationUpdate` digest;
     /// 5. a message of an application (ERC-1271), of which only the hash is known: the `AccountMessage` digest;
+    /// 6. a frame transaction (EIP-8141, the draft of pull request 12932): its 40-byte signature hash, which
+    ///    leanSPHINCS signs whole and ECDSA by its first 32 bytes;
     /// 7. a user operation of an EOA with an EIP-7702 delegation: `userOpHash`, with the delegate in the place
     ///    of the marker.
     ///
     /// What the review cannot show in full is refused, and leaves no text.
-    pub fn request(&mut self, raw: &[u8], keys: &Keys) -> Result<(u8, [u8; 32]), u16> {
+    pub fn request(&mut self, raw: &[u8], keys: &Keys) -> Result<(u8, [u8; 40]), u16> {
         self.clear();
         let shown = match raw.first() {
             Some(1) => self.format_user_op(raw, keys),
@@ -675,6 +694,7 @@ impl Fields {
             Some(3) => self.format_prove(raw, keys),
             Some(4) => self.format_update(raw, keys),
             Some(5) => self.format_message(raw, keys),
+            Some(6) => self.format_frame_tx(raw, keys),
             Some(7) => self.format_delegated(raw, keys),
             _ => Err(fmt::Error),
         };
@@ -684,9 +704,16 @@ impl Fields {
         })
     }
 
-    fn done(&mut self, mut at: usize, keys: &Keys, digest: [u8; 32]) -> Shown {
+    /// The last screen, and the message of a 32-byte digest: the digest and eight zero bytes.
+    fn done(&mut self, at: usize, keys: &Keys, digest: [u8; 32]) -> Shown {
+        let mut message = [0u8; 40];
+        message.get_mut(..32).ok_or(fmt::Error)?.copy_from_slice(&digest);
+        self.done_with(at, keys, message)
+    }
+
+    fn done_with(&mut self, mut at: usize, keys: &Keys, message: [u8; 40]) -> Shown {
         self.signed_by(&mut at, keys)?;
-        Ok((u8::try_from(at).map_err(|_| fmt::Error)?, digest))
+        Ok((u8::try_from(at).map_err(|_| fmt::Error)?, message))
     }
 
     fn format_user_op(&mut self, raw: &[u8], keys: &Keys) -> Shown {
@@ -878,5 +905,261 @@ impl Fields {
         write!(self.pair(&mut at, "Chain ID")?, "{chain_id}")?;
         let message = keccak256(&[&keccak256(&[b"AccountMessage(bytes32 hash)"]), hash]);
         self.done(at, keys, typed(b"LeanAccount", chain_id, account, &message))
+    }
+}
+
+// ---- frame transactions (EIP-8141, the draft of pull request 12932 at soispoke/EIPs 4cebdca) ----
+
+/// RLP, read strictly: every length and every integer in its one shortest form.
+#[derive(Clone, Copy)]
+struct Rlp<'a>(&'a [u8]);
+enum Item<'a> {
+    Bytes(&'a [u8]),
+    List(Rlp<'a>),
+}
+impl<'a> Rlp<'a> {
+    fn item(&mut self) -> Option<Item<'a>> {
+        let (first, rest) = self.0.split_first()?;
+        let first = usize::from(*first);
+        let (list, len, rest) = match first {
+            0..=0x7f => {
+                let (one, rest) = self.0.split_at_checked(1)?;
+                self.0 = rest;
+                return Some(Item::Bytes(one));
+            }
+            0x80..=0xb7 => (false, first - 0x80, rest),
+            0xc0..=0xf7 => (true, first - 0xc0, rest),
+            _ => {
+                let size = if first < 0xc0 { first - 0xb7 } else { first - 0xf7 };
+                let (len, rest) = rest.split_at_checked(size)?;
+                // The long form: for 56 bytes or more, without a leading zero byte.
+                if size > 4 || len.first() == Some(&0) {
+                    return None;
+                }
+                let len = len.iter().fold(0usize, |n, b| n << 8 | usize::from(*b));
+                if len < 56 {
+                    return None;
+                }
+                (first >= 0xc0, len, rest)
+            }
+        };
+        let (body, rest) = rest.split_at_checked(len)?;
+        // One byte below 0x80 is its own encoding.
+        if !list && len == 1 && body.first().is_some_and(|b| *b < 0x80) {
+            return None;
+        }
+        self.0 = rest;
+        Some(if list { Item::List(Rlp(body)) } else { Item::Bytes(body) })
+    }
+    fn bytes(&mut self) -> Option<&'a [u8]> {
+        match self.item()? {
+            Item::Bytes(b) => Some(b),
+            Item::List(_) => None,
+        }
+    }
+    fn list(&mut self) -> Option<Rlp<'a>> {
+        match self.item()? {
+            Item::List(l) => Some(l),
+            Item::Bytes(_) => None,
+        }
+    }
+    /// An unsigned integer below 2^96: at most 12 bytes, none of them a leading zero.
+    fn uint(&mut self) -> Option<u128> {
+        let b = self.bytes()?;
+        if b.len() > 12 || b.first() == Some(&0) {
+            return None;
+        }
+        Some(b.iter().fold(0u128, |n, x| n << 8 | u128::from(*x)))
+    }
+    fn end(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+const SECP256K1_VERIFIER: [u8; 20] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x81, 0xa1];
+const LEANSPHINCS_VERIFIER: [u8; 20] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x81, 0xa3];
+const VERIFY_FRAME: [u8; 4] = [0x43, 0x34, 0x24, 0x1b]; // verifyFrame()
+const FRAME_SET_SIGNERS: [u8; 4] = [0x2b, 0xe7, 0xfe, 0x01]; // setSigners((address,bytes)[])
+const FRAME_SET_SIGNERS_AND_MIGRATE: [u8; 4] = [0x93, 0x77, 0x65, 0x1f]; // setSignersAndMigrate(..,address,bytes)
+
+impl<'a> Change<'a> {
+    /// A call of the account to itself in a SENDER frame: `setSigners(next)`, `migrate(target, "")` or
+    /// `setSignersAndMigrate(next, target, "")`, in the one encoding of its values.
+    fn frame_call(data: &'a [u8]) -> Option<Self> {
+        if data.starts_with(&MIGRATE) {
+            return Self::top_level(data);
+        }
+        if let Some(args) = data.strip_prefix(&FRAME_SET_SIGNERS) {
+            let (signers, _) = abi_signers(args.get(32..)?)?;
+            let mut same = Same { rest: args, ok: true };
+            put_size(&mut same, 32);
+            put_signers(&mut same, &signers)?;
+            return (same.ok && same.rest.is_empty()).then_some(Change { signers: Some(signers), code: None });
+        }
+        let args = data.strip_prefix(&FRAME_SET_SIGNERS_AND_MIGRATE)?;
+        let code = address(word_at(args, 32)?)?;
+        let (signers, len) = abi_signers(args.get(96..)?)?;
+        let mut same = Same { rest: args, ok: true };
+        put_size(&mut same, 96);
+        put_address(&mut same, code);
+        put_size(&mut same, 96usize.checked_add(len)?);
+        put_signers(&mut same, &signers)?;
+        put_size(&mut same, 0);
+        (same.ok && same.rest.is_empty()).then_some(Change { signers: Some(signers), code: Some(code) })
+    }
+}
+
+impl Fields {
+    /// 06 | the RLP of the transaction as it is hashed, without its type byte:
+    /// `[chain_id, [], nonce, sender, frames, [max_fee, max_priority_fee_per_gas], []]`, each PROOF frame's
+    /// data being `[claim, the proof's length]`.
+    ///
+    /// What is accepted: PROOF frames first, each of one of the two protocol verifiers over the signature hash
+    /// (the claim's message is zeros), the device's own keys among them; VERIFY frames of the account itself
+    /// (`verifyFrame()` or no data) or of another payer for the payment alone; SENDER frames that are
+    /// payments, ERC-20 transfers or changes of the account. No DEFAULT frame, no blob, no other claim.
+    fn format_frame_tx(&mut self, raw: &[u8], keys: &Keys) -> Shown {
+        let payload = raw.get(1..).ok_or(fmt::Error)?;
+        let mut outer = Rlp(payload);
+        let mut tx = outer.list().ok_or(fmt::Error)?;
+        if !outer.end() {
+            return Err(fmt::Error);
+        }
+        let chain_id = tx.uint().and_then(|c| u64::try_from(c).ok()).ok_or(fmt::Error)?;
+        if !tx.list().ok_or(fmt::Error)?.end() {
+            return Err(fmt::Error); // nonce keys: reserved, empty
+        }
+        let nonce = tx.uint().and_then(|n| u64::try_from(n).ok()).ok_or(fmt::Error)?;
+        let sender: &[u8; 20] = tx.bytes().and_then(|b| b.try_into().ok()).ok_or(fmt::Error)?;
+        let mut frames = tx.list().ok_or(fmt::Error)?;
+        let mut fees = tx.list().ok_or(fmt::Error)?;
+        let max_fee = fees.uint().ok_or(fmt::Error)?;
+        fees.uint().ok_or(fmt::Error)?;
+        if !fees.end() || !tx.list().ok_or(fmt::Error)?.end() || !tx.end() {
+            return Err(fmt::Error);
+        }
+
+        let mut at = 0usize;
+        self.pair(&mut at, "Action")?.write_str("Frame transaction")?;
+        hex(self.pair(&mut at, "Account")?, sender)?;
+        let (mut proofs_over, mut own_ecdsa, mut own_pq, mut count) = (false, false, false, 0usize);
+        while !frames.end() {
+            count += 1;
+            if count > 12 {
+                return Err(fmt::Error);
+            }
+            let mut f = frames.list().ok_or(fmt::Error)?;
+            let mode = f.uint().ok_or(fmt::Error)?;
+            let flags = f.uint().ok_or(fmt::Error)?;
+            let target = f.bytes().ok_or(fmt::Error)?;
+            let mut limits = f.list().ok_or(fmt::Error)?;
+            limits.uint().and_then(|g| u64::try_from(g).ok()).ok_or(fmt::Error)?;
+            limits.uint().and_then(|g| u64::try_from(g).ok()).ok_or(fmt::Error)?;
+            if !limits.end() {
+                return Err(fmt::Error);
+            }
+            let value = f.uint().ok_or(fmt::Error)?;
+            // The target: an address, or nothing for the sender itself.
+            let own = target.is_empty() || target == sender;
+            let target: &[u8; 20] = if target.is_empty() { sender } else { target.try_into().map_err(|_| fmt::Error)? };
+            if mode == 3 {
+                // A proof over the signature hash by one of the two protocol verifiers: [claim, its proof's length].
+                let mut data = f.list().ok_or(fmt::Error)?;
+                let claim = data.bytes().ok_or(fmt::Error)?;
+                let proof_len = data.uint().ok_or(fmt::Error)?;
+                if proofs_over || flags != 0 || value != 0 || !data.end() || !f.end() {
+                    return Err(fmt::Error);
+                }
+                if target == &SECP256K1_VERIFIER {
+                    let rest = claim.strip_prefix(&[32, 32]).ok_or(fmt::Error)?;
+                    let (key, message) = rest.split_first_chunk::<32>().ok_or(fmt::Error)?;
+                    let owner = address(key).ok_or(fmt::Error)?;
+                    if message != [0u8; 32] || proof_len != 65 {
+                        return Err(fmt::Error);
+                    }
+                    own_ecdsa |= keys.owner == Some(owner);
+                    hex(self.pair(&mut at, "ECDSA proof")?, owner)?;
+                } else if target == &LEANSPHINCS_VERIFIER {
+                    let rest = claim.strip_prefix(&[40, 40]).ok_or(fmt::Error)?;
+                    let (key, message) = rest.split_first_chunk::<40>().ok_or(fmt::Error)?;
+                    if message != [0u8; 40] || proof_len != 6772 {
+                        return Err(fmt::Error);
+                    }
+                    own_pq |= keys.public_key == key;
+                    let (seed, root) = key.split_at_checked(20).ok_or(fmt::Error)?;
+                    hex(self.pair(&mut at, "PQ proof 1/2")?, seed)?;
+                    hex(self.pair(&mut at, "PQ proof 2/2")?, root)?;
+                } else {
+                    return Err(fmt::Error);
+                }
+                continue;
+            }
+            proofs_over = true;
+            let data = f.bytes().ok_or(fmt::Error)?;
+            if !f.end() {
+                return Err(fmt::Error);
+            }
+            match mode {
+                1 => {
+                    // Validation: the account approves (its own verifyFrame), or another account pays.
+                    if value != 0 {
+                        return Err(fmt::Error);
+                    }
+                    if own {
+                        if !(data.is_empty() || data == VERIFY_FRAME) {
+                            return Err(fmt::Error);
+                        }
+                        self.pair(&mut at, "Approves")?.write_str(match flags {
+                            1 => "Payment",
+                            2 => "Execution",
+                            3 => "Execution and payment",
+                            _ => return Err(fmt::Error),
+                        })?;
+                    } else {
+                        if flags != 1 {
+                            return Err(fmt::Error);
+                        }
+                        hex(self.pair(&mut at, "Paid by")?, target)?;
+                    }
+                }
+                2 => {
+                    // Execution as the account. Bit 2 of the flags: in one batch with the next frame.
+                    if flags & !4 != 0 {
+                        return Err(fmt::Error);
+                    }
+                    if data.is_empty() {
+                        ether(self.pair(&mut at, "Send")?, value)?;
+                        hex(self.pair(&mut at, "To")?, target)?;
+                    } else if own {
+                        if value != 0 {
+                            return Err(fmt::Error);
+                        }
+                        self.show_change(&mut at, &Change::frame_call(data).ok_or(fmt::Error)?)?;
+                    } else {
+                        let args = data.strip_prefix(&TRANSFER).ok_or(fmt::Error)?;
+                        if args.len() != 64 || value != 0 {
+                            return Err(fmt::Error);
+                        }
+                        let to = address(word_at(args, 0).ok_or(fmt::Error)?).ok_or(fmt::Error)?;
+                        let amount = small(word_at(args, 32).ok_or(fmt::Error)?).ok_or(fmt::Error)?;
+                        hex(self.pair(&mut at, "Token")?, target)?;
+                        write!(self.pair(&mut at, "Units")?, "{amount}")?;
+                        hex(self.pair(&mut at, "To")?, to)?;
+                    }
+                }
+                _ => return Err(fmt::Error),
+            }
+        }
+        // The device's own keys are among the proofs: what it signs is used.
+        if !own_pq || (keys.owner.is_some() && !own_ecdsa) {
+            return Err(fmt::Error);
+        }
+        ether(self.pair(&mut at, "Max fees")?, max_fee)?;
+        write!(self.pair(&mut at, "Chain ID")?, "{chain_id}")?;
+        write!(self.pair(&mut at, "Nonce")?, "{nonce}")?;
+        let mut h = Keccak::default();
+        h.update(&[6]);
+        h.update(payload);
+        self.done_with(at, keys, h.finish_shake256_40())
     }
 }

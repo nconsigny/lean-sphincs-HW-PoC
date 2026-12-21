@@ -107,15 +107,15 @@ filling the stack area and reading it back.
 
 | Build | Stack area | Deepest | Free |
 |---|---:|---:|---:|
-| `pr90` Nano S Plus | 26,964 | 8,308 | 18,656 |
-| `stand` Nano S Plus | 28,292 | 5,636 | 22,656 |
-| `pr90` Nano X | 14,656 | 8,572 | 6,084 |
-| `pr90` Stax | 21,768 | 8,348 | 13,420 |
-| `pr90` Flex | 21,768 | 8,348 | 13,420 |
+| `pr90` Nano S Plus | 26,124 | 8,836 | 17,288 |
+| `stand` Nano S Plus | 27,452 | 5,628 | 21,824 |
+| `pr90` Nano X | 13,816 | 9,132 | 4,684 |
+| `pr90` Stax | 20,928 | 8,836 | 12,092 |
+| `pr90` Flex | 20,928 | 8,836 | 12,092 |
 
-The `pr90` figures are with the user operation of `HYBRID.md`: its 2,048-byte buffer is on the stack,
-which is what took the deepest point from about 5.7 KB to about 8.4 KB. The Nano X has 6 KB left; the buffer
-can move to static memory if that margin is wanted back.
+The `pr90` figures are with the requests of `HYBRID.md`: their 2,048-byte buffer and the parser's working
+values are on the stack, which took the deepest point from about 5.7 KB to about 9 KB. The Nano X has under
+5 KB left; the buffer can move to static memory to get that margin back.
 
 Bytes. The emulator runs system calls and the OS's side of the screens in host code and models no
 interrupt frames: a device adds those. The figure includes the 3,072 bytes the engine wipes below its own

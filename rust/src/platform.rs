@@ -528,8 +528,9 @@ pub fn k1_sign(hash: &[u8; 32]) -> Result<[u8; 65], u16> {
     Ok(out)
 }
 /// A request of a lean-account (a user operation, an installation, a proof of signers, a validation update, a
-/// message): its screens, and the 40-byte message leanSPHINCS signs for it, the request's digest followed by
-/// eight zero bytes.
+/// message, a frame transaction): its screens, and the 40-byte message leanSPHINCS signs for it, which is the
+/// request's digest followed by eight zero bytes, or a frame transaction's 40-byte signature hash. The ECDSA
+/// key signs its first 32 bytes.
 #[cfg(pr90)]
 pub fn user_op(raw: &[u8], hybrid: bool) -> Result<([u8; MSG], u8), u16> {
     // The device's own keys: they say which signatures the approval gives, and they are the initial signers of
@@ -541,10 +542,8 @@ pub fn user_op(raw: &[u8], hybrid: bool) -> Result<([u8; MSG], u8), u16> {
         public_key: &pk,
     };
     // SAFETY: no review is active. The fields outlive the review.
-    let (n, hash) = unsafe { (*ui()).fields.request(raw, &keys)? };
-    let mut m = [0; MSG];
-    m[..32].copy_from_slice(&hash);
-    Ok((m, n))
+    let (n, message) = unsafe { (*ui()).fields.request(raw, &keys)? };
+    Ok((message, n))
 }
 unsafe extern "C" fn quit_cb() {
     QUIT.store(true, Relaxed);

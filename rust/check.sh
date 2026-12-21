@@ -18,6 +18,7 @@ python="$(realpath ../env)/venv-speculos/bin/python"
 # parser's vectors as that reference writes them.
 "$python" -B tests/userop_ref.py
 "$python" -B tests/lean_ref.py
+"$python" -B tests/frame_ref.py tests/vectors/eip-8141-mixed-signatures.json
 cp lsf-shell/tests/userop_vectors.txt .build/userop_vectors.before
 "$python" -B tests/gen_userop_vectors.py >/dev/null
 cmp lsf-shell/tests/userop_vectors.txt .build/userop_vectors.before
@@ -39,6 +40,8 @@ for device in nanosplus nanox stax flex; do
             TEST_SCRIPT=hybrid.py TEST_TIMEOUT=900 ./test.sh pr90 second | tail -n 1
             # The life of a lean-account: installed, pays, changes its signers and its code, signs a message.
             TEST_SCRIPT=lean.py TEST_TIMEOUT=1400 ./test.sh pr90 default | tail -n 1 | tee out/emu/pr90-nanosplus-lean.txt
+            # A frame transaction (EIP-8141, a draft) signed by both keys and by leanSPHINCS alone.
+            TEST_SCRIPT=frame.py TEST_TIMEOUT=900 ./test.sh pr90 default | tail -n 1 | tee out/emu/pr90-nanosplus-frame.txt
         fi
     done
 done

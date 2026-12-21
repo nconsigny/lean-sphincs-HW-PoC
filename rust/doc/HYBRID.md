@@ -212,4 +212,42 @@ app computed, is installed by a relay with the app's signatures, pays, proves an
 ECDSA, pays with leanSPHINCS alone, changes its wallet code in a validation update, and has an ERC-1271
 message accepted. Every step runs through that repository's contracts.
 
-Not done: frame transactions, EIP-7702 operations, the installation by native claims, `initData`.
+## 10. Delegated EOAs and frame transactions (2026-12-21)
+
+| First byte | Request | What follows | What is signed |
+|---|---|---|---|
+| `07` | A user operation of an EOA with an EIP-7702 delegation | the operation as in `01`, then the delegate (20) | `userOpHash` with the delegate in the place of the marker, as EntryPoint v0.9 computes it |
+| `06` | A frame transaction (EIP-8141) | the RLP of the transaction as it is hashed, without its type byte | The 40-byte signature hash: leanSPHINCS signs all of it, ECDSA its first 32 bytes |
+
+**A delegated EOA.** The operation's `initCode` is the 20-byte marker `7702 00..00`, alone or followed by
+`initializeSponsored4337(signers, authorization)`: the EOA's first operation, which stores its signers. The
+review shows the code the EOA runs and the signers it stores. The authorization is the EOA's own ECDSA
+signature of that setup; that key is not the app's, and the device does not check the signature (the account
+does). Shown to work: the first, sponsored operation of an EOA, signed by the app in the emulator, passes
+lean-account's contracts, and the EOA then has the app's two keys as its signers.
+
+**A frame transaction.** This follows a draft: EIP-8141 as pull request 12932 has it (soispoke/EIPs at
+`4cebdca`), the version lean-account models. No client runs it, and it can change.
+
+- The device is sent what is hashed: `[chain_id, [], nonce, sender, frames, [max_fee,
+  max_priority_fee_per_gas], []]`, each PROOF frame's data being `[claim, the proof's length]`. It reads the
+  RLP strictly, shows the transaction, and computes `SHAKE256(06 | RLP)` on 40 bytes.
+- Accepted: PROOF frames first, each of one of the two protocol verifiers (`0x81a1`, `0x81a3`) over the
+  signature hash, with the device's own keys among them; VERIFY frames of the account itself
+  (`verifyFrame()` or no data) with their approval shown, or of another account for the payment alone
+  ("Paid by"); SENDER frames that are payments, ERC-20 transfers, or `setSigners(next)`, `migrate(target,
+  "")`, `setSignersAndMigrate(next, target, "")` of the account to itself.
+- Refused: a DEFAULT frame (so the first transaction of a fresh account, which deploys it), a claim over
+  an explicit message (so the installation by claims and ERC-1271 by claims), a blob, any other call.
+- The gas limits of the frames are not shown: the review shows the maximum total fee, which bounds them.
+- The answer holds the first 32 bytes of the hash. The host puts the ECDSA signature into its proof frame
+  as `v | r | s` with v 0 or 1 (the app answers `r | s | v` with v 27 or 28).
+
+Tested: `tests/frame_ref.py` reproduces the draft's own vector (the signing preimage and the 40-byte hash of
+`mixed-signatures.json`); the app's parser agrees with it on generated transactions; `tests/frame.py` signs
+two transactions in the emulator, and each proof is what the draft's verifier functions accept. There is no
+chain to run it on, and lean-account's own tests use a stand-in for the hash: this is as far as it can be
+checked today.
+
+Not done: the installation by native claims, `initData`, the first frame transaction of a fresh account,
+other verifiers than lean-account's two defaults, `requireUpdateSuccess()` in a batch.

@@ -322,6 +322,65 @@ def hybrid(dev, out_dir):
     record("done", fixture=str(fixture), counter=info(dev)["count"])
 
 
+def life(dev, out_dir):
+    """The life of a lean-account, each signature made by the device (rust/tests/life_requests.py): its
+    account is installed, pays, proves and adopts a list without ECDSA, pays with leanSPHINCS alone, changes
+    its wallet code, signs a message; and an EOA stores the device's keys as its signers. Eight reviews."""
+    import life_requests as R
+
+    v, name, i = call(dev, 3), call(dev, 4), info(dev)
+    record("first contact", version=v.hex(), name=name.decode(), **i)
+    if v != bytes([0, 9, 0]) or name != APP.encode() or i["flags"] != 0x31:
+        raise Stop("this is not the pr90 build 0.9.0 with its countermeasures (flags 31)")
+    if i["state"] == 0:
+        dev.send(9)
+        t_ok = dev.user('no key yet: the screen asks "Create signing key / From recovery phrase": go to "Continue" '
+                        "and press both buttons", "Continue")
+        answer = dev.recv(900)
+        if answer is None or answer[1] != 0x9000:
+            raise Stop("key creation answered " + ("nothing" if answer is None else f"{answer[1]:04X}"))
+        record("key creation", seconds=round(time.monotonic() - t_ok, 1))
+        i = info(dev)
+    if i["state"] != 2:
+        raise Stop(f"the key state is {i['state']}")
+    pk, owner = call(dev, 5), call(dev, 11)
+    account, authorization, steps = R.steps(owner, pk)
+    record("keys", public_key=pk.hex(), ecdsa_owner="0x" + owner.hex(), account="0x" + account.hex(), counter=i["count"])
+    out = {"owner": "0x" + owner.hex(), "publicKey": "0x" + pk.hex(), "account": "0x" + account.hex(),
+           "deadline": R.DEADLINE, "authorization": "0x" + authorization.hex()}
+    for number, (what, raw, digest, alone, shown) in enumerate(steps, 1):
+        chunks = [raw[k:k + 240] for k in range(0, len(raw), 240)]
+        for k, chunk in enumerate(chunks[:-1]):
+            call(dev, 12, k, 128, chunk)
+        dev.send(12, len(chunks) - 1, 1 if alone else 0, chunks[-1])
+        early = dev.recv(0.5)
+        if early is not None:
+            record(what, answered_early=f"{early[1]:04X}")
+            raise Stop(f"request {number} ({what}) was answered {early[1]:04X} before any review")
+        signed_by = "leanSPHINCS" if alone else "ECDSA + leanSPHINCS"
+        dev.user(f"review {number} of {len(steps)} ({what}). Check these lines, then sign:\n      "
+                 + "\n      ".join(line.replace("=", ": ", 1) for line in shown + ["Signed by=" + signed_by]),
+                 "Sign transaction")
+        answer = dev.recv(240)
+        if answer is None or answer[1] != 0x9000:
+            raise Stop(f"request {number} ({what}) was answered " + ("nothing" if answer is None else f"{answer[1]:04X}"))
+        body = answer[0]
+        ecdsa = b"" if alone else body[32:97]
+        if body[:32] != digest or body[32 + len(ecdsa):] != ref.SIG.to_bytes(2, "big"):
+            raise Stop(f"request {number} ({what}): the device's digest is not the one this script computed")
+        if not alone and k1.recover(digest, ecdsa) != owner:
+            raise Stop(f"request {number} ({what}): THE ECDSA SIGNATURE IS NOT the owner's")
+        sig = b"".join(call(dev, 8, k) for k in range(CHUNKS))
+        if not ref.verify(pk, digest + bytes(8), sig):
+            raise Stop(f"request {number} ({what}): THE leanSPHINCS SIGNATURE DOES NOT VERIFY")
+        packed = (b"" if alone else b"\x00\x41" + ecdsa) + ref.SIG.to_bytes(2, "big") + sig
+        out[what] = "0x" + (sig if what == "prove" else packed).hex()
+        record(what, digest=digest.hex(), signed_by=signed_by, counter=info(dev)["count"], verified=True)
+    fixture = out_dir / (("emulator-" if dev.emulator else "") + "life-fixture-" + time.strftime("%Y%m%d-%H%M%S") + ".json")
+    fixture.write_text(json.dumps(out) + "\n")
+    record("done", fixture=str(fixture), counter=info(dev)["count"])
+
+
 def session(dev, signatures):
     # 1. First contact.
     v, name, i = call(dev, 3), call(dev, 4), info(dev)
@@ -414,11 +473,14 @@ def main():
     ap.add_argument("--emulator", action="store_true")
     ap.add_argument("profile", nargs="?", help="(given by rust/test.sh in the emulator: ignored)")
     ap.add_argument("--signatures", type=int, default=4, help="timed signatures after the first two (default 4)")
+    ap.add_argument("--life", action="store_true",
+                    help="the life of a lean-account in eight reviews (a key must exist: run --hybrid first)")
     ap.add_argument("--hybrid", action="store_true",
                     help="a lean-account user operation signed by both keys, in place of the usual steps")
     args = ap.parse_args()
     args.emulator = args.emulator or os.environ.get("LSF_SESSION_EMULATOR") == "1"
     args.hybrid = args.hybrid or os.environ.get("LSF_SESSION_HYBRID") == "1"
+    args.life = args.life or os.environ.get("LSF_SESSION_LIFE") == "1"
     OUT.mkdir(parents=True, exist_ok=True)
     out = OUT / (("emulator-" if args.emulator else "session-") + time.strftime("%Y%m%d-%H%M%S") + ".json")
     if STOPPED.exists() and not args.emulator:
@@ -426,7 +488,9 @@ def main():
     status = 0
     try:
         dev = Emulator() if args.emulator else Hid()
-        if args.hybrid:
+        if args.life:
+            life(dev, OUT)
+        elif args.hybrid:
             hybrid(dev, OUT)
         else:
             session(dev, args.signatures)

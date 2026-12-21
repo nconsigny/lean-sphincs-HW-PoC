@@ -46,6 +46,22 @@ Results go to `rust/results/device/session-<time>.json`. If the session stops it
 a PIN prompt you did not cause, "Booting n%", a frozen screen): stop, send nothing more, do not rerun, write
 down what the screen shows.
 
+## The lean-account sessions
+
+```sh
+$PY rust/device/session.py --hybrid      # one user operation: rejected, signed by both keys twice, then by leanSPHINCS alone
+$PY rust/device/session.py --life        # the life of an account in eight reviews
+```
+
+`--life` asks for eight signatures, each after a review whose lines it lists on the host: the installation
+of the wallet on the account of the device's keys, a payment, the proof of a list without ECDSA, its
+adoption, a payment by leanSPHINCS alone, other wallet code in a validation update, a message of an
+application, and the first operation of an EOA that stores the device's keys as its signers. It checks every
+digest and every signature on the host and writes `rust/results/device/life-fixture-<time>.json`.
+lean-account's own contracts are then run on that file (`../doc/HYBRID.md`, sections 9 and 10): that is the
+test that what the device signed is what the account accepts. Both sessions create the key first if the
+device has none.
+
 ## What this session does not do
 
 - It cuts no power while the app works. Power loss during a flash write is tested natively

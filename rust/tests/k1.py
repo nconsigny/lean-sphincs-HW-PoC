@@ -44,3 +44,17 @@ def recover(h, sig):
         y = P - y
     z = int.from_bytes(h, "big")
     return address(add(mul(s * pow(r, -1, N) % N, (r, y)), mul(-z * pow(r, -1, N) % N, G)))
+
+
+def sign(d, h):
+    """A signature of the 32-byte h by the private key d, as r || s || v (s in the lower half). The nonce is
+    derived from d and h: enough for a test key."""
+    z = int.from_bytes(h, "big")
+    k = int.from_bytes(keccak.new(digest_bits=256, data=d.to_bytes(32, "big") + h).digest(), "big") % N or 1
+    point = mul(k, G)
+    r = point[0] % N
+    s = pow(k, -1, N) * (z + r * d) % N
+    odd = point[1] & 1
+    if s > N // 2:
+        s, odd = N - s, odd ^ 1
+    return r.to_bytes(32, "big") + s.to_bytes(32, "big") + bytes([27 + odd])

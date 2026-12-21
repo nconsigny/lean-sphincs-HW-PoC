@@ -31,7 +31,7 @@ const OWNER: [u8; 20] = [
 fn public_key() -> [u8; 40] {
     core::array::from_fn(|i| 0x10 + i as u8)
 }
-fn request(f: &mut Fields, raw: &[u8], hybrid: bool) -> Result<(u8, [u8; 32]), u16> {
+fn request(f: &mut Fields, raw: &[u8], hybrid: bool) -> Result<(u8, [u8; 40]), u16> {
     let pk = public_key();
     f.request(raw, &Keys { owner: hybrid.then_some(&OWNER), public_key: &pk })
 }
@@ -69,7 +69,10 @@ fn vectors() {
             refused += 1;
         } else {
             let (n, hash) = request(&mut f, &raw, hybrid).unwrap_or_else(|_| panic!("refused: {rest}"));
-            assert_eq!(hash.to_vec(), unhex(second), "{rest}");
+            // A 32-byte digest is signed with eight zero bytes after it; a frame transaction's hash has 40 bytes.
+            let mut want = unhex(second);
+            want.resize(40, 0);
+            assert_eq!(hash.to_vec(), want, "{rest}");
             assert_eq!(screens(&f, usize::from(n)), rest);
             accepted += 1;
         }
@@ -98,20 +101,25 @@ fn mutated_operations() {
     let mut r = Rng(0x5EED_0F0B_5E55_ED01);
     let (mut f, mut g) = (Fields::empty(), Fields::empty());
     let (mut same_screens, mut other, mut refused) = (0usize, 0usize, 0usize);
-    for line in include_str!("userop_vectors.txt").lines().filter(|l| !l.contains(" REFUSED ")).step_by(4) {
+    let lines = include_str!("userop_vectors.txt").lines().enumerate();
+    for (i, line) in lines.filter(|(_, l)| !l.contains(" REFUSED ")).step_by(4) {
         let raw = unhex(line.split(' ').next().unwrap());
-        let hybrid = true;
+        // A frame transaction holds the proofs of its account's signers: it is read for the kind of account
+        // its line was made for. Every other request can be read for either kind.
+        let hybrid = raw[0] != 6 || i % 2 == 0;
         let (n, hash) = request(&mut f, &raw, hybrid).unwrap();
         let shown = screens(&f, usize::from(n));
-        // The same operation for the other kind of account: the same hash, another "Signed by".
-        let (k, h) = request(&mut g, &raw, false).unwrap();
-        assert!(k == n && screens(&g, usize::from(k)) != shown);
-        // (An installation is of the account of the keys: other keys, another account and another digest.)
-        assert_eq!(h == hash, raw[0] != 2);
+        if raw[0] != 6 {
+            // The same request for the other kind of account: another "Signed by", and the same digest, but
+            // for an installation, which is of the account of the keys: other keys, another account.
+            let (k, h) = request(&mut g, &raw, false).unwrap();
+            assert!(k == n && screens(&g, usize::from(k)) != shown);
+            assert_eq!(h == hash, raw[0] != 2);
+        }
         for bit in 0..raw.len() * 8 {
             let mut m = raw.clone();
             m[bit / 8] ^= 1 << (bit % 8);
-            match request(&mut g, &m, true) {
+            match request(&mut g, &m, hybrid) {
                 Err(e) => {
                     assert_eq!(e, INVALID);
                     assert!(blank(&g));
@@ -141,7 +149,7 @@ fn mutated_operations() {
                     m.insert(at, r.next() as u8);
                 }
             }
-            if let Ok((_, h)) = request(&mut g, &m, true) {
+            if let Ok((_, h)) = request(&mut g, &m, hybrid) {
                 assert_ne!(h, hash);
             }
         }
