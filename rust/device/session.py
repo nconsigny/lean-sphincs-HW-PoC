@@ -322,7 +322,7 @@ def hybrid(dev, out_dir):
     record("done", fixture=str(fixture), counter=info(dev)["count"])
 
 
-def life(dev, out_dir):
+def life(dev, out_dir, config=None):
     """The life of a lean-account, each signature made by the device (rust/tests/life_requests.py): its
     account is installed, pays, proves and adopts a list without ECDSA, pays with leanSPHINCS alone, changes
     its wallet code, signs a message; and an EOA stores the device's keys as its signers. Eight reviews."""
@@ -344,10 +344,11 @@ def life(dev, out_dir):
     if i["state"] != 2:
         raise Stop(f"the key state is {i['state']}")
     pk, owner = call(dev, 5), call(dev, 11)
-    account, authorization, steps = R.steps(owner, pk)
+    cfg = R.load(config) if config else R.FORGE
+    account, authorization, steps = R.steps(owner, pk, cfg)
     record("keys", public_key=pk.hex(), ecdsa_owner="0x" + owner.hex(), account="0x" + account.hex(), counter=i["count"])
     out = {"owner": "0x" + owner.hex(), "publicKey": "0x" + pk.hex(), "account": "0x" + account.hex(),
-           "deadline": R.DEADLINE, "authorization": "0x" + authorization.hex()}
+           "deadline": cfg["deadline"], "authorization": "0x" + authorization.hex(), "config": cfg}
     for number, (what, raw, digest, alone, shown) in enumerate(steps, 1):
         chunks = [raw[k:k + 240] for k in range(0, len(raw), 240)]
         for k, chunk in enumerate(chunks[:-1]):
@@ -475,6 +476,7 @@ def main():
     ap.add_argument("--signatures", type=int, default=4, help="timed signatures after the first two (default 4)")
     ap.add_argument("--life", action="store_true",
                     help="the life of a lean-account in eight reviews (a key must exist: run --hybrid first)")
+    ap.add_argument("--config", help="with --life: the chain and the contracts (a file written by rust/device/chain.py)")
     ap.add_argument("--hybrid", action="store_true",
                     help="a lean-account user operation signed by both keys, in place of the usual steps")
     args = ap.parse_args()
@@ -489,7 +491,7 @@ def main():
     try:
         dev = Emulator() if args.emulator else Hid()
         if args.life:
-            life(dev, OUT)
+            life(dev, OUT, args.config or os.environ.get("LSF_SESSION_CONFIG"))
         elif args.hybrid:
             hybrid(dev, OUT)
         else:

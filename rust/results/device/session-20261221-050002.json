@@ -1,0 +1,92 @@
+{
+ "started": "2026-12-21 05:00:02",
+ "steps": [
+  {
+   "step": "first contact",
+   "version": "000900",
+   "name": "leanSPHINCS PR90",
+   "state": 0,
+   "count": 0,
+   "lifetime": 130687,
+   "released": 0,
+   "flags": 49,
+   "progress": 0
+  },
+  {
+   "step": "key creation",
+   "seconds": 116.3
+  },
+  {
+   "step": "keys",
+   "public_key": "ed8ccd311b87eb46baed967fd1e4f2f820944204e98a629d4aaab93f834dce2bcbec4a61070a17f5",
+   "ecdsa_owner": "0xea3b8a33539caecef5d6d727a72e033a9e325c44",
+   "account": "0xbf52251f39c5c25549a75ab99b8f3d50e4a60cc7",
+   "counter": 0
+  },
+  {
+   "step": "install",
+   "digest": "ff3786958498607067ab4198dc2ba97aba8107eda3458e2de11a90e034fc3d4d",
+   "signed_by": "ECDSA + leanSPHINCS",
+   "counter": 1,
+   "verified": true
+  },
+  {
+   "step": "pay",
+   "digest": "6be1745d9501a9e35f81e945bc08022d50abc58700d751bc11f0871131058ae3",
+   "signed_by": "ECDSA + leanSPHINCS",
+   "counter": 2,
+   "verified": true
+  },
+  {
+   "step": "prove",
+   "digest": "3ccd44937b1a977aa0cf62e15c40e2d43adebb4fd8c1aca54b8b448c6f3a6973",
+   "signed_by": "leanSPHINCS",
+   "counter": 3,
+   "verified": true
+  },
+  {
+   "step": "rotate",
+   "digest": "91625a2d47637d7f4c8db064ce29193b1ff6642cfd50c6f7ba59bf5bf6d8aa07",
+   "signed_by": "ECDSA + leanSPHINCS",
+   "counter": 4,
+   "verified": true
+  },
+  {
+   "step": "payAlone",
+   "digest": "e3c1d0fab3175a72490498e8b83a751c342c4ea6ff23b1e54a3e17b6204c2117",
+   "signed_by": "leanSPHINCS",
+   "counter": 5,
+   "verified": true
+  },
+  {
+   "step": "update",
+   "digest": "188d5c87ed6846971cdead58eadc2e789f5bada15f5ad530939240cbbac3a8c4",
+   "signed_by": "leanSPHINCS",
+   "counter": 6,
+   "verified": true
+  },
+  {
+   "step": "order",
+   "digest": "72879bab470c1900186caf46978901310c7c0dd794c7eae8ee65d2ddd200238f",
+   "signed_by": "leanSPHINCS",
+   "counter": 7,
+   "verified": true
+  },
+  {
+   "step": "eoa",
+   "digest": "741a2416aca624c7bf3e8f447fc6eff4783a7ead87b4a5d9b992f3e4217a56b1",
+   "signed_by": "ECDSA + leanSPHINCS",
+   "counter": 8,
+   "verified": true
+  },
+  {
+   "step": "done",
+   "fixture": "rust/results/device/life-fixture-20261221-051043.json",
+   "counter": 8
+  }
+ ],
+ "app": [
+  "leanSPHINCS PR90",
+  "0.9.0"
+ ]
+}

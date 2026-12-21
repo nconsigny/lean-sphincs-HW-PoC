@@ -1,0 +1,55 @@
+{
+ "started": "2026-12-21 01:50:06",
+ "steps": [
+  {
+   "step": "first contact",
+   "version": "000900",
+   "name": "leanSPHINCS PR90",
+   "state": 0,
+   "count": 0,
+   "lifetime": 130687,
+   "released": 0,
+   "flags": 49,
+   "progress": 0
+  },
+  {
+   "step": "key creation",
+   "seconds": 117.1
+  },
+  {
+   "step": "keys",
+   "public_key": "ed8ccd311b87eb46baed967fd1e4f2f820944204e98a629d4aaab93f834dce2bcbec4a61070a17f5",
+   "ecdsa_owner": "0xea3b8a33539caecef5d6d727a72e033a9e325c44",
+   "counter": 0
+  },
+  {
+   "step": "user operation rejected",
+   "counter": 0
+  },
+  {
+   "step": "user operation approved at once",
+   "send_to_answer_s": 30.8,
+   "approval_to_answer_s": 0.1,
+   "counter": 1,
+   "ecdsa_signer_is_owner": true,
+   "leansphincs_verified": true
+  },
+  {
+   "step": "user operation approved when ready",
+   "send_to_answer_s": 22.9,
+   "approval_to_answer_s": 0.0,
+   "counter": 2,
+   "ecdsa_signer_is_owner": true,
+   "leansphincs_verified": true
+  },
+  {
+   "step": "done",
+   "fixture": "rust/results/device/hybrid-fixture.json",
+   "counter": 2
+  }
+ ],
+ "app": [
+  "leanSPHINCS PR90",
+  "0.9.0"
+ ]
+}

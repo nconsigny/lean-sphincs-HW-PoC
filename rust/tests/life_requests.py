@@ -28,39 +28,82 @@ def x(b):
     return "0x" + b.hex()
 
 
-def steps(owner, pk):
+# The contracts of lean-account's own tests, as above: the configuration when none is given.
+FORGE = dict(chain=CHAIN, entryPoint=x(U.ENTRY_POINT_V09), factory=x(FACTORY), proxyHash=x(PROXY_HASH),
+             bootloader=x(BOOTLOADER), wallet=x(WALLET), second=x(SECOND), recipient=x(RECIPIENT), deadline=DEADLINE,
+             amountWei=1_500_000_000_000_000_000, verificationGas=1_500_000, callGas=1_000_000,
+             preVerificationGas=150_000, maxFee=2 * 10**9, priorityFee=10**9, eoa=True)
+
+
+def load(path):
+    """A configuration from a file (rust/device/chain.py writes one for a live chain)."""
+    import json
+    return json.loads(open(path).read())
+
+
+def ether(wei):
+    whole, frac = divmod(wei, 10**18)
+    return str(whole) + ("." + f"{frac:018d}".rstrip("0") if frac else "") + " ETH"
+
+
+def date(seconds):
+    import datetime
+    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def operations(cfg, account, alone_signers):
+    """The four user operations of the life, by name: pay, rotate, payAlone, and the one of the update."""
+    b = lambda name: bytes.fromhex(cfg[name][2:])
+    pay = dict(sender=account, nonce=0, initCode=b"", callData=U.batch([(b("recipient"), cfg["amountWei"], b"")]),
+               accountGasLimits=U.gas_word(cfg["verificationGas"], cfg["callGas"]),
+               preVerificationGas=cfg["preVerificationGas"], gasFees=U.gas_word(cfg["priorityFee"], cfg["maxFee"]),
+               paymasterAndData=b"")
+    return dict(pay=pay, rotate=dict(pay, nonce=1, callData=U.batch([(account, 0, L.call_set_signers(alone_signers))])),
+                payAlone=dict(pay, nonce=2), update=dict(pay, nonce=3))
+
+
+def steps(owner, pk, cfg=None):
     """(name, bytes to send, digest, leanSPHINCS alone?, what the review shows), in the order of the life."""
+    cfg = cfg or FORGE
+    b = lambda name: bytes.fromhex(cfg[name][2:])
+    chain, ep, wallet, second = cfg["chain"], b("entryPoint"), b("wallet"), b("second")
     both, alone = L.signers(owner, pk), L.signers(None, pk)
-    account = L.account_address(FACTORY, PROXY_HASH, both, 0)
-    ep = U.ENTRY_POINT_V09
-    pay = U.pay(account, 0, RECIPIENT, 1_500_000_000_000_000_000)
-    rotate = dict(pay, nonce=1, callData=U.batch([(account, 0, L.call_set_signers(alone))]))
-    pay2, pay3 = dict(pay, nonce=2), dict(pay, nonce=3)
+    account = L.account_address(b("factory"), b("proxyHash"), both, 0)
+    ops = operations(cfg, account, alone)
     order = U.k(b"order")
-    authorization = k1.sign(EOA_KEY, L.sponsored_setup_hash(CHAIN, EOA, DELEGATE, both))
-    first = dict(sender=EOA, nonce=0, initCode=L.MARKER_7702 + L.call_initialize_sponsored(both, authorization), callData=b"",
-                 accountGasLimits=U.gas_word(499_999, 250_000), preVerificationGas=450_000,
-                 gasFees=U.gas_word(10**9, 2 * 10**9), paymasterAndData=PAYMASTER + U.gas_word(100_000, 0))
-    h = lambda op: U.user_op_hash(CHAIN, ep, op)
-    w = lambda op: U.wire(CHAIN, ep, op)
+    h = lambda op: U.user_op_hash(chain, ep, op)
+    w = lambda op: U.wire(chain, ep, op)
+    sent = ["Send=" + ether(cfg["amountWei"]), "To=" + cfg["recipient"].lower()]
+    fees = "Max fees=" + ether((cfg["verificationGas"] + cfg["callGas"] + cfg["preVerificationGas"]) * cfg["maxFee"])
+    where = "Chain ID=" + str(chain)
     out = [
-        ("install", L.wire_install(CHAIN, FACTORY, PROXY_HASH, 0, BOOTLOADER, WALLET, DEADLINE),
-         L.migration_hash(CHAIN, account, BOOTLOADER, WALLET, b"", DEADLINE), False,
-         ["Action=Install wallet code", "Your account=" + x(account), "Account index=0", "Wallet code=" + x(WALLET),
-          "Valid until=2033-05-18 03:33 UTC", "Chain ID=31337"]),
-        ("pay", w(pay), h(pay), False, ["Account=" + x(account), "Send=1.5 ETH", "To=" + x(RECIPIENT), "Nonce=0"]),
-        ("prove", L.wire_prove(CHAIN, account, alone), L.set_signers_hash(CHAIN, account, alone), True,
-         ["Action=Prove new signers", "Account=" + x(account), "New PQ key 1/2=" + x(pk[:20]), "New PQ key 2/2=" + x(pk[20:])]),
-        ("rotate", w(rotate), h(rotate), False,
-         ["Account change=New signers", "New PQ key 1/2=" + x(pk[:20]), "New PQ key 2/2=" + x(pk[20:]), "Nonce=1"]),
-        ("payAlone", w(pay2), h(pay2), True, ["Send=1.5 ETH", "Nonce=2"]),
-        ("update", L.wire_update(CHAIN, ep, pay3, WALLET, 2, alone, SECOND),
-         L.validation_update_hash(CHAIN, account, WALLET, 2, alone, h(pay3), SECOND), True,
-         ["Action=Update, then operation", "Account change=New wallet code", "New code=" + x(SECOND), "Send=1.5 ETH", "Nonce=3"]),
-        ("order", L.wire_message(CHAIN, account, order), L.message_hash(CHAIN, account, order), True,
-         ["Action=Sign a message hash", "Warning=Content not shown", "Hash 1/2=" + x(order[:16]), "Hash 2/2=" + x(order[16:])]),
-        ("eoa", L.wire_delegated(CHAIN, ep, first, DELEGATE), L.delegated_op_hash(CHAIN, ep, first, DELEGATE), False,
-         ["Action=Operation of your EOA", "Runs the code=" + x(DELEGATE), "Setup=Stores its signers",
-          "New ECDSA key=" + x(owner), "Account=" + x(EOA), "Call=None", "Paymaster=" + x(PAYMASTER)]),
+        ("install", L.wire_install(chain, b("factory"), b("proxyHash"), 0, b("bootloader"), wallet, cfg["deadline"]),
+         L.migration_hash(chain, account, b("bootloader"), wallet, b"", cfg["deadline"]), False,
+         ["Action=Install wallet code", "Your account=" + x(account), "Account index=0", "Wallet code=" + x(wallet),
+          "Valid until=" + date(cfg["deadline"]), where]),
+        ("pay", w(ops["pay"]), h(ops["pay"]), False, ["Account=" + x(account)] + sent + [fees, where, "Nonce=0"]),
+        ("prove", L.wire_prove(chain, account, alone), L.set_signers_hash(chain, account, alone), True,
+         ["Action=Prove new signers", "Account=" + x(account), "New PQ key 1/2=" + x(pk[:20]), "New PQ key 2/2=" + x(pk[20:]), where]),
+        ("rotate", w(ops["rotate"]), h(ops["rotate"]), False,
+         ["Account=" + x(account), "Account change=New signers", "New PQ key 1/2=" + x(pk[:20]), "New PQ key 2/2=" + x(pk[20:]),
+          fees, where, "Nonce=1"]),
+        ("payAlone", w(ops["payAlone"]), h(ops["payAlone"]), True, ["Account=" + x(account)] + sent + [where, "Nonce=2"]),
+        ("update", L.wire_update(chain, ep, ops["update"], wallet, 2, alone, second),
+         L.validation_update_hash(chain, account, wallet, 2, alone, h(ops["update"]), second), True,
+         ["Action=Update, then operation", "Account change=New wallet code", "New code=" + x(second), "Account=" + x(account)]
+         + sent + [where, "Nonce=3"]),
+        ("order", L.wire_message(chain, account, order), L.message_hash(chain, account, order), True,
+         ["Action=Sign a message hash", "Warning=Content not shown", "Account=" + x(account), "Hash 1/2=" + x(order[:16]),
+          "Hash 2/2=" + x(order[16:]), where]),
     ]
+    authorization = b""
+    if cfg.get("eoa"):
+        # An EOA of lean-account's tests that delegates to the wallet (test_device_7702): its own key signs the setup.
+        authorization = k1.sign(EOA_KEY, L.sponsored_setup_hash(chain, EOA, DELEGATE, both))
+        first = dict(sender=EOA, nonce=0, initCode=L.MARKER_7702 + L.call_initialize_sponsored(both, authorization),
+                     callData=b"", accountGasLimits=U.gas_word(499_999, 250_000), preVerificationGas=450_000,
+                     gasFees=U.gas_word(10**9, 2 * 10**9), paymasterAndData=PAYMASTER + U.gas_word(100_000, 0))
+        out.append(("eoa", L.wire_delegated(chain, ep, first, DELEGATE), L.delegated_op_hash(chain, ep, first, DELEGATE), False,
+                    ["Action=Operation of your EOA", "Runs the code=" + x(DELEGATE), "Setup=Stores its signers",
+                     "New ECDSA key=" + x(owner), "Account=" + x(EOA), "Call=None", "Paymaster=" + x(PAYMASTER)]))
     return account, authorization, out
