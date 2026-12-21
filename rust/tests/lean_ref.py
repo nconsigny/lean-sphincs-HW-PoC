@@ -63,6 +63,32 @@ def validation_update_hash(chain, account, implementation, nonce, current, user_
     return typed(b"LeanAccount", chain, account, k(t + b"BL01" + bytes(28) + state + user_op_hash + k(update)))
 
 
+def sponsored_setup_hash(chain, eoa, implementation, lst):
+    """What the EOA's own key signs for its first, sponsored operation (EIP-7702)."""
+    t = k(b"Initialize4337(address implementation,Signer[] signers)Signer(address verifier,bytes key)")
+    return typed(b"LeanAccount", chain, eoa, k(t + word(implementation) + hash_signers(lst)))
+
+
+def call_initialize_sponsored(lst, authorization):
+    enc = encode_signers(lst)
+    return bytes.fromhex("de10cfd6") + word(64) + word(64 + len(enc)) + enc + _bytes(authorization)
+
+
+MARKER_7702 = bytes.fromhex("7702") + bytes(18)
+
+
+def delegated_op_hash(chain, entry_point, op, delegate):
+    """userOpHash of an EOA with an EIP-7702 delegation: the delegate in the place of the marker."""
+    from userop_ref import user_op_hash
+    assert op["initCode"][:20] == MARKER_7702
+    return user_op_hash(chain, entry_point, dict(op, initCode=delegate + op["initCode"][20:]))
+
+
+def wire_delegated(chain, entry_point, op, delegate):
+    from userop_ref import wire
+    return bytes([7]) + wire(chain, entry_point, op)[1:] + delegate
+
+
 def message_hash(chain, account, h):
     return typed(b"LeanAccount", chain, account, k(k(b"AccountMessage(bytes32 hash)") + h))
 
@@ -133,4 +159,7 @@ if __name__ == "__main__":
     assert message_hash(31337, live, k(b"order")).hex() == "77a1ac084b7869b7024a4d9446c014caeda0b09ad0bcfed1db0dff7e2b085af8"
     assert validation_update_hash(31337, live, impl, 0, both, k(b"userOpHash"), impl).hex() == \
         "3ce8bf886db42df95f552604c3a3fa072eca770deda4ed72a583ed29bd390cdd"
-    print("PASS lean_ref: the account addresses and the four digests of lean-account's contracts")
+    # An EOA that delegates (test_device_7702): what its own key signs, and its first operation's hash.
+    eoa = bytes.fromhex("328809Bc894f92807417D2dAD6b7C998c1aFdac6")
+    assert sponsored_setup_hash(31337, eoa, impl, both).hex() == "bac2ef5919c68a899377b5acab3c1afe8206ef87afdea6d6e30f9793dc461587"
+    print("PASS lean_ref: the account addresses and the five digests of lean-account's contracts")

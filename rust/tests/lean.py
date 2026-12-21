@@ -136,7 +136,28 @@ order = U.k(b"order")
 out["order"], _ = sign(L.wire_message(CHAIN, account, order), L.message_hash(CHAIN, account, order), True,
                        ["Action=Sign a message hash", "Warning=Content not shown", "Hash 1/2=" + x(order[:16]),
                         "Hash 2/2=" + x(order[16:])])
-assert call(10)[1:5] == (7).to_bytes(4, "big")
+# 7. An EOA that delegates to the wallet (EIP-7702): its first, sponsored operation stores the device's two
+#    keys as its signers, and they sign it. The EOA's own key signed the setup (in lean-account's test, which
+#    printed that signature; it is for the default phrase's keys).
+EOA = bytes.fromhex("328809Bc894f92807417D2dAD6b7C998c1aFdac6")
+DELEGATE = bytes.fromhex("c7183455a4C133Ae270771860664b6B7ec320bB1")
+PAYMASTER = bytes.fromhex("1d1499e622D69689cdf9004d05Ec547d650Ff211")
+AUTHORIZATION = bytes.fromhex(
+    "80a2a613f6586bf81be6ab02aa672a267215a2e24a05ea2519c30ce095ae883c"
+    "424e5bf4a19429524226f05f0b19c44d10a1126df956251fdfde734a7dad3dbc1b")
+first = dict(sender=EOA, nonce=0, initCode=L.MARKER_7702 + L.call_initialize_sponsored(both, AUTHORIZATION), callData=b"",
+             accountGasLimits=U.gas_word(499_999, 250_000), preVerificationGas=450_000, gasFees=U.gas_word(10**9, 2 * 10**9),
+             paymasterAndData=PAYMASTER + U.gas_word(100_000, 0))
+first_hash = L.delegated_op_hash(CHAIN, U.ENTRY_POINT_V09, first, DELEGATE)
+if "TEST_BIP39" not in os.environ:
+    assert first_hash.hex() == "de784fa615fb167267a87ae6ec3b2d71e0d0d9df79d7b5f49a5f37d9bbab45d9", first_hash.hex()
+eoa_sig, _ = sign(L.wire_delegated(CHAIN, U.ENTRY_POINT_V09, first, DELEGATE), first_hash, False,
+                  ["Action=Operation of your EOA", "Runs the code=" + x(DELEGATE), "Setup=Stores its signers",
+                   "New ECDSA key=" + x(owner), "New PQ key 1/2=" + x(pk[:20]), "Account=" + x(EOA), "Call=None",
+                   "Paymaster=" + x(PAYMASTER)])
+if os.environ.get("LEAN_FIXTURE_7702"):
+    Path(os.environ["LEAN_FIXTURE_7702"]).write_text(json.dumps({"userOpHash": x(first_hash), "signature": x(eoa_sig)}) + "\n")
+assert call(10)[1:5] == (8).to_bytes(4, "big")
 for key in ("install", "pay", "rotate", "payAlone", "update", "order"):
     out[key] = x(out[key])
 if os.environ.get("LEAN_FIXTURE"):

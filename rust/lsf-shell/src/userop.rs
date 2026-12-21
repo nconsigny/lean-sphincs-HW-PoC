@@ -126,6 +126,12 @@ impl<'a> UserOp<'a> {
 
     /// `userOpHash` as EntryPoint v0.9 computes it (EIP-712, domain "ERC4337" version "1").
     pub fn hash(&self) -> [u8; 32] {
+        self.hash_with(&keccak256(&[self.init_code]))
+    }
+
+    /// The same with `init_hash` in the place of the hash of `initCode`: for an account that is an EOA with an
+    /// EIP-7702 delegation, the EntryPoint hashes the delegate and what follows the marker.
+    pub fn hash_with(&self, init_hash: &[u8; 32]) -> [u8; 32] {
         let zeros = [0u8; 24];
         let domain = keccak256(&[
             &keccak256(&[b"EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"]),
@@ -144,7 +150,7 @@ impl<'a> UserOp<'a> {
             &zeros[..12],
             self.sender,
             self.nonce,
-            &keccak256(&[self.init_code]),
+            init_hash,
             &keccak256(&[self.call_data]),
             self.gas_limits,
             self.pre_verification_gas,
@@ -432,6 +438,7 @@ fn typed(name: &[u8], chain_id: u64, contract: &[u8; 20], struct_hash: &[u8; 32]
 // ---- the account's own calls ----
 
 const MIGRATE: [u8; 4] = [0xc3, 0xfb, 0xb6, 0xfd]; // migrate(address,bytes)
+const INITIALIZE_SPONSORED: [u8; 4] = [0xde, 0x10, 0xcf, 0xd6]; // initializeSponsored4337((address,bytes)[],bytes)
 const SET_SIGNERS: [u8; 4] = [0xd6, 0x1d, 0x75, 0x5f]; // setSigners4337((address,bytes)[],bytes[])
 const SET_SIGNERS_AND_MIGRATE: [u8; 4] = [0x9f, 0x20, 0xf0, 0xbc]; // setSignersAndMigrate4337(..,..,address,bytes)
 
@@ -568,6 +575,11 @@ impl Fields {
 
     /// The screens of the operation's fields: what it does, what it can cost, where, and its nonce.
     fn show_op(&mut self, at: &mut usize, op: &UserOp, may_be_empty: bool) -> fmt::Result {
+        self.show_op_of(at, op, may_be_empty, true)
+    }
+
+    /// `deploys`: an `initCode` that is not empty creates the account (not so for a delegated EOA).
+    fn show_op_of(&mut self, at: &mut usize, op: &UserOp, may_be_empty: bool, deploys: bool) -> fmt::Result {
         if op.entry_point != &ENTRY_POINT {
             return Err(fmt::Error);
         }
@@ -634,7 +646,7 @@ impl Fields {
         }
         let sequence: [u8; 8] = sequence.try_into().map_err(|_| fmt::Error)?;
         write!(self.pair(at, "Nonce")?, "{}", u64::from_be_bytes(sequence))?;
-        if !op.init_code.is_empty() {
+        if !op.init_code.is_empty() && deploys {
             self.pair(at, "Deploys")?.write_str("New account")?;
         }
         if let Some(paymaster) = op.paymaster.first_chunk::<20>() {
@@ -650,7 +662,9 @@ impl Fields {
     /// 2. the installation of a wallet on the account of the device's own keys: the `Migrate` digest;
     /// 3. the proof of possession of a list of signers: the `SetSigners` digest;
     /// 4. a user operation with a validation update: the `ValidationUpdate` digest;
-    /// 5. a message of an application (ERC-1271), of which only the hash is known: the `AccountMessage` digest.
+    /// 5. a message of an application (ERC-1271), of which only the hash is known: the `AccountMessage` digest;
+    /// 7. a user operation of an EOA with an EIP-7702 delegation: `userOpHash`, with the delegate in the place
+    ///    of the marker.
     ///
     /// What the review cannot show in full is refused, and leaves no text.
     pub fn request(&mut self, raw: &[u8], keys: &Keys) -> Result<(u8, [u8; 32]), u16> {
@@ -661,6 +675,7 @@ impl Fields {
             Some(3) => self.format_prove(raw, keys),
             Some(4) => self.format_update(raw, keys),
             Some(5) => self.format_message(raw, keys),
+            Some(7) => self.format_delegated(raw, keys),
             _ => Err(fmt::Error),
         };
         shown.map_err(|_| {
@@ -797,6 +812,50 @@ impl Fields {
             &keccak256(&[update]),
         ]);
         self.done(at, keys, typed(b"LeanAccount", op.chain_id, op.sender, &message))
+    }
+
+    /// 07 | the operation as in 01 | the delegate (20). The operation's `initCode` is the 20-byte marker
+    /// `7702 00..00`, alone or followed by `initializeSponsored4337(signers, authorization)`: the first
+    /// operation of the EOA, which stores its signers. The authorization is the EOA's own ECDSA signature of
+    /// that setup: the device does not check it (the account does).
+    fn format_delegated(&mut self, raw: &[u8], keys: &Keys) -> Shown {
+        let (op, mut rest) = UserOp::parse_prefix(raw, 7).ok_or(fmt::Error)?;
+        let delegate = take::<20>(&mut rest).ok_or(fmt::Error)?;
+        if !rest.is_empty() {
+            return Err(fmt::Error);
+        }
+        let (marker, setup) = op.init_code.split_first_chunk::<20>().ok_or(fmt::Error)?;
+        if marker.first_chunk::<2>() != Some(&[0x77, 0x02]) || marker.get(2..).ok_or(fmt::Error)?.iter().any(|b| *b != 0) {
+            return Err(fmt::Error);
+        }
+        let mut at = 0usize;
+        self.pair(&mut at, "Action")?.write_str("Operation of your EOA")?;
+        hex(self.pair(&mut at, "Runs the code")?, delegate)?;
+        if !setup.is_empty() {
+            // initializeSponsored4337(Signer[] signers, bytes authorization), in the one layout of its values
+            let args = setup.strip_prefix(&INITIALIZE_SPONSORED).ok_or(fmt::Error)?;
+            let (signers, len) = abi_signers(args.get(64..).ok_or(fmt::Error)?).ok_or(fmt::Error)?;
+            let after = 64usize.checked_add(len).ok_or(fmt::Error)?;
+            let auth_len = size_at(args, after).ok_or(fmt::Error)?;
+            let auth = after
+                .checked_add(32)
+                .and_then(|from| args.get(from..))
+                .and_then(|a| a.get(..auth_len))
+                .ok_or(fmt::Error)?;
+            let mut same = Same { rest: args, ok: true };
+            put_size(&mut same, 64);
+            put_size(&mut same, after);
+            put_signers(&mut same, &signers).ok_or(fmt::Error)?;
+            put_bytes(&mut same, auth);
+            if !same.ok || !same.rest.is_empty() || auth_len != 65 {
+                return Err(fmt::Error);
+            }
+            self.pair(&mut at, "Setup")?.write_str("Stores its signers")?;
+            self.show_signers(&mut at, &signers)?;
+        }
+        self.show_op_of(&mut at, &op, !setup.is_empty(), false)?;
+        let digest = op.hash_with(&keccak256(&[delegate, setup]));
+        self.done(at, keys, digest)
     }
 
     /// 05 | chain ID (8) | account (20) | the application's hash (32). The device cannot show what the hash

@@ -246,6 +246,28 @@ for n in range(60):
              L.validation_update_hash(chain, op["sender"], source, nonce, current, user_op_hash(chain, ENTRY_POINT_V09, op), update),
              ["Action=Update, then operation"] + shown + op_screens(chain, op, body, fee))
 
+# The operations of an EOA with an EIP-7702 delegation: with its setup, or after it.
+for n in range(8):
+    chain, delegate, lst = rng.choice([1, 31337]), addr(), a_list()
+    to, wei = addr(), amount()
+    setup = n % 2 == 0
+    op, fee = plain_op(b"" if setup and n % 4 == 0 else batch([(to, wei, b"")]))
+    op["initCode"] = L.MARKER_7702 + (L.call_initialize_sponsored(lst, some_bytes(65)) if setup else b"")
+    body = ["Call=None"] if not op["callData"] else ["Send=" + ether(wei), "To=0x" + to.hex()]
+    emit(L.wire_delegated(chain, ENTRY_POINT_V09, op, delegate), L.delegated_op_hash(chain, ENTRY_POINT_V09, op, delegate),
+         ["Action=Operation of your EOA", "Runs the code=0x" + delegate.hex()]
+         + (["Setup=Stores its signers"] + list_screens(lst) if setup else []) + op_screens(chain, op, body, fee))
+
+eoa_op = plain_op(batch([(addr(), 1, b"")]))[0]
+for init, why in ((L.MARKER_7702[:19] + b"\x01", "a marker with another byte set"),
+                  (L.MARKER_7702 + L.call_initialize_sponsored(a_list(), some_bytes(64)), "a setup with an authorization of 64 bytes"),
+                  (L.MARKER_7702 + L.call_initialize_sponsored([(addr(), some_bytes(20))], some_bytes(65)), "a setup with a signer of another verifier"),
+                  (L.MARKER_7702 + bytes.fromhex("de10cfd6"), "a setup cut short"),
+                  (b"", "no marker")):
+    refuse(L.wire_delegated(1, ENTRY_POINT_V09, dict(eoa_op, initCode=init), addr()), "a delegated EOA: " + why)
+refuse(L.wire_delegated(1, ENTRY_POINT_V09, dict(eoa_op, initCode=L.MARKER_7702), addr())[:-1], "a delegated EOA without its delegate")
+refuse(L.wire_delegated(1, ENTRY_POINT_V09, dict(eoa_op, initCode=L.MARKER_7702, callData=b""), addr()), "a delegated EOA: no setup and no call")
+
 # Refused.
 sender, lst, code = addr(), a_list(), addr()
 strange = [(addr(), some_bytes(20))]
