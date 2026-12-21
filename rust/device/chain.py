@@ -98,7 +98,9 @@ def config(out):
     cfg = dict(chain=chain, entryPoint=R.x(U.ENTRY_POINT_V09), factory=factory, proxyHash=R.x(proxy_hash),
                bootloader=bootloader, wallet=wallet, second=second,
                recipient=os.environ.get("RECIPIENT") or funder, deadline=int(time.time()) + 86400 * int(os.environ.get("DAYS", "7")),
-               amountWei=int(os.environ.get("AMOUNT_WEI", 10**15)), verificationGas=1_500_000, callGas=1_000_000,
+               amountWei=int(os.environ.get("AMOUNT_WEI", 10**15)),
+               # (generous: a chain that charges new state by the byte, EIP-8037, needs far more than Cancun)
+               verificationGas=3_000_000, callGas=3_000_000,
                preVerificationGas=150_000, maxFee=int(os.environ.get("MAX_FEE", 10**9)), priorityFee=0, eoa=False)
     if not cfg["recipient"]:
         raise SystemExit("RECIPIENT or KEYSTORE must be set")
@@ -116,7 +118,7 @@ def second(frame_helper):
     salt = U.word(1)
     address = R.x(U.k(b"\xff" + bytes.fromhex(deployer[2:]) + salt + U.k(init))[12:])
     if cast("code", address) in ("", "0x"):
-        out = json.loads(cast("send", deployer, R.x(salt + init), "--gas-limit", "12000000", send=True))
+        out = json.loads(cast("send", deployer, R.x(salt + init), "--gas-limit", "45000000", send=True))
         print(f"  deployed: tx {out['transactionHash']} gas {int(out['gasUsed'], 16):,}", file=sys.stderr)
     if cast("code", address) in ("", "0x"):
         raise SystemExit("the second wallet was not deployed")
@@ -146,7 +148,7 @@ def submit(path):
 
     def run_op(name, signature):
         before, n = balance(recipient), nonce()
-        send(name, ep, handle, op_tuple(ops[name], signature), funder, gas=6_000_000)
+        send(name, ep, handle, op_tuple(ops[name], signature), funder, gas=14_000_000)
         if nonce() != n + 1:
             raise SystemExit(f"{name}: the account's nonce did not move: the operation was not run")
         return balance(recipient) - before
@@ -156,16 +158,17 @@ def submit(path):
         raise SystemExit("the account already exists: this fixture was submitted before, or the keys were used")
     # 1. The installation, relayed: the proxy is made, its signers stored, the wallet installed.
     send("install", factory, "createAndMigrateWithSig((address,bytes)[],uint256,address,bytes,uint256,bytes)",
-         tuple_list(both), "0", cfg["wallet"], "0x", str(cfg["deadline"]), f["install"], gas=8_000_000)
+         tuple_list(both), "0", cfg["wallet"], "0x", str(cfg["deadline"]), f["install"], gas=20_000_000)
     slot = cast("storage", account, IMPLEMENTATION_SLOT)
     assert slot[-40:].lower() == cfg["wallet"][2:].lower(), "the wallet code after the installation"
     assert R.x(owner) in signers() and R.x(pk) in signers()
-    send("fund the account", account, None, value=4 * cfg["amountWei"] + 4 * 2_650_000 * cfg["maxFee"])
+    per_op = (cfg["verificationGas"] + cfg["callGas"] + cfg["preVerificationGas"]) * cfg["maxFee"]
+    send("fund the account", account, None, value=4 * cfg["amountWei"] + 4 * per_op, gas=400_000)
     # 2. A payment by both keys.
     got = run_op("pay", f["pay"])
     print(f"  the recipient's balance moved by {got} wei (the payment is {cfg['amountWei']}; it also pays or is paid gas if it is the relay)")
     # 3. The list without ECDSA: proved, then adopted by the account.
-    send("prove", account, "proveSigners4337((address,bytes)[],bytes[])", tuple_list(alone), f"[{f['prove']}]", gas=3_000_000)
+    send("prove", account, "proveSigners4337((address,bytes)[],bytes[])", tuple_list(alone), f"[{f['prove']}]", gas=10_000_000)
     run_op("rotate", f["rotate"])
     assert R.x(owner) not in signers() and R.x(pk) in signers(), "the signers after the change"
     # 4. A payment by leanSPHINCS alone.

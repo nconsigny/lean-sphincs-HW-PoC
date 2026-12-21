@@ -1,0 +1,18 @@
+{
+ "chain": 705632405,
+ "entryPoint": "0x433709009b8330fda32311df1c2afa402ed8d009",
+ "factory": "0xA1B8052318C2f386FC9262b4bb24848cB7f2c92A",
+ "proxyHash": "0x72ac2f63f688db6c0f41e62c1ac885bfba04a113190321aa2a8a203e121ea3cc",
+ "bootloader": "0x8B2DDc992abBd4bAD9CC44ba742E78DB584425bF",
+ "wallet": "0x69fCD6B7a0489440A28132612815d0e1502F46d8",
+ "second": "0x0de691f3fdd9383c71a583d7d24edf06fd7a4572",
+ "recipient": "0xbB54c381df9a31256e77bb12231BEAc373fbf470",
+ "deadline": 1798466029,
+ "amountWei": 1000000000000000,
+ "verificationGas": 3000000,
+ "callGas": 3000000,
+ "preVerificationGas": 150000,
+ "maxFee": 1000000000,
+ "priorityFee": 0,
+ "eoa": false
+}

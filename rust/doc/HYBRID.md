@@ -251,3 +251,34 @@ checked today.
 
 Not done: the installation by native claims, `initData`, the first frame transaction of a fresh account,
 other verifiers than lean-account's two defaults, `requireUpdateSuccess()` in a batch.
+
+## 11. On a live chain: hegota-devnet-0 (2026-12-21)
+
+hegota-devnet-0 (chain 705632405) has an EntryPoint v0.9, so the ERC-4337 path of section 9 runs there. Its
+frame transactions verify the older leanSPHINCS (36-byte keys) under an older revision of EIP-8141, so
+section 10's frame transaction cannot be tried on it.
+
+lean-account at `c7b41de`, deployed with its own `script/Deploy.s.sol` (with `--gas-estimate-multiplier 1000`:
+the chain charges new code by the byte, EIP-8037):
+
+| Contract | Address |
+|---|---|
+| EcdsaVerifier | `0xA4D8b5E9518Aa5969b713bc2d2F61aFA72857C7c` |
+| LeanSphincs | `0x3ba4F7B769d0853595Ac8F87dAAe56108693C91f` |
+| LeanSphincsVerifier | `0x8B65d154C18d2C7c6657D96aD402AEB2f4F79091` |
+| Frame helper | `0xB9a833174ae41396dA27837A7204ABf21F3161Ca` |
+| UniversalAccountFactory | `0xA1B8052318C2f386FC9262b4bb24848cB7f2c92A` |
+| LeanAccount (the bootloader) | `0x8B2DDc992abBd4bAD9CC44ba742E78DB584425bF` |
+| LeanAccountWith4337 | `0x69fCD6B7a0489440A28132612815d0e1502F46d8` |
+| A second LeanAccountWith4337 (`device/chain.py second`) | `0x0de691f3fdd9383c71a583d7d24edf06fd7a4572` |
+
+The two verifiers are at the addresses the app shows signers for. `device/chain.py` writes the configuration
+(`results/device/hegota-config.json`), `device/session.py --life --config` signs for it, and `chain.py
+submit` sends the transactions.
+
+With the emulator's keys (`results/device/hegota-emulator-fixture.json`), account
+`0xf59e3c150a0ae1e0c93e93a0d19233505e902e81`: installed by relay (tx `0x266e1efc...5447328`), a payment by
+both keys (`0x48b9ce4a...7c2b5739`), the list without ECDSA proved (`0xb2305982...4b801c61`) and adopted
+(`0x51babd5f...f9e9bf3a`), a payment by leanSPHINCS alone (`0xbd28dd36...8db99630`), other wallet code in a
+validation update (`0x28f59705...99ea3c57`), and `isValidSignature` answers `0x1626ba7e`. An operation used
+about 0.5 to 0.6 million gas there.
