@@ -7,8 +7,8 @@ the k1 key comes from a hardened derivation under a master key string of its own
 operation comes first, the frame transaction later.
 
 **Shown to work:** a user operation signed by the app in the emulator passes that repository's own
-contracts. Its EntryPoint v0.9 runs the operation of a default account made of the app's two keys, and the
-payment goes through (`tests/hybrid.py` writes the fixture; `test/Device.t.sol`, kept in a scratch copy of
+contracts, for a default account made of the app's two keys and for an account of its leanSPHINCS key
+alone. The EntryPoint v0.9 runs the operation and the payment goes through (`tests/hybrid.py` writes the fixture; `test/Device.t.sol`, kept in a scratch copy of
 that repository, runs it).
 
 ## Open points, with the default this design takes
@@ -146,6 +146,8 @@ which the host then reads in chunks as today.
 | The k1 key: derivation under `leanSPHINCS k1 seed`, the scalar check, the three derivations pairwise different | In (`shim/lsf_platform.c`); the address equals the test's own derivation |
 | `0B`: the k1 owner address | In. Not shown on the device yet (P1 = 1 is refused) |
 | `0C`: a user operation in chunks, one review, both signatures | In |
+| `0C` for an account with leanSPHINCS alone (no ECDSA signer) | In: P2 of the last chunk is `01` (it is `00` for both signers). The review says "Signed by: leanSPHINCS" or "Signed by: ECDSA + leanSPHINCS"; the answer is `userOpHash (32) | 1a74`, and the account's `signature` is `1a74 | leanSPHINCS signature`. The two kinds can be signed in any order: they use the same leanSPHINCS key and counter |
+| The progress bar (`src/platform.rs`, `progress_bar`) | On every review in which leanSPHINCS signs: `06`, and `0C` in either kind |
 | The hash | In (`lsf-shell/src/userop.rs`), equal to the EntryPoint's on lean-account's own test operation and on 160 generated ones |
 | The message leanSPHINCS signs | The hash then eight zero bytes: what lean-account's verifier checks |
 | The call data | lean-account executes ERC-7821 batches: `execute(bytes32 mode, bytes executionData)` in the atomic batch mode, with `abi.encode((address,uint256,bytes)[])`. Up to four calls, each a payment or an ERC-20 `transfer`, in the one layout a standard encoder writes |

@@ -129,14 +129,15 @@ class Model:
             self.sig = False
             if p1 == 0:
                 self.reset_rxop()
-            if p1 != self.nextop or p1 == 255 or p2 not in (0, 128) or (p1 == 254 and p2 != 0):
+            # P2 of the last chunk: 00 an account of both signers, 01 of leanSPHINCS alone.
+            if p1 != self.nextop or p1 == 255 or p2 not in (0, 1, 128) or (p1 == 254 and p2 == 128):
                 self.reset_rxop()
                 return 0x6A86, b"", None
-            if len(self.rxop) + len(data) > MAX_OP or (p2 and not data):
+            if len(self.rxop) + len(data) > MAX_OP or (p2 == 128 and not data):
                 self.reset_rxop()
                 return 0x6A87, b"", None
             self.rxop += data
-            if p2:
+            if p2 == 128:
                 self.nextop = p1 + 1
                 return 0x9000, b"", None
             whole, self.rxop, self.nextop = self.rxop, b"", 0
@@ -224,7 +225,7 @@ def random_command():
     kind = rng.randrange(22 if pr90 else 20)
     if kind >= 20:  # a chunk of a user operation, mostly the one that is expected
         p1 = m.nextop if rng.randrange(8) else rng.choice([0, 1, 254, 255, rng.randrange(256)])
-        p2 = rng.choice([0, 128, 128, 128, 1, rng.randrange(256)])
+        p2 = rng.choice([0, 128, 128, 128, 1, 2, rng.randrange(256)])
         n = rng.choice([0, 1, 177, 240, 255, rng.randrange(256)])
         return 0xE0, 12, p1, p2, bytes(rng.randrange(256) for _ in range(n))
     cla = 0xE0 if rng.randrange(12) else rng.randrange(256)
@@ -268,7 +269,7 @@ def step(count):
         for i, chunk in enumerate(chunks[:-1]):
             assert m.expect(0xE0, 12, i, 128, chunk)[0] == 0x9000
             assert raw(apdu(0xE0, 12, i, 128, chunk)) == (b"", 0x9000)
-        cla, ins, p1, p2, data = 0xE0, 12, len(chunks) - 1, 0, chunks[-1]
+        cla, ins, p1, p2, data = 0xE0, 12, len(chunks) - 1, rng.randrange(2), chunks[-1]
     else:
         cla, ins, p1, p2, data = random_command()
     want_sw, want_data, screen = m.expect(cla, ins, p1, p2, data)

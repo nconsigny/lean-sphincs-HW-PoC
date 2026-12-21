@@ -42,6 +42,9 @@ struct App {
     ecdsa: Option<[u8; 65]>,
     #[cfg(pr90)]
     hybrid: bool,
+    /// The review is of a user operation (INS 0C), with both signers or with leanSPHINCS alone.
+    #[cfg(pr90)]
+    operation: bool,
 }
 
 impl App {
@@ -58,6 +61,7 @@ impl App {
             }
             self.ecdsa = None;
             self.hybrid = false;
+            self.operation = false;
         }
         self.bucket = 0;
         self.op = Op::Idle;
@@ -174,11 +178,15 @@ impl App {
                 // A user operation of a hybrid account: the same review and the same engine as INS 06; the
                 // message is the operation's hash and eight zero bytes, and the approval also signs the hash
                 // with the ECDSA key.
+                // P2 of the last chunk says which signers the account has: 00 the ECDSA key and leanSPHINCS,
+                // 01 leanSPHINCS alone (80, as for INS 06, on every chunk before the last).
                 hw::abort();
-                let Some(raw) = self.rxop.push(h.p1, h.p2, data)? else {
+                let hybrid = h.p2 != 1;
+                let flag = if h.p2 == 1 { 0 } else { h.p2 };
+                let Some(raw) = self.rxop.push(h.p1, flag, data)? else {
                     return Ok(Some(0));
                 };
-                let (m, n) = hw::user_op(raw)?;
+                let (m, n) = hw::user_op(raw, hybrid)?;
                 self.rxop.clear();
                 if hw::key_state()? != 2 {
                     return Err(0xb007);
@@ -186,7 +194,8 @@ impl App {
                 self.message = m;
                 self.check = m.map(|b| !b);
                 hw::show_review(n, self.preparing(), true)?;
-                self.hybrid = true;
+                self.hybrid = hybrid;
+                self.operation = true;
                 self.op = Op::Deferred;
                 return Ok(None);
             }
@@ -338,6 +347,14 @@ impl App {
                         self.finish(comm, SUCCESS, &out);
                         out.zeroize();
                     }
+                    #[cfg(pr90)]
+                    hw::OK if hw::released() && self.operation => {
+                        // An account with leanSPHINCS alone: the operation's hash, the signature's length.
+                        let mut out = [0; 32 + 2];
+                        out[..32].copy_from_slice(&self.message[..32]);
+                        out[32..].copy_from_slice(&(SIG as u16).to_be_bytes());
+                        self.finish(comm, SUCCESS, &out);
+                    }
                     hw::OK if hw::released() => {
                         let mut out = [0; MSG + 2];
                         out[..MSG].copy_from_slice(&self.message);
@@ -372,6 +389,8 @@ extern "C" fn app_body() {
         ecdsa: None,
         #[cfg(pr90)]
         hybrid: false,
+        #[cfg(pr90)]
+        operation: false,
     };
     loop {
         let tick = match comm.next_event() {

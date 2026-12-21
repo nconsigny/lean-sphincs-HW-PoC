@@ -248,12 +248,12 @@ def hybrid(dev, out_dir):
     raw = U.wire(chain, U.ENTRY_POINT_V09, op)
     h = U.user_op_hash(chain, U.ENTRY_POINT_V09, op)
 
-    def send():
+    def send(alone=False):
         chunks = [raw[k:k + 240] for k in range(0, len(raw), 240)]
         for k, chunk in enumerate(chunks[:-1]):
             call(dev, 12, k, 128, chunk)
         t = time.monotonic()
-        dev.send(12, len(chunks) - 1, 0, chunks[-1])
+        dev.send(12, len(chunks) - 1, 1 if alone else 0, chunks[-1])
         early = dev.recv(0.5)
         if early is not None:
             record("user operation", answered_early=f"{early[1]:04X}", data=early[0].hex())
@@ -261,7 +261,8 @@ def hybrid(dev, out_dir):
         return t
 
     shown = ('the review ("Review operation of your account") shows Account 0x1d14..f211, Send 1.5 ETH, '
-             "To 0x0062..42c5, Max fees 0.0053 ETH, Chain ID 31337, Nonce 0, then Signature")
+             'To 0x0062..42c5, Max fees 0.0053 ETH, Chain ID 31337, Nonce 0, Signed by "ECDSA + leanSPHINCS", '
+             "then Signature")
     # A rejection first.
     send()
     dev.user(shown + ': check them, then go to "Reject transaction" and press both buttons', "Reject transaction")
@@ -298,10 +299,26 @@ def hybrid(dev, out_dir):
     if results[0] != results[1]:
         raise Stop("the same operation gave two different pairs of signatures")
     ecdsa, sig = results[0]
-    fixture = out_dir / "hybrid-fixture.json"
+    # The same operation for an account with leanSPHINCS alone.
+    t_send = send(alone=True)
+    t_ok = dev.user('the same review, but Signed by says "leanSPHINCS" alone: check that line, then go to '
+                    '"Sign transaction" and press both buttons', "Sign transaction")
+    answer = dev.recv(240)
+    t_end = time.monotonic()
+    if answer != (h + ref.SIG.to_bytes(2, "big"), 0x9000):
+        raise Stop("the approval for leanSPHINCS alone was answered "
+                   + ("nothing" if answer is None else f"{answer[1]:04X} with {len(answer[0])} bytes"))
+    if b"".join(call(dev, 8, k) for k in range(CHUNKS)) != sig:
+        raise Stop("leanSPHINCS alone gave another signature for the same hash")
+    record("user operation, leanSPHINCS alone", send_to_answer_s=round(t_end - t_send, 1),
+           approval_to_answer_s=round(t_end - t_ok, 1), counter=info(dev)["count"], no_ecdsa_in_answer=True,
+           leansphincs_verified=True)
+    # One file a run, and the emulator's apart: a rehearsal never replaces what a device signed.
+    fixture = out_dir / (("emulator-" if dev.emulator else "") + "hybrid-fixture-" + time.strftime("%Y%m%d-%H%M%S") + ".json")
     fixture.write_text(json.dumps({
         "owner": "0x" + owner.hex(), "publicKey": "0x" + pk.hex(), "userOpHash": "0x" + h.hex(),
-        "signature": "0x" + (b"\x00\x41" + ecdsa + ref.SIG.to_bytes(2, "big") + sig).hex()}) + "\n")
+        "signature": "0x" + (b"\x00\x41" + ecdsa + ref.SIG.to_bytes(2, "big") + sig).hex(),
+        "signatureAlone": "0x" + (ref.SIG.to_bytes(2, "big") + sig).hex()}) + "\n")
     record("done", fixture=str(fixture), counter=info(dev)["count"])
 
 

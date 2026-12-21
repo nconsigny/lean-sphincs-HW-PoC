@@ -268,15 +268,18 @@ impl Fields {
     /// Fills the screens for `raw` and gives their number and the operation's hash. An operation the review
     /// cannot show in full is refused: another EntryPoint, a nonce key, an EIP-7702 initCode, a paymaster
     /// signature, call data that is not a batch of plain payments and ERC-20 transfers.
-    pub fn user_op(&mut self, raw: &[u8]) -> Result<(u8, [u8; 32]), u16> {
+    ///
+    /// `hybrid` says which signers the account has, and so which signatures the approval gives: the ECDSA
+    /// key and leanSPHINCS, or leanSPHINCS alone. The review says it ("Signed by").
+    pub fn user_op(&mut self, raw: &[u8], hybrid: bool) -> Result<(u8, [u8; 32]), u16> {
         self.clear();
-        self.format_user_op(raw).map_err(|_| {
+        self.format_user_op(raw, hybrid).map_err(|_| {
             self.clear();
             INVALID
         })
     }
 
-    fn format_user_op(&mut self, raw: &[u8]) -> Result<(u8, [u8; 32]), fmt::Error> {
+    fn format_user_op(&mut self, raw: &[u8], hybrid: bool) -> Result<(u8, [u8; 32]), fmt::Error> {
         let op = UserOp::parse(raw).ok_or(fmt::Error)?;
         let mut at = 0usize;
         if op.entry_point != &ENTRY_POINT || op.init_code.starts_with(&[0x77, 0x02]) {
@@ -338,6 +341,11 @@ impl Fields {
         if let Some(paymaster) = op.paymaster.first_chunk::<20>() {
             hex(self.pair(&mut at, "Paymaster")?, paymaster)?;
         }
+        self.pair(&mut at, "Signed by")?.write_str(if hybrid {
+            "ECDSA + leanSPHINCS"
+        } else {
+            "leanSPHINCS"
+        })?;
         Ok((u8::try_from(at).map_err(|_| fmt::Error)?, op.hash()))
     }
 }

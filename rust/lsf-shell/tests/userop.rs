@@ -42,17 +42,19 @@ fn keccak_known_answers() {
 fn vectors() {
     let mut f = Fields::empty();
     let (mut accepted, mut refused) = (0, 0);
-    for line in include_str!("userop_vectors.txt").lines() {
+    for (i, line) in include_str!("userop_vectors.txt").lines().enumerate() {
+        // The vectors alternate the two kinds of account; the generator writes the "Signed by" line to match.
+        let hybrid = i % 2 == 0;
         let mut parts = line.splitn(3, ' ');
         let raw = unhex(parts.next().unwrap());
         let second = parts.next().unwrap();
         let rest = parts.next().unwrap();
         if second == "REFUSED" {
-            assert_eq!(f.user_op(&raw), Err(INVALID), "accepted: {rest}");
+            assert_eq!(f.user_op(&raw, hybrid), Err(INVALID), "accepted: {rest}");
             assert!(blank(&f), "a refused operation left text: {rest}");
             refused += 1;
         } else {
-            let (n, hash) = f.user_op(&raw).unwrap_or_else(|_| panic!("refused: {rest}"));
+            let (n, hash) = f.user_op(&raw, hybrid).unwrap_or_else(|_| panic!("refused: {rest}"));
             assert_eq!(hash.to_vec(), unhex(second), "{rest}");
             assert_eq!(screens(&f, usize::from(n)), rest);
             accepted += 1;
@@ -84,12 +86,16 @@ fn mutated_operations() {
     let (mut same_screens, mut other, mut refused) = (0usize, 0usize, 0usize);
     for line in include_str!("userop_vectors.txt").lines().filter(|l| !l.contains(" REFUSED ")).step_by(4) {
         let raw = unhex(line.split(' ').next().unwrap());
-        let (n, hash) = f.user_op(&raw).unwrap();
+        let hybrid = true;
+        let (n, hash) = f.user_op(&raw, hybrid).unwrap();
         let shown = screens(&f, usize::from(n));
+        // The same operation for the other kind of account: the same hash, another "Signed by".
+        let (k, h) = g.user_op(&raw, false).unwrap();
+        assert!(h == hash && k == n && screens(&g, usize::from(k)) != shown);
         for bit in 0..raw.len() * 8 {
             let mut m = raw.clone();
             m[bit / 8] ^= 1 << (bit % 8);
-            match g.user_op(&m) {
+            match g.user_op(&m, true) {
                 Err(e) => {
                     assert_eq!(e, INVALID);
                     assert!(blank(&g));
@@ -119,7 +125,7 @@ fn mutated_operations() {
                     m.insert(at, r.next() as u8);
                 }
             }
-            if let Ok((_, h)) = g.user_op(&m) {
+            if let Ok((_, h)) = g.user_op(&m, true) {
                 assert_ne!(h, hash);
             }
         }
@@ -138,7 +144,8 @@ fn random_bytes() {
         if len > 0 && r.below(2) == 0 {
             raw[0] = 1;
         }
-        if f.user_op(&raw).is_err() {
+        let hybrid = r.below(2) == 0;
+        if f.user_op(&raw, hybrid).is_err() {
             assert!(blank(&f));
         }
     }

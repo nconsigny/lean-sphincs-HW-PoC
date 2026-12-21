@@ -73,6 +73,8 @@ lines = []
 
 
 def accept(chain, op, screens):
+    # The accounts alternate, line by line: both signers, then leanSPHINCS alone.
+    screens = screens + ["Signed by=" + ("ECDSA + leanSPHINCS" if len(lines) % 2 == 0 else "leanSPHINCS")]
     lines.append(f"{wire(chain, ENTRY_POINT_V09, op).hex()} {user_op_hash(chain, ENTRY_POINT_V09, op).hex()} " + "|".join(screens))
 
 

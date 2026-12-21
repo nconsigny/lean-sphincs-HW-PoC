@@ -530,9 +530,9 @@ pub fn k1_sign(hash: &[u8; 32]) -> Result<[u8; 65], u16> {
 /// A user operation: its screens, and the 40-byte message leanSPHINCS signs for it, the operation's hash
 /// followed by eight zero bytes.
 #[cfg(pr90)]
-pub fn user_op(raw: &[u8]) -> Result<([u8; MSG], u8), u16> {
+pub fn user_op(raw: &[u8], hybrid: bool) -> Result<([u8; MSG], u8), u16> {
     // SAFETY: no review is active. The fields outlive the review.
-    let (n, hash) = unsafe { (*ui()).fields.user_op(raw)? };
+    let (n, hash) = unsafe { (*ui()).fields.user_op(raw, hybrid)? };
     let mut m = [0; MSG];
     m[..32].copy_from_slice(&hash);
     Ok((m, n))

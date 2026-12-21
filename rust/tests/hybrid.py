@@ -92,12 +92,13 @@ def call(ins, *args, sw=0x9000, **kw):
     return data
 
 
-def send_op(raw):
-    """The operation in chunks of 240 bytes. The answer to the last one, or None when a review opens."""
+def send_op(raw, alone=False):
+    """The operation in chunks of 240 bytes, for an account of both signers or of leanSPHINCS alone (P2 of
+    the last chunk). The answer to the last one, or None when a review opens."""
     chunks = [raw[i:i + 240] for i in range(0, len(raw), 240)]
     for i, chunk in enumerate(chunks[:-1]):
         call(12, i, 128, chunk)
-    d.send(12, len(chunks) - 1, 0, chunks[-1])
+    d.send(12, len(chunks) - 1, 1 if alone else 0, chunks[-1])
     return d.recv(0.3)
 
 
@@ -164,7 +165,7 @@ shown = pages()
 print(shown)
 flat = "".join(shown).replace(" | ", "")
 for want in ("Account0x" + SENDER.hex(), "Send1.5 ETH", "To0x" + RECIPIENT.hex(),
-             "Max fees0.0053 ETH", "Chain ID31337", "Nonce0", "Signature"):
+             "Max fees0.0053 ETH", "Chain ID31337", "Nonce0", "Signed byECDSA + leanSPHINCS", "Signature"):
     assert want in flat, (want, flat)
 d.press("right", settle=0.3)
 assert "Reject" in d.screen(), d.screen()
@@ -204,10 +205,24 @@ d.walk_to("Sign transaction", settle=0.3)
 d.press("both", settle=0.3)
 again, _ = d.ticks_until_answer(limit=300)
 assert again == answer
+# The same operation for an account with leanSPHINCS alone: the review says so, the answer has no ECDSA
+# signature, and the leanSPHINCS signature is the same (the message is the same hash).
+assert send_op(raw, alone=True) is None
+d.wait_screen(lambda s: "Review operation" in s)
+shown = pages()
+assert "Signed byleanSPHINCS" in "".join(shown).replace(" | ", "") and "ECDSA" not in "".join(shown), shown
+d.press("both", settle=0.3)
+alone, _ = d.ticks_until_answer(limit=300)
+assert alone == (h + SIG.to_bytes(2, "big"), 0x9000), alone
+d.tick(35)
+assert b"".join(call(8, i) for i in range((SIG + 239) // 240)) == sig
+assert call(10)[1:5] == (3).to_bytes(4, "big")
+call(12, 0, 2, raw[:240], sw=0x6A86)
 fixture = os.environ.get("HYBRID_FIXTURE")
 if fixture:
     Path(fixture).write_text(json.dumps({
         "owner": "0x" + owner.hex(), "publicKey": "0x" + expected_pk.hex(), "userOpHash": "0x" + h.hex(),
-        "signature": "0x" + (b"\x00\x41" + ecdsa + SIG.to_bytes(2, "big") + sig).hex()}) + "\n")
+        "signature": "0x" + (b"\x00\x41" + ecdsa + SIG.to_bytes(2, "big") + sig).hex(),
+        "signatureAlone": "0x" + (SIG.to_bytes(2, "big") + sig).hex()}) + "\n")
     print("fixture written:", fixture)
 print("PASS hybrid", sys.argv[1], "owner 0x" + owner.hex())
