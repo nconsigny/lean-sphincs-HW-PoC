@@ -141,9 +141,11 @@ class Model:
                 self.nextop = p1 + 1
                 return 0x9000, b"", None
             whole, self.rxop, self.nextop = self.rxop, b"", 0
+            if not self.key:
+                return 0xB007, b"", None  # a request is read with the device's keys: no key, no reading
             if whole not in self.operations:
                 return 0x6A80, b"", None
-            return (None, None, "review") if self.key else (0xB007, b"", None)
+            return None, None, "review"
         if ins != 6:
             if ins not in (3, 4, 5, 8, 9, 10) and not (pr90 and ins == 11):
                 return 0x6D00, b"", None

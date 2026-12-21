@@ -1,7 +1,7 @@
 //! The user-operation parser against vectors worked out independently (rust/tests/gen_userop_vectors.py and
 //! userop_ref.py, the latter checked against lean-account's contracts), and on random and mutated input.
 
-use lsf_shell::userop::{keccak256, MAX_OP};
+use lsf_shell::userop::{keccak256, Keys, MAX_OP};
 use lsf_shell::{Fields, INVALID, PAIRS};
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -20,6 +20,20 @@ fn screens(f: &Fields, n: usize) -> String {
         assert!(f.labels[i].0.iter().all(|b| *b == 0) && f.values[i].0.iter().all(|b| *b == 0));
     }
     (0..n).map(|i| format!("{}={}", text(&f.labels[i].0), text(&f.values[i].0))).collect::<Vec<_>>().join("|")
+}
+
+/// The keys the app is given here (rust/tests/gen_userop_vectors.py has the same): an ECDSA owner address
+/// and a leanSPHINCS public key; an account of both, or of leanSPHINCS alone.
+const OWNER: [u8; 20] = [
+    0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, 0xB0, 0xB1,
+    0xB2, 0xB3,
+];
+fn public_key() -> [u8; 40] {
+    core::array::from_fn(|i| 0x10 + i as u8)
+}
+fn request(f: &mut Fields, raw: &[u8], hybrid: bool) -> Result<(u8, [u8; 32]), u16> {
+    let pk = public_key();
+    f.request(raw, &Keys { owner: hybrid.then_some(&OWNER), public_key: &pk })
 }
 
 fn blank(f: &Fields) -> bool {
@@ -50,17 +64,17 @@ fn vectors() {
         let second = parts.next().unwrap();
         let rest = parts.next().unwrap();
         if second == "REFUSED" {
-            assert_eq!(f.user_op(&raw, hybrid), Err(INVALID), "accepted: {rest}");
+            assert_eq!(request(&mut f, &raw, hybrid), Err(INVALID), "accepted: {rest}");
             assert!(blank(&f), "a refused operation left text: {rest}");
             refused += 1;
         } else {
-            let (n, hash) = f.user_op(&raw, hybrid).unwrap_or_else(|_| panic!("refused: {rest}"));
+            let (n, hash) = request(&mut f, &raw, hybrid).unwrap_or_else(|_| panic!("refused: {rest}"));
             assert_eq!(hash.to_vec(), unhex(second), "{rest}");
             assert_eq!(screens(&f, usize::from(n)), rest);
             accepted += 1;
         }
     }
-    assert!(accepted >= 160 && refused >= 40);
+    assert!(accepted >= 220 && refused >= 60);
 }
 
 struct Rng(u64);
@@ -87,15 +101,17 @@ fn mutated_operations() {
     for line in include_str!("userop_vectors.txt").lines().filter(|l| !l.contains(" REFUSED ")).step_by(4) {
         let raw = unhex(line.split(' ').next().unwrap());
         let hybrid = true;
-        let (n, hash) = f.user_op(&raw, hybrid).unwrap();
+        let (n, hash) = request(&mut f, &raw, hybrid).unwrap();
         let shown = screens(&f, usize::from(n));
         // The same operation for the other kind of account: the same hash, another "Signed by".
-        let (k, h) = g.user_op(&raw, false).unwrap();
-        assert!(h == hash && k == n && screens(&g, usize::from(k)) != shown);
+        let (k, h) = request(&mut g, &raw, false).unwrap();
+        assert!(k == n && screens(&g, usize::from(k)) != shown);
+        // (An installation is of the account of the keys: other keys, another account and another digest.)
+        assert_eq!(h == hash, raw[0] != 2);
         for bit in 0..raw.len() * 8 {
             let mut m = raw.clone();
             m[bit / 8] ^= 1 << (bit % 8);
-            match g.user_op(&m, true) {
+            match request(&mut g, &m, true) {
                 Err(e) => {
                     assert_eq!(e, INVALID);
                     assert!(blank(&g));
@@ -125,7 +141,7 @@ fn mutated_operations() {
                     m.insert(at, r.next() as u8);
                 }
             }
-            if let Ok((_, h)) = g.user_op(&m, true) {
+            if let Ok((_, h)) = request(&mut g, &m, true) {
                 assert_ne!(h, hash);
             }
         }
@@ -145,7 +161,7 @@ fn random_bytes() {
             raw[0] = 1;
         }
         let hybrid = r.below(2) == 0;
-        if f.user_op(&raw, hybrid).is_err() {
+        if request(&mut f, &raw, hybrid).is_err() {
             assert!(blank(&f));
         }
     }

@@ -169,3 +169,47 @@ Tests: `lsf-shell/tests/userop.rs` (vectors worked out by `tests/gen_userop_vect
 change of accepted operations, random bytes), `tests/hybrid.py` in the emulator, the two commands in
 `tests/apdu_fuzz.py`. Not done: a device session, the touch devices' review of an operation beyond the
 random-APDU test, the validation-update signature (`BL01`), ERC-1271 messages, installation digests.
+
+## 9. The other requests of a lean-account (2026-12-21)
+
+`0C` takes five kinds of request, told apart by the first byte of what is sent. Each has one review and
+gives the 32-byte digest, signed by ECDSA (when the account has both signers) and by leanSPHINCS over the
+digest and eight zero bytes. The device computes every digest from the fields; it never signs a digest it
+is given.
+
+| First byte | Request | What follows | Digest |
+|---|---|---|---|
+| `01` | A user operation | Section 8 | `userOpHash` |
+| `02` | The installation of a wallet | chain ID (8), factory (20), the proxy's init code hash (32), the account's index (32), bootloader (20), wallet code (20), deadline (8) | `Migrate`, domain "Bootloader" |
+| `03` | The proof of possession of a list of signers | chain ID (8), account (20), the list | `SetSigners`, domain "LeanAccount" |
+| `04` | A user operation with a validation update (`BL01`) | the operation as in `01`, the wallet code in use (20), the update nonce (8), the current list, the update after its length (2) | `ValidationUpdate`, domain "LeanAccount" |
+| `05` | A message of an application (ERC-1271) | chain ID (8), account (20), the application's hash (32) | `AccountMessage`, domain "LeanAccount" |
+
+A list is its count on one byte, then for each signer the verifier (20), the key's length on one byte, the
+key.
+
+- **The installation is of the device's own account.** The account is not sent. The device takes its two
+  keys (or leanSPHINCS alone) under lean-account's two default verifiers as the initial signers, and works
+  out the CREATE2 address the factory gives them at that index. The review shows it as "Your account", and
+  the digest is of that account. The factory and the proxy's hash come from the host: with others the
+  address is another, and a signature for it opens nothing else.
+- **The account's own calls** in a user operation: `setSigners4337(next, [])` as a call of the account to
+  itself inside a batch; `migrate(target, "")` and `setSignersAndMigrate4337(next, [], target, "")` as the
+  whole call data. The review shows "Account change" and then the new signers (an ECDSA key as its address,
+  a leanSPHINCS key in two halves) and the new code. The bytes must be the one encoding of what is shown.
+- **Proofs are never inline.** A list is proved beforehand (`03`, then `proveSigners4337` by anyone) and
+  adopted with an empty proof array: an inline leanSPHINCS proof would not fit the 2,048 bytes, nor the
+  mempool's limit.
+- **Only lean-account's two default verifiers** (`DefaultVerifiers.sol` at `c7b41de`) can be shown as
+  signers. A list with another verifier is refused. No setup data (`initData`) is accepted.
+- **A message is signed blind**: the review says "Sign a message hash" and "Content not shown", and shows
+  the hash in two halves.
+- A validation update with no call (`callData` empty) shows "Call: None".
+
+**Shown to work** (`tests/lean.py`, then `test/Device.t.sol`, `DeviceLifeTest`, with `forge test
+--isolate` in a scratch copy of that repository): the account of the app's two keys, at the address the
+app computed, is installed by a relay with the app's signatures, pays, proves and adopts a list without
+ECDSA, pays with leanSPHINCS alone, changes its wallet code in a validation update, and has an ERC-1271
+message accepted. Every step runs through that repository's contracts.
+
+Not done: frame transactions, EIP-7702 operations, the installation by native claims, `initData`.

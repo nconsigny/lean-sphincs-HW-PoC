@@ -527,12 +527,21 @@ pub fn k1_sign(hash: &[u8; 32]) -> Result<[u8; 65], u16> {
     }
     Ok(out)
 }
-/// A user operation: its screens, and the 40-byte message leanSPHINCS signs for it, the operation's hash
-/// followed by eight zero bytes.
+/// A request of a lean-account (a user operation, an installation, a proof of signers, a validation update, a
+/// message): its screens, and the 40-byte message leanSPHINCS signs for it, the request's digest followed by
+/// eight zero bytes.
 #[cfg(pr90)]
 pub fn user_op(raw: &[u8], hybrid: bool) -> Result<([u8; MSG], u8), u16> {
+    // The device's own keys: they say which signatures the approval gives, and they are the initial signers of
+    // the account a wallet is installed on.
+    let pk = public_key()?;
+    let owner = if hybrid { Some(k1_address()?) } else { None };
+    let keys = lsf_shell::userop::Keys {
+        owner: owner.as_ref(),
+        public_key: &pk,
+    };
     // SAFETY: no review is active. The fields outlive the review.
-    let (n, hash) = unsafe { (*ui()).fields.user_op(raw, hybrid)? };
+    let (n, hash) = unsafe { (*ui()).fields.request(raw, &keys)? };
     let mut m = [0; MSG];
     m[..32].copy_from_slice(&hash);
     Ok((m, n))

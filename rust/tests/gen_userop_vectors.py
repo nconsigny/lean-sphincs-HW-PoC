@@ -143,6 +143,138 @@ for n in range(40):
     else:
         refuse(wire(chain, ENTRY_POINT_V09, dict(op, gasFees=gas_word(0, 1 << 100))), "fees that do not fit the screen")
 
+# ---- the other requests of a lean-account (tests/lean_ref.py) ----
+import datetime
+
+import lean_ref as L
+
+# The keys the test gives the app (lsf-shell/tests/userop.rs): an ECDSA owner address and a leanSPHINCS key.
+OWNER, PK = bytes(range(0xA0, 0xB4)), bytes(range(0x10, 0x38))
+
+
+def hybrid():
+    return len(lines) % 2 == 0
+
+
+def emit(raw, digest, screens):
+    screens = screens + ["Signed by=" + ("ECDSA + leanSPHINCS" if hybrid() else "leanSPHINCS")]
+    lines.append(f"{raw.hex()} {digest.hex()} " + "|".join(screens))
+
+
+def a_list():
+    kind = rng.randrange(4)
+    ecdsa, ls = (L.ECDSA_VERIFIER, addr()), (L.LEAN_SPHINCS_VERIFIER, some_bytes(40))
+    return [[ecdsa, ls], [ls], [ls, ecdsa], [ecdsa, ls, (L.LEAN_SPHINCS_VERIFIER, some_bytes(40))]][kind]
+
+
+def list_screens(lst):
+    out = []
+    for verifier, key in lst:
+        if verifier == L.ECDSA_VERIFIER:
+            out.append("New ECDSA key=0x" + key.hex())
+        else:
+            out += ["New PQ key 1/2=0x" + key[:20].hex(), "New PQ key 2/2=0x" + key[20:].hex()]
+    return out
+
+
+def change_screens(lst, code):
+    what = "New signers and code" if lst and code else "New signers" if lst else "New wallet code"
+    return ["Account change=" + what] + (list_screens(lst) if lst else []) + (["New code=0x" + code.hex()] if code else [])
+
+
+def op_screens(chain, op, body, fee_gas):
+    out = ["Account=0x" + op["sender"].hex()] + body
+    out += ["Max fees=" + ether(fee_gas), "Chain ID=" + str(chain), "Nonce=" + str(op["nonce"])]
+    return out
+
+
+def plain_op(call_data, sender=None):
+    ver, call, pre, fee = rng.randrange(1, 10**6), rng.randrange(1, 10**6), rng.randrange(1, 10**5), rng.choice([1, 10**9])
+    op = dict(sender=sender or addr(), nonce=rng.choice([0, 3, 2**40]), initCode=b"", callData=call_data,
+              accountGasLimits=gas_word(ver, call), preVerificationGas=pre, gasFees=gas_word(0, fee), paymasterAndData=b"")
+    return op, (ver + call + pre) * fee
+
+
+for n in range(60):
+    chain = rng.choice([1, 31337, 11155111])
+    kind = n % 6
+    if kind == 0:  # the installation of a wallet on the account of the app's keys
+        factory, proxy, boot, code = addr(), some_bytes(32), addr(), addr()
+        index = rng.choice([0, 1, 7, 2**40])
+        deadline = rng.choice([0, 2_000_000_000, 1_766_275_200, 253_402_300_799, 951_782_400])
+        account = L.account_address(factory, proxy, L.signers(OWNER if hybrid() else None, PK), index)
+        when = datetime.datetime.fromtimestamp(deadline, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        emit(L.wire_install(chain, factory, proxy, index, boot, code, deadline),
+             L.migration_hash(chain, account, boot, code, b"", deadline),
+             ["Action=Install wallet code", "Your account=0x" + account.hex(), "Account index=" + str(index),
+              "Wallet code=0x" + code.hex(), "Valid until=" + when, "Chain ID=" + str(chain)])
+    elif kind == 1:  # the proof of possession of a list
+        account, lst = addr(), a_list()
+        emit(L.wire_prove(chain, account, lst), L.set_signers_hash(chain, account, lst),
+             ["Action=Prove new signers", "Account=0x" + account.hex()] + list_screens(lst) + ["Chain ID=" + str(chain)])
+    elif kind == 2:  # a message of an application
+        account, h = addr(), some_bytes(32)
+        emit(L.wire_message(chain, account, h), L.message_hash(chain, account, h),
+             ["Action=Sign a message hash", "Warning=Content not shown", "Account=0x" + account.hex(),
+              "Hash 1/2=0x" + h[:16].hex(), "Hash 2/2=0x" + h[16:].hex(), "Chain ID=" + str(chain)])
+    elif kind == 3:  # a user operation that changes the account itself
+        sender, lst, code = addr(), a_list(), addr()
+        which = rng.randrange(4)
+        if which == 0:
+            op, fee = plain_op(L.call_migrate(code), sender)
+            body = change_screens(None, code)
+        elif which == 1:
+            op, fee = plain_op(L.call_set_signers_and_migrate(lst, code), sender)
+            body = change_screens(lst, code)
+        else:  # in a batch, to itself (by its address, or by the zero address), after a payment
+            to, wei = addr(), amount()
+            op, fee = plain_op(batch([(to, wei, b""), (sender if which == 2 else bytes(20), 0, L.call_set_signers(lst))]), sender)
+            body = ["Send=" + ether(wei), "To=0x" + to.hex()] + change_screens(lst, None)
+        emit(wire(chain, ENTRY_POINT_V09, op), user_op_hash(chain, ENTRY_POINT_V09, op), op_screens(chain, op, body, fee))
+    else:  # a validation update, with an operation or with none
+        lst, code, source, nonce, current = a_list(), addr(), addr(), rng.choice([0, 1, 9]), a_list()
+        update, shown = [(code, change_screens(None, code)), (bytes(20) + L.next_and_no_proofs(lst), change_screens(lst, None)),
+                         (code + L.next_and_no_proofs(lst), change_screens(lst, code))][n % 3]
+        if kind == 4:
+            to, wei = addr(), amount()
+            op, fee = plain_op(batch([(to, wei, b"")]))
+            body = ["Send=" + ether(wei), "To=0x" + to.hex()]
+        else:
+            op, fee = plain_op(b"")
+            body = ["Call=None"]
+        emit(L.wire_update(chain, ENTRY_POINT_V09, op, source, nonce, current, update),
+             L.validation_update_hash(chain, op["sender"], source, nonce, current, user_op_hash(chain, ENTRY_POINT_V09, op), update),
+             ["Action=Update, then operation"] + shown + op_screens(chain, op, body, fee))
+
+# Refused.
+sender, lst, code = addr(), a_list(), addr()
+strange = [(addr(), some_bytes(20))]
+enc = L.encode_signers(lst)
+for raw, why in (
+    (L.wire_install(1, addr(), some_bytes(32), 0, addr(), addr(), 1) + b"\0", "an installation with a byte after"),
+    (L.wire_install(1, addr(), some_bytes(32), 2**64, addr(), addr(), 1), "an account index of 2^64"),
+    (L.wire_install(1, addr(), some_bytes(32), 0, addr(), addr(), 1)[:-1], "an installation cut short"),
+    (L.wire_prove(1, addr(), strange), "a signer of another verifier"),
+    (L.wire_prove(1, addr(), [(L.LEAN_SPHINCS_VERIFIER, some_bytes(39))]), "a leanSPHINCS key of 39 bytes"),
+    (L.wire_prove(1, addr(), [(L.ECDSA_VERIFIER, some_bytes(21))]), "an ECDSA key of 21 bytes"),
+    (bytes([3]) + (1).to_bytes(8, "big") + addr() + bytes([0]), "an empty list"),
+    (L.wire_prove(1, addr(), [(L.ECDSA_VERIFIER, addr())] * 5), "five signers"),
+    (L.wire_message(1, addr(), some_bytes(32)) + b"\0", "a message with a byte after"),
+    (bytes([6]) + bytes(60), "another kind of request"),
+    (wire(1, ENTRY_POINT_V09, plain_op(L.call_migrate(code) + bytes(32))[0]), "a migration with setup data"),
+    (wire(1, ENTRY_POINT_V09, plain_op(bytes.fromhex("c3fbb6fd") + word(code) + word(96) + word(0) + word(0))[0]), "a migration encoded another way"),
+    (wire(1, ENTRY_POINT_V09, plain_op(batch([(sender, 1, L.call_set_signers(lst))]), sender)[0]), "a change of signers that sends ETH"),
+    (wire(1, ENTRY_POINT_V09, plain_op(batch([(sender, 0, bytes.fromhex("d61d755f") + word(64) + word(64 + len(enc)) + enc + word(1) + word(32) + word(1) + bytes(32))]), sender)[0]), "a change of signers with a proof"),
+    (wire(1, ENTRY_POINT_V09, plain_op(batch([(sender, 0, L.call_set_signers(strange))]), sender)[0]), "a change to a signer of another verifier"),
+    (wire(1, ENTRY_POINT_V09, plain_op(batch([(sender, 0, L.call_migrate(code))]), sender)[0]), "a migration inside a batch"),
+    (wire(1, ENTRY_POINT_V09, plain_op(batch([(addr(), 0, L.call_set_signers(lst))]), sender)[0]), "a change of signers sent to another contract"),
+    (L.wire_update(1, ENTRY_POINT_V09, plain_op(b"")[0], addr(), 0, a_list(), bytes(20)), "an update that changes nothing"),
+    (L.wire_update(1, ENTRY_POINT_V09, plain_op(b"")[0], addr(), 0, a_list(), code + b"\0"), "an update with a byte after the code"),
+    (L.wire_update(1, ENTRY_POINT_V09, plain_op(b"")[0], addr(), 0, strange, code) + b"\0", "an update with a byte after"),
+    (wire(1, ENTRY_POINT_V09, plain_op(b"")[0]), "an operation without a call and without an update"),
+):
+    refuse(raw, why)
+
 out = Path(__file__).resolve().parents[1] / "lsf-shell/tests/userop_vectors.txt"
 out.write_text("\n".join(lines) + "\n")
 print(f"{len(lines)} cases -> {out}")

@@ -17,6 +17,7 @@ python="$(realpath ../env)/venv-speculos/bin/python"
 # The user operation's reference against the hash and call data lean-account's contracts give, and the
 # parser's vectors as that reference writes them.
 "$python" -B tests/userop_ref.py
+"$python" -B tests/lean_ref.py
 cp lsf-shell/tests/userop_vectors.txt .build/userop_vectors.before
 "$python" -B tests/gen_userop_vectors.py >/dev/null
 cmp lsf-shell/tests/userop_vectors.txt .build/userop_vectors.before
@@ -36,6 +37,8 @@ for device in nanosplus nanox stax flex; do
         if [[ $profile == pr90 && $device == nanosplus ]]; then
             TEST_SCRIPT=hybrid.py TEST_TIMEOUT=900 ./test.sh pr90 default | tail -n 1 | tee out/emu/pr90-nanosplus-hybrid.txt
             TEST_SCRIPT=hybrid.py TEST_TIMEOUT=900 ./test.sh pr90 second | tail -n 1
+            # The life of a lean-account: installed, pays, changes its signers and its code, signs a message.
+            TEST_SCRIPT=lean.py TEST_TIMEOUT=1400 ./test.sh pr90 default | tail -n 1 | tee out/emu/pr90-nanosplus-lean.txt
         fi
     done
 done

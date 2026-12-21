@@ -186,11 +186,13 @@ impl App {
                 let Some(raw) = self.rxop.push(h.p1, flag, data)? else {
                     return Ok(Some(0));
                 };
-                let (m, n) = hw::user_op(raw, hybrid)?;
-                self.rxop.clear();
+                // (A request is read with the device's keys: no key, no review.)
                 if hw::key_state()? != 2 {
+                    self.rxop.clear();
                     return Err(0xb007);
                 }
+                let (m, n) = hw::user_op(raw, hybrid)?;
+                self.rxop.clear();
                 self.message = m;
                 self.check = m.map(|b| !b);
                 hw::show_review(n, self.preparing(), true)?;

@@ -62,7 +62,7 @@ Use CLA `E0`, short APDUs and big-endian integers. P1 and P2 default to zero. Se
 | `08` | Read up to 240 bytes of the released signature at chunk P1 |
 | `09` | Request creation or resumption of a key. The user must confirm |
 | `0B` | `pr90` only: read the owner address of the ECDSA secp256k1 key of a hybrid account ([doc/HYBRID.md](doc/HYBRID.md)) |
-| `0C` | `pr90` only: submit a lean-account user operation in chunks, as `06`. P2 of the last chunk is 00 for an account with both signers and 01 for one with leanSPHINCS alone. After approval, receive its hash, the ECDSA signature (both signers only) and the two-byte length of the leanSPHINCS signature |
+| `0C` | `pr90` only: submit a request of a lean-account in chunks, as `06`: a user operation, an installation, a proof of signers, a validation update or a message ([doc/HYBRID.md](doc/HYBRID.md), section 9). P2 of the last chunk is 00 for an account with both signers and 01 for one with leanSPHINCS alone. After approval, receive its hash, the ECDSA signature (both signers only) and the two-byte length of the leanSPHINCS signature |
 | `0A` | Read key state, count, limit, flags, countermeasures and progress in the 13-byte layout of the [reference app](../doc/APDU.md#16-get_key_info-e0-0a) |
 
 There is no blind signing or test command set. Rejection returns `6985`. The SDK rejects a second command during transaction review with `6901`. The next signing request invalidates the previously released signature.
