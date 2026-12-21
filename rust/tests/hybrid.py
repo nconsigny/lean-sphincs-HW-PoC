@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -142,7 +143,8 @@ assert "Review operation" in d.wait_screen(lambda s: "Review operation" in s), d
 call(8, sw=0x6901)
 shown = pages()
 print(shown)
-flat = "".join(shown).replace(" | ", "")
+assert re.search(r"Account \((\d+%|ready)\)", shown[1]), "every page's title carries the signature's progress"
+flat = re.sub(r" \((\d+%|ready)\)", "", "".join(shown)).replace(" | ", "")
 for want in ("Account0x" + SENDER.hex(), "Send1.5 ETH", "To0x" + RECIPIENT.hex(),
              "Max fees0.0053 ETH", "Chain ID31337", "Nonce0", "Signature"):
     assert want in flat, (want, flat)

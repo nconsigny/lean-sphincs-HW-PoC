@@ -155,6 +155,10 @@ struct Ui {
     progress_next: usize,
     /// The review's last line: how far the signature's preparation is (`review_status`).
     status: Text<24>,
+    /// On the devices that show one field a page: each field's label followed by the same progress, so that
+    /// every page of the review says how far the signature is. The number of fields of the review.
+    shown: [Text<28>; PAIRS],
+    count: u8,
 }
 static mut UI: MaybeUninit<Ui> = MaybeUninit::zeroed();
 #[cfg(any(ledger_device = "stax", ledger_device = "flex"))]
@@ -643,10 +647,44 @@ pub fn review_status(status: Status) -> bool {
             return false;
         }
         (*u).status.0 = text.0;
+        relabel(status);
         sys::nbgl_screenRedraw();
         sys::nbgl_refresh();
     }
     true
+}
+
+/// Each label of the review with the progress after it: "To (60%)", "To (ready)". Nothing is added on the
+/// devices that show several fields a page (the last line says it there), nor when the review prepares nothing.
+///
+/// # Safety
+/// Main-loop access to the static UI buffers, between two drawings of the screen.
+unsafe fn relabel(status: Status) {
+    let u = ui();
+    // SAFETY: the caller's contract; indices are below PAIRS.
+    unsafe {
+        for i in 0..usize::from((*u).count).min(PAIRS) {
+            let mut text = Text([0u8; 28]);
+            let label = &(*u).fields.labels[i].0;
+            let len = label.iter().position(|b| *b == 0).unwrap_or(label.len());
+            let written = core::str::from_utf8(&label[..len])
+                .map_err(|_| core::fmt::Error)
+                .and_then(|l| text.write_str(l))
+                .and_then(|()| {
+                    if cfg!(any(ledger_device = "stax", ledger_device = "flex")) {
+                        return Ok(());
+                    }
+                    match status {
+                        Status::Preparing(p) => write!(text, " ({}%)", p.min(99)),
+                        Status::Ready => text.write_str(" (ready)"),
+                        Status::OnApproval => Ok(()),
+                    }
+                });
+            if written.is_ok() {
+                (*u).shown[i].0 = text.0;
+            }
+        }
+    }
 }
 
 pub fn show_review(n: u8, status: Status, operation: bool) -> Result<(), u16> {
@@ -659,10 +697,13 @@ pub fn show_review(n: u8, status: Status, operation: bool) -> Result<(), u16> {
     // a decision, and only through `review_status`.
     unsafe {
         (*u).status.0.fill(0);
+        (*u).count = n;
         for i in 0..usize::from(n) {
-            (*u).pairs[i].item = (*u).fields.labels[i].0.as_ptr().cast();
+            (*u).shown[i].0.fill(0);
+            (*u).pairs[i].item = (*u).shown[i].0.as_ptr().cast();
             (*u).pairs[i].value = (*u).fields.values[i].0.as_ptr().cast();
         }
+        relabel(status);
         (*u).pairs[usize::from(n)].item = c"Signature".as_ptr();
         (*u).pairs[usize::from(n)].value = (*u).status.0.as_ptr().cast();
         (*u).list.pairs = (&raw const (*u).pairs).cast();

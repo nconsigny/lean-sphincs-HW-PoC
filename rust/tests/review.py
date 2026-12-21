@@ -113,7 +113,8 @@ def choose(text):
             assert expected_pk.hex() in d.wait_screen(lambda s:"Confirm" in s).replace(" | ","")
         click(text)
         return
-    pages = d.walk_to(text, settle=0.3)
+    # (On these devices every page's title carries the signature's progress: "To (60%)", "To (ready)".)
+    pages = [re.sub(r" \((\d+%|ready)\)", "", page) for page in d.walk_to(text, settle=0.3)]
     print(pages)
     d.press("both", settle=0.3)
     return pages

@@ -299,8 +299,8 @@ impl Fields {
                 }
                 let to = address(word_at(args, 0).ok_or(fmt::Error)?).ok_or(fmt::Error)?;
                 let amount = small(word_at(args, 32).ok_or(fmt::Error)?).ok_or(fmt::Error)?;
-                hex(self.pair(&mut at, "Token contract")?, call.target)?;
-                write!(self.pair(&mut at, "Token units")?, "{amount}")?;
+                hex(self.pair(&mut at, "Token")?, call.target)?;
+                write!(self.pair(&mut at, "Units")?, "{amount}")?;
                 hex(self.pair(&mut at, "To")?, to)?;
             }
         }
@@ -333,7 +333,7 @@ impl Fields {
         let sequence: [u8; 8] = sequence.try_into().map_err(|_| fmt::Error)?;
         write!(self.pair(&mut at, "Nonce")?, "{}", u64::from_be_bytes(sequence))?;
         if !op.init_code.is_empty() {
-            self.pair(&mut at, "Creates account")?.write_str("Yes")?;
+            self.pair(&mut at, "Deploys")?.write_str("New account")?;
         }
         if let Some(paymaster) = op.paymaster.first_chunk::<20>() {
             hex(self.pair(&mut at, "Paymaster")?, paymaster)?;

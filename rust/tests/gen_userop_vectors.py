@@ -40,7 +40,7 @@ def make(calls, init=b"", pm=b"", chain=None, nonce=None):
     screens = ["Account=0x" + op["sender"].hex()]
     for target, value, data in calls:
         if data:
-            screens += ["Token contract=0x" + target.hex(), "Token units=" + str(int.from_bytes(data[36:68], "big")),
+            screens += ["Token=0x" + target.hex(), "Units=" + str(int.from_bytes(data[36:68], "big")),
                         "To=0x" + data[16:36].hex()]
         else:
             screens += ["Send=" + ether(value), "To=0x" + target.hex()]
@@ -49,7 +49,7 @@ def make(calls, init=b"", pm=b"", chain=None, nonce=None):
         gas += int.from_bytes(pm[20:36], "big") + int.from_bytes(pm[36:52], "big")
     screens += ["Max fees=" + ether(gas * fee), "Chain ID=" + str(chain), "Nonce=" + str(nonce)]
     if init:
-        screens.append("Creates account=Yes")
+        screens.append("Deploys=New account")
     if pm:
         screens.append("Paymaster=0x" + pm[:20].hex())
     return chain, op, screens
