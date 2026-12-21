@@ -269,3 +269,36 @@ uint32_t lsf_k1_sign(const uint32_t path[LSF_PATH_WORDS], const uint8_t hash[32]
     out[64] = (uint8_t) (27u + parity);
     return 0;
 }
+
+// ---- The progress bar of a review (src/platform.rs, progress_bar) ----
+// The two bottom rows of a 128 x 64 screen: `lit` pixels lit from the left, the rest dark. Drawn straight to the
+// screen, outside the pages NBGL draws. Called on the devices with that screen only.
+// The two screen calls and their area, declared here as lib_nbgl/include/nbgl_types.h and nbgl_front.h of the
+// pinned SDK define them (a packed area; enumerations of one byte under -fshort-enums; BLACK 0, WHITE 3, one bit
+// a pixel 0; FULL_COLOR_PARTIAL_REFRESH 1, POST_REFRESH_FORCE_POWER_ON 1): those headers need the SDK's
+// application configuration, which the shim is not built with.
+typedef struct __attribute__((packed)) {
+    int16_t  x0, y0;
+    uint16_t width, height;
+    uint8_t  backgroundColor;
+    uint8_t  bpp;
+} lsf_area_t;
+_Static_assert(sizeof(lsf_area_t) == 10, "nbgl_area_t");
+void nbgl_frontDrawRect(const lsf_area_t *area);
+void nbgl_frontRefreshArea(const lsf_area_t *area, uint8_t mode, uint8_t post_refresh);
+
+void lsf_bar(uint32_t lit)
+{
+    lsf_area_t area = {.x0 = 0, .y0 = 62, .width = 128, .height = 2, .backgroundColor = 0, .bpp = 0};
+    if (lit > 128u) {
+        lit = 128u;
+    }
+    nbgl_frontDrawRect(&area);
+    if (lit != 0) {
+        area.width           = (uint16_t) lit;
+        area.backgroundColor = 3;
+        nbgl_frontDrawRect(&area);
+    }
+    area.width = 128;
+    nbgl_frontRefreshArea(&area, 1, 1);
+}

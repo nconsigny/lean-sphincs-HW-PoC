@@ -5,13 +5,15 @@ lean-account's contracts are then run on (HYBRID_FIXTURE). Only public emulator 
 
 import hashlib
 import hmac
+import io
 import json
 import os
-import re
+import urllib.request
 import sys
 from pathlib import Path
 
 from Crypto.Hash import keccak
+from PIL import Image
 from transport import Dev
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/signer"))
@@ -99,10 +101,27 @@ def send_op(raw):
     return d.recv(0.3)
 
 
+def bar():
+    """The lit pixels of the screen's bottom row: the progress bar of a review."""
+    with urllib.request.urlopen(f"http://127.0.0.1:{d.api}/screenshot") as r:
+        image = Image.open(io.BytesIO(r.read())).convert("L")
+    width, height = image.size
+    assert (width, height) == (128, 64)
+    lit = [image.getpixel((x, height - 1)) > 128 for x in range(width)]
+    assert lit == sorted(lit, reverse=True), "one run of lit pixels from the left edge"
+    assert not any(image.getpixel((x, height - 3)) > 128 for x in range(width)), "nothing of a page under its text"
+    return sum(lit)
+
+
 def pages():
-    out = [d.screen()]
+    """Every page of the review, and the progress bar's length on each: it is on all of them and never shrinks."""
+    out, bars = [d.screen()], []
     for _ in range(40):
+        d.tick(3)
+        bars.append(bar())
         if "Sign transaction" in out[-1]:
+            assert all(b > 0 for b in bars[1:]) and bars == sorted(bars), bars
+            print("progress bar, page by page:", bars)
             return out
         out.append(d.press("right", settle=0.3)[0])
     raise RuntimeError(out[-6:])
@@ -143,8 +162,7 @@ assert "Review operation" in d.wait_screen(lambda s: "Review operation" in s), d
 call(8, sw=0x6901)
 shown = pages()
 print(shown)
-assert re.search(r"Account \((\d+%|ready)\)", shown[1]), "every page's title carries the signature's progress"
-flat = re.sub(r" \((\d+%|ready)\)", "", "".join(shown)).replace(" | ", "")
+flat = "".join(shown).replace(" | ", "")
 for want in ("Account0x" + SENDER.hex(), "Send1.5 ETH", "To0x" + RECIPIENT.hex(),
              "Max fees0.0053 ETH", "Chain ID31337", "Nonce0", "Signature"):
     assert want in flat, (want, flat)
@@ -160,8 +178,11 @@ assert call(10)[1:5] == bytes(4)
 # The approval: the hash, the ECDSA signature, then the leanSPHINCS signature in chunks.
 assert send_op(raw) is None
 assert "Review operation" in d.wait_screen(lambda s: "Review operation" in s), d.screen()
-d.tick(120)
+d.tick(300)
+assert bar() == 128 and "Review operation" in d.screen(), "the bar is whole when the signature is ready, on the first page too"
 d.walk_to("Sign transaction", settle=0.3)
+d.tick(2)
+assert bar() == 128, "and on the last page"
 d.press("both", settle=0.3)
 answer, ticks = d.ticks_until_answer(limit=300)
 assert answer is not None and answer[1] == 0x9000 and len(answer[0]) == 99, answer

@@ -62,6 +62,9 @@ unsafe extern "C" {
 
     fn lsf_os_distinct(path: *const u32, key: *const u8) -> u32;
     // The ECDSA secp256k1 key of a hybrid account (the shim, doc/HYBRID.md): 0 or an error.
+    // The review's progress bar: `lit` of the 128 pixels of the screen's bottom edge (the shim).
+    #[cfg(not(any(ledger_device = "stax", ledger_device = "flex")))]
+    fn lsf_bar(lit: u32);
     #[cfg(pr90)]
     fn lsf_k1_address(path: *const u32, out: *mut u8) -> u32;
     #[cfg(pr90)]
@@ -654,12 +657,11 @@ pub fn review_status(status: Status) -> bool {
     true
 }
 
-/// Each label of the review with the progress after it: "To (60%)", "To (ready)". Nothing is added on the
-/// devices that show several fields a page (the last line says it there), nor when the review prepares nothing.
+/// The review's labels in the buffers the screens read.
 ///
 /// # Safety
 /// Main-loop access to the static UI buffers, between two drawings of the screen.
-unsafe fn relabel(status: Status) {
+unsafe fn relabel(_status: Status) {
     let u = ui();
     // SAFETY: the caller's contract; indices are below PAIRS.
     unsafe {
@@ -670,21 +672,33 @@ unsafe fn relabel(status: Status) {
             let written = core::str::from_utf8(&label[..len])
                 .map_err(|_| core::fmt::Error)
                 .and_then(|l| text.write_str(l))
-                .and_then(|()| {
-                    if cfg!(any(ledger_device = "stax", ledger_device = "flex")) {
-                        return Ok(());
-                    }
-                    match status {
-                        Status::Preparing(p) => write!(text, " ({}%)", p.min(99)),
-                        Status::Ready => text.write_str(" (ready)"),
-                        Status::OnApproval => Ok(()),
-                    }
-                });
+                ;
             if written.is_ok() {
                 (*u).shown[i].0 = text.0;
             }
         }
     }
+}
+
+/// A progress bar along the bottom edge of the screen, on whatever page of the review is shown: its length
+/// is the part of the signature's preparation that is done, the whole width when it is ready. Drawn
+/// straight to the screen, over the two bottom rows that the review's pages leave empty; a page that is drawn
+/// again erases it, so the main loop draws it at every tick of a review. Devices that show one field a page
+/// only (the others have the "Signature" line among several fields).
+pub fn progress_bar(status: Status) {
+    #[cfg(not(any(ledger_device = "stax", ledger_device = "flex")))]
+    {
+        const WIDTH: u32 = 128;
+        let lit = match status {
+            Status::Preparing(p) => WIDTH * p.min(100) / 100,
+            Status::Ready => WIDTH,
+            Status::OnApproval => return,
+        };
+        // SAFETY: a number of pixels of the screen's width; the shim draws inside the screen.
+        unsafe { lsf_bar(lit) };
+    }
+    #[cfg(any(ledger_device = "stax", ledger_device = "flex"))]
+    let _ = status;
 }
 
 pub fn show_review(n: u8, status: Status, operation: bool) -> Result<(), u16> {

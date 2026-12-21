@@ -273,6 +273,13 @@ impl App {
         } else if !tick {
             return Ok(());
         }
+        // The bar at the bottom of every page of a review: drawn again at each tick, since a page that changes
+        // erases it.
+        match self.op {
+            Op::Review => hw::progress_bar(hw::Status::Preparing(hw::progress(false) / 10)),
+            Op::Prepared => hw::progress_bar(hw::Status::Ready),
+            _ => {}
+        }
         match self.op {
             Op::Deferred | Op::Review => {
                 if self.op == Op::Deferred {
