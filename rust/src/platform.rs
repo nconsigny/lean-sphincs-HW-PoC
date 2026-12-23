@@ -165,9 +165,9 @@ struct Ui {
 }
 static mut UI: MaybeUninit<Ui> = MaybeUninit::zeroed();
 #[cfg(any(ledger_device = "stax", ledger_device = "flex"))]
-const GLYPH: NbglGlyph = NbglGlyph::from_include(include_gif!("icons/leansphincs_64px.gif", NBGL));
+const GLYPH: NbglGlyph = NbglGlyph::from_include(include_gif!("icons/ethereum_64px.gif", NBGL));
 #[cfg(not(any(ledger_device = "stax", ledger_device = "flex")))]
-const GLYPH: NbglGlyph = NbglGlyph::from_include(include_gif!("icons/leansphincs_14px.gif", NBGL));
+const GLYPH: NbglGlyph = NbglGlyph::from_include(include_gif!("icons/ethereum_14px.gif", NBGL));
 fn dev() -> *mut lsf::lsf_dev_t {
     // A raw pointer to the static: no reference is made, so nothing can alias one.
     &raw mut G_dev
@@ -291,9 +291,9 @@ extern "C" fn sample_main(_arg0: u32) {
 
 use core::{ffi::CStr, fmt::Write, ptr::null};
 pub const NAME: &CStr = if cfg!(pr90) {
-    c"leanSPHINCS PR90"
-} else {
     c"leanSPHINCS"
+} else {
+    c"leanSPHINCS stand"
 };
 
 pub fn init() {
@@ -577,10 +577,13 @@ pub fn home() {
         sys::nbgl_useCaseHomeAndSettings(
             NAME.as_ptr(),
             &raw const (*u).icon,
-            if cfg!(pr90) {
-                c"leanSPHINCS PR90\nLSTX demo"
+            // The touch devices show the name above this text; the Nano devices show this text alone.
+            if cfg!(not(pr90)) {
+                c"leanSPHINCS stand\nPost-quantum demo"
+            } else if cfg!(any(ledger_device = "stax", ledger_device = "flex")) {
+                c"Post-quantum signer\nfor Ethereum"
             } else {
-                c"leanSPHINCS\nLSTX demo"
+                c"leanSPHINCS\nPost-quantum signer"
             }
             .as_ptr(),
             sys::INIT_HOME_PAGE as u8,

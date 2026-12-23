@@ -35,7 +35,7 @@ import userop_ref as U  # noqa: E402
 ref.keccak256 = lambda data: keccak.new(digest_bits=256, data=data).digest()
 ref.shake256 = lambda data, n: hashlib.shake_256(data).digest(n)
 
-APP, CLA, LIFETIME = "leanSPHINCS PR90", 0xE0, 130687
+APP, CLA, LIFETIME = "leanSPHINCS", 0xE0, 130687
 CHUNKS = (ref.SIG + 239) // 240
 OUT = HERE.parent / "results" / "device"
 STOPPED = OUT / "SESSION-STOPPED"
@@ -136,7 +136,7 @@ class Emulator:
         from transport import Dev
 
         self.d = Dev()
-        self.d.wait_screen(lambda s: "demo" in s)
+        self.d.wait_screen(lambda s: "Post-quantum" in s)
         log["app"] = [APP, "emulator"]
 
     def send(self, ins, p1=0, p2=0, data=b""):

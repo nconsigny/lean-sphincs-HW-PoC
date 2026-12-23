@@ -21,12 +21,12 @@ bindgen = "0.72.1"
 curve = ["ed25519"]
 flags = "0"
 path = ["44'/1272979177'"]
-name = "leanSPHINCS PR90"
-nanosplus = { icon = "icons/leansphincs_14px.gif" }
+name = "leanSPHINCS"
+nanosplus = { icon = "icons/ethereum_14px.gif" }
 
-nanox = { icon = "icons/leansphincs_14px.gif" }
-stax = { icon = "icons/leansphincs_32px.gif" }
-flex = { icon = "icons/leansphincs_40px.gif" }
+nanox = { icon = "icons/ethereum_14px.gif" }
+stax = { icon = "icons/ethereum_32px.gif" }
+flex = { icon = "icons/ethereum_40px.gif" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(ledger_device, values("apex_p", "stax", "flex", "nanox", "nanosplus"))'] }

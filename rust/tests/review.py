@@ -100,8 +100,8 @@ def touch_review(reject,nonce):
 
 def home():
     d.tick(35)
-    screen = d.wait_screen(lambda s: "demo" in s or "leanSPHINCS" in s, timeout=0.6)
-    if "demo" not in screen and "leanSPHINCS" not in screen:
+    screen = d.wait_screen(lambda s: "Post-quantum" in s, timeout=0.6)
+    if "Post-quantum" not in screen:
         print("home", screen, d.press("both"))
 
 
@@ -126,7 +126,7 @@ def call(ins, *args, sw=0x9000, **kw):
     return data
 
 
-print(d.wait_screen(lambda s: "demo" in s or "leanSPHINCS" in s))
+print(d.wait_screen(lambda s: "Post-quantum" in s))
 assert call(3) == bytes([0, 9, 0])
 assert call(10)[0] == 0
 call(7, data=bytes(ref.MSG_LEN), sw=0x6D00)

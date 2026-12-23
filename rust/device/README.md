@@ -15,8 +15,9 @@ plugged into.
 5. A Python with `hidapi`, `ledgerblue` and `pycryptodome` (`../../host/requirements.txt`). The loader looks
    for `.venv` in this tree, then in the `leanSPHINCS-ledger-poc` checkout next to it; or set `PY`.
 
-An older leanSPHINCS app on the device can stay: this one installs under its own name, "leanSPHINCS PR90",
-with its own storage.
+The app installs as "leanSPHINCS" (builds before 2026-12-23: "leanSPHINCS PR90"). **Delete a "leanSPHINCS PR90" from
+the device first**: both have the same keys and each counts its signatures on its own. An app already named
+"leanSPHINCS" is replaced.
 
 ## The session
 

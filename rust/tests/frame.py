@@ -66,7 +66,7 @@ def sign(payload, alone, expect):
 
 
 x = lambda b: "0x" + b.hex()
-print(d.wait_screen(lambda s: "demo" in s))
+print(d.wait_screen(lambda s: "Post-quantum" in s))
 d.pause()
 owner = call(11)
 d.send(9)

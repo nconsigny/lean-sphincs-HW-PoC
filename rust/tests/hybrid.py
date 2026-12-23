@@ -128,7 +128,7 @@ def pages():
     raise RuntimeError(out[-6:])
 
 
-print(d.wait_screen(lambda s: "demo" in s))
+print(d.wait_screen(lambda s: "Post-quantum" in s))
 d.pause()
 # The ECDSA key needs no leanSPHINCS key: its address before anything else.
 assert call(11) == owner, (call(11).hex(), owner.hex())
@@ -155,7 +155,7 @@ h = U.user_op_hash(CHAIN, U.ENTRY_POINT_V09, op)
 for bad, why in ((U.wire(CHAIN, bytes(20), op), "another EntryPoint"), (raw + b"\0", "a byte after"),
                  (U.wire(CHAIN, U.ENTRY_POINT_V09, dict(op, callData=U.batch([(RECIPIENT, 0, b"\x12\x34\x56\x78")]))), "an unknown call")):
     assert send_op(bad) == (b"", 0x6A80), why
-    assert "demo" in d.screen(), d.screen()
+    assert "Post-quantum" in d.screen(), d.screen()
 
 # A rejection: no answer but 6985, nothing readable, the counter where it was.
 assert send_op(raw) is None

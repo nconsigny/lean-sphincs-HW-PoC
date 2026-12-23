@@ -11,7 +11,7 @@
 # PY: a Python with hidapi, ledgerblue and pycryptodome (host/requirements.txt). Default: .venv of this tree, then
 # the one of the leanSPHINCS-ledger-poc checkout next to it.
 set -euo pipefail
-APP_NAME="leanSPHINCS PR90"
+APP_NAME="leanSPHINCS"
 export APP_NAME
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"

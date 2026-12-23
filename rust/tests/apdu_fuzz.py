@@ -35,7 +35,7 @@ rng = random.Random(int(os.environ.get("FUZZ_SEED", "20261219")))
 CASES = int(os.environ.get("FUZZ_CASES", "1500"))
 model_name = os.environ.get("DEVICE", "nanosplus")
 touch = model_name in ("flex", "stax")
-NAME = b"leanSPHINCS PR90" if pr90 else b"leanSPHINCS"
+NAME = b"leanSPHINCS" if pr90 else b"leanSPHINCS stand"
 MAX_TX, MAX_OP, CHUNKS = 510, 2048, (ref.SIG + 239) // 240
 d = Dev()
 seen = Counter()
@@ -65,8 +65,8 @@ def click(text):
 
 def home():
     d.tick(35)
-    screen = d.wait_screen(lambda s: "demo" in s or "leanSPHINCS" in s, timeout=0.6)
-    if "demo" not in screen and "leanSPHINCS" not in screen:
+    screen = d.wait_screen(lambda s: "Post-quantum" in s, timeout=0.6)
+    if "Post-quantum" not in screen:
         d.press("both")
 
 
@@ -353,7 +353,7 @@ def malformed():
     m.reset_rx()
 
 
-print(d.wait_screen(lambda s: "demo" in s or "leanSPHINCS" in s))
+print(d.wait_screen(lambda s: "Post-quantum" in s))
 d.pause()
 if pr90:
     m.owner, sw = raw(apdu(0xE0, 11, 0, 0, b""))

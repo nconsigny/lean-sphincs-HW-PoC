@@ -21,6 +21,10 @@ The header format version is 6. A `pr90` store of version 5 is not loaded; no su
 The `stand` profile keeps its layout: it shares its store format with the C app 0.8.0 and that app's tests.
 Only its spare page went.
 
+On 2026-12-23, with the requests of `HYBRID.md` and the ECDSA key, the builds are larger by their code alone (the
+store is the same): 147,011 bytes on the Nano S Plus, 149,315 on the Nano X, 170,758 on Stax, 170,808 on Flex. The
+table below is of 2026-12-20.
+
 ## Where the flash goes now
 
 | Part | Nano S Plus | Nano X | Stax, Flex |

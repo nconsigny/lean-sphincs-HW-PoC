@@ -76,7 +76,7 @@ def sign(raw, digest, alone, expect):
     return packed, sig
 
 
-print(d.wait_screen(lambda s: "demo" in s))
+print(d.wait_screen(lambda s: "Post-quantum" in s))
 d.pause()
 owner = call(11)
 d.send(9)
