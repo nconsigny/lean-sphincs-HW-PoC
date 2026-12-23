@@ -1,8 +1,10 @@
-# leanSPHINCS 0.9.0 for Ledger devices (emulator builds)
+# leanSPHINCS 0.9.0 for Ledger devices
 
-This worktree contains two emulator builds of one Rust application: `stand` for the Nano S Plus, and `pr90` for the Nano S Plus, Nano X, Stax and Flex. Both use the same Rust transaction parser, review screens and event loop. They link the C signer and optimized Thumb-2 Keccak through FFI. The build fixes the profile, so no host command can switch the scheme or path.
+This directory contains two builds of one Rust application: `stand` for the Nano S Plus, and `pr90` for the Nano S Plus, Nano X, Stax and Flex. Both use the same Rust transaction parser, review screens and event loop. They link the C signer and optimized Thumb-2 Keccak through FFI. The build fixes the profile, so no host command can switch the scheme or path.
 
-**Use only with Speculos and public test phrases.** The app clear-signs the [LSTX demonstration format](../doc/TRANSACTION.md) in LSX. It cannot authorize Ethereum transactions. Neither build is approved for hardware loading.
+**Unaudited research code. Use it only with Speculos and public test phrases, or on a device set up with a throwaway recovery phrase.** Any crash of an unsigned app may wipe a device ([../legacy-p99r/SAFETY.md](../legacy-p99r/SAFETY.md)). Neither build is approved by Ledger.
+
+Both builds clear-sign the [LSTX demonstration format](../doc/TRANSACTION.md) in LSX, which no chain accepts. **The `pr90` build also signs for real Ethereum accounts**: the user operations and the other requests of a [lean-account](https://github.com/kassandraoftroy/lean-account), by leanSPHINCS alone or with an ECDSA secp256k1 key ([doc/HYBRID.md](doc/HYBRID.md)). It has run on one Nano S Plus, and an account of that device has run on the test network hegota-devnet-0. The `stand` build and the Nano X, Stax and Flex builds have run in the emulator only.
 
 | Profile | Upstream revision | Public key and message | Signature | Local limit | Fixed derivation path |
 |---|---|---:|---:|---:|---|
@@ -11,7 +13,7 @@ This worktree contains two emulator builds of one Rust application: `stand` for 
 
 ## Build and test
 
-From the repository root in this sandbox, run the following commands.
+From the repository root, run the following commands.
 
 ```sh
 rust/build.sh                          # Nano S Plus: stand and pr90

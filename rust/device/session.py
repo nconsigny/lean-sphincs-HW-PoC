@@ -319,7 +319,7 @@ def hybrid(dev, out_dir):
         "owner": "0x" + owner.hex(), "publicKey": "0x" + pk.hex(), "userOpHash": "0x" + h.hex(),
         "signature": "0x" + (b"\x00\x41" + ecdsa + ref.SIG.to_bytes(2, "big") + sig).hex(),
         "signatureAlone": "0x" + (ref.SIG.to_bytes(2, "big") + sig).hex()}) + "\n")
-    record("done", fixture=str(fixture), counter=info(dev)["count"])
+    record("done", fixture=fixture.name, counter=info(dev)["count"])
 
 
 def life(dev, out_dir, config=None):
@@ -379,7 +379,7 @@ def life(dev, out_dir, config=None):
         record(what, digest=digest.hex(), signed_by=signed_by, counter=info(dev)["count"], verified=True)
     fixture = out_dir / (("emulator-" if dev.emulator else "") + "life-fixture-" + time.strftime("%Y%m%d-%H%M%S") + ".json")
     fixture.write_text(json.dumps(out) + "\n")
-    record("done", fixture=str(fixture), counter=info(dev)["count"])
+    record("done", fixture=fixture.name, counter=info(dev)["count"])
 
 
 def session(dev, signatures):

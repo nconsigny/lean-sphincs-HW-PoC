@@ -1,7 +1,8 @@
-# First device session of the Rust app (pr90, Nano S Plus)
+# Device sessions of the Rust app (pr90, Nano S Plus)
 
-The app has never run on a device. This directory holds what the session needs. Everything runs on the
-machine the device is plugged into: the sandbox the app was built in cannot reach USB.
+The app first ran on a device on 2026-12-20 (`../doc/SECURITY.md`, section 6); the records are in
+`../results/device`. This directory holds what a session needs. Everything runs on the machine the device is
+plugged into.
 
 ## Before
 

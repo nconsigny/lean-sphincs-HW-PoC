@@ -1,8 +1,9 @@
 # leanSPHINCS Ledger review builds
 
-**[Rust 0.9.0, original and PR #90](rust/README.md)** is the current implementation in this worktree.
-Use `rust/build.sh` and `rust/check.sh`. The emulator binaries are in `rust/out/`.
-They support the LSTX demo format on Nano S Plus. Neither has been tested or approved for real hardware.
+**[Rust 0.9.0](rust/README.md)** is the current implementation. Use `rust/build.sh` and `rust/check.sh`; the
+binaries go to `rust/out/` (not in the repository). Its `pr90` build has run on one Nano S Plus with a throwaway
+recovery phrase ([rust/doc/SECURITY.md](rust/doc/SECURITY.md), section 6). It is unaudited research code, not
+approved by Ledger: never load it on a device that holds a real recovery phrase.
 
 The sections below document the C 0.8.0 reference. Its manifest, CI workflows, `scripts/build.sh` and
 `dist/` still target C. The Rust application uses SLIP-0010 and supports clear signing only.
@@ -11,7 +12,7 @@ The sections below document the C 0.8.0 reference. Its manifest, CI workflows, `
 
 # leanSPHINCS on a Ledger Nano S Plus
 
-**Status: app 0.8.0. Nothing has run on a device. No build is approved for loading**: `scripts/APPROVED-SHA256`
+**Status: app 0.8.0 (the C app). It has not run on a device. No build of it is approved for loading**: `scripts/APPROVED-SHA256`
 lists no build on purpose, so `scripts/load.sh` refuses every file of `dist/` before it touches a device. Every
 result below comes from an emulator (Speculos, Unicorn, qemu) or from native builds of the signer; every time on a
 device is a model, not a measurement.

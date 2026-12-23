@@ -185,12 +185,12 @@ every other. The `stand` profile keeps every countermeasure. The signatures are 
 | Decision | Default taken here |
 |---|---|
 | How a restored wallet learns its index and who authorises the first signature under it | Nothing implemented; account 0 and index 0 fixed |
-| The wallet's real transaction format | The app signs the LSTX demo format only |
+| The wallet's real transaction format | The requests of a lean-account (`HYBRID.md`); the LSTX demo format is still there |
 | Rebuild a damaged key cache in place | Not implemented |
 | Flash layout changes (`FLASH.md`) | Applied to `pr90` on 2026-12-20 |
 | Which app the repository's manifest and CI describe | The root manifest still describes the C app |
 | The second computations in `pr90` | Left out on 2026-12-20 (4.5) |
-| Signing for lean-account with ECDSA k1 and leanSPHINCS | In the `pr90` build, emulator only (`HYBRID.md`, section 8) |
+| Signing for lean-account with ECDSA k1 and leanSPHINCS | In the `pr90` build, run on a Nano S Plus and on hegota-devnet-0 (`HYBRID.md`, sections 8 to 11) |
 
 ## 6. First device session (2026-12-20, Nano S Plus, firmware 1.6.x, a throwaway phrase)
 

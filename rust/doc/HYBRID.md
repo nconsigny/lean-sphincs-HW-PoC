@@ -1,8 +1,8 @@
 # Design: signing a user operation with ECDSA k1 and leanSPHINCS
 
 State: 2026-12-21. Implemented in the `pr90` build for the lean-account of
-github.com/kassandraoftroy/lean-account (commit `c7b41de`), in the emulator only; section 8 says what is in
-and what is not. It follows the decisions of 2026-12-20: one app and one review produce both signatures;
+github.com/kassandraoftroy/lean-account (commit `c7b41de`); sections 8 to 12 say what is in and what is not,
+and section 11 what a Nano S Plus has signed on a test network. It follows the decisions of 2026-12-20: one app and one review produce both signatures;
 the k1 key comes from a hardened derivation under a master key string of its own; the ERC-4337 user
 operation comes first, the frame transaction later.
 

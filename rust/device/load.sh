@@ -34,7 +34,7 @@ if grep -qa g_lsf_fault "$ELF"; then
 fi
 cat <<'WARN'
 ================================================================================================
- This is an UNSIGNED RESEARCH APP that has NEVER run on a device. ANY CRASH OF AN UNSIGNED APP
+ This is an UNSIGNED, UNAUDITED RESEARCH APP. ANY CRASH OF AN UNSIGNED APP
  MAY WIPE THE DEVICE (legacy-p99r/SAFETY.md: it happened on 2026-11-11).
  -> Use a device set up with a THROWAWAY recovery phrase. A factory reset also erases passkeys,
     the Passwords app's entries and other apps' settings.
