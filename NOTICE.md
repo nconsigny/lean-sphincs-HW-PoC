@@ -10,9 +10,8 @@ which had no licence file on 2026-12-23. What is still his here is not licensed 
 - `ledger-app/src/crypto/keccak.c` and `keccak.h`, in good part. **The Rust app compiles them.**
 - `legacy-p99r/scripts/gen_asm.py`, in good part: it generates `ledger-app/src/crypto/keccak_v2_thumb2.S`, which the
   Rust app also compiles.
-- `host/` except `bench.py`; `leanvm-pow/` except `vendor/`; `BENCHMARK.md`, `results/`, `vectors/`, `trezor/`.
-- Parts of `scripts/build.sh`, `scripts/load.sh`, `ledger-app/Makefile`, `tests/emu/` and `legacy-p99r/`. `git blame`
-  gives the lines.
+- `host/`; `leanvm-pow/` except `vendor/`; `BENCHMARK.md`, `results/`, `vectors/`, `trezor/`.
+- `tests/emu/`, and parts of `legacy-p99r/`. `git blame` gives the lines.
 
 ## lean-sphincs: MIT or Apache-2.0
 
@@ -40,8 +39,6 @@ below a short header. They are used here under the MIT licence:
 ## Others
 
 - `leanvm-pow/vendor/leanVM`: MIT or Apache-2.0, its licence files are beside it.
-- The C app, its CI workflows and its fuzzing targets follow Ledger's
-  [app-boilerplate](https://github.com/LedgerHQ/app-boilerplate) (Apache-2.0).
 - `rust/tests/vectors/eip-8141-mixed-signatures.json`: from [ethereum/EIPs](https://github.com/ethereum/EIPs) (CC0).
 - The icons in `rust/pr90/icons` and `rust/stand/icons` are drawn from the Ethereum logo
   ([ethereum.org/assets](https://ethereum.org/assets/)). The licence gives no right to the logo.

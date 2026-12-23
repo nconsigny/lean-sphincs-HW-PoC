@@ -6,14 +6,12 @@
 #   scripts/speculos-rootless.sh run <app.elf> -- cmd [args]   start, run cmd with SPECULOS_APDU_PORT set, stop
 #   scripts/speculos-rootless.sh start <app.elf>               start in the background; prints the port and the pid
 #   scripts/speculos-rootless.sh stop                          stop the instance started by `start`
-#   scripts/speculos-rootless.sh --base                        base app (env/base, built by build-rootless.sh --base):
-#                                                              INFO, keygen and signatures against vectors/keccak256.json
 #   scripts/speculos-rootless.sh setup                         install only
 #
 # Environment: SPECULOS_APDU_PORT (default: a free port), SPECULOS_ARGS (extra options, e.g.
 # "--deterministic-rng 42" or "--load-nvram --save-nvram"), SPECULOS_LOG (default env/run/speculos-<port>.log).
 # Speculos listens on every interface (it has no bind option); the REST API is disabled (--api-port 0).
-# cmd runs with env/venv-speculos/bin first in PATH and tests/emu in PYTHONPATH (speculos_apdu.py).
+# cmd runs with env/venv-speculos/bin first in PATH.
 # First run downloads packages: set https_proxy if needed.
 set -euo pipefail
 
@@ -89,7 +87,7 @@ run() {  # run <app.elf> cmd [args]
     trap 'stop_pid "$SPID"' EXIT
     echo "speculos-rootless: Speculos $SPECULOS_VERSION on APDU port $PORT (pid $SPID, log $LOG)" >&2
     local rc=0
-    SPECULOS_APDU_PORT="$PORT" PATH="$VENV/bin:$PATH" PYTHONPATH="$ROOT/tests/emu${PYTHONPATH:+:$PYTHONPATH}" "$@" || rc=$?
+    SPECULOS_APDU_PORT="$PORT" PATH="$VENV/bin:$PATH" "$@" || rc=$?
     return $rc
 }
 
@@ -108,12 +106,6 @@ case "${1:-}" in
     run)
         [ $# -ge 4 ] && [ "$3" = "--" ] || { echo "usage: $0 run <app.elf> -- cmd [args]" >&2; exit 2; }
         setup; elf="$2"; shift 3; run "$elf" "$@" ;;
-    --base)
-        setup
-        ELF="$ENVDIR/base/ledger-app/build/nanos2/bin/app.elf"
-        [ -f "$ELF" ] || "$ROOT/scripts/build-rootless.sh" --base
-        echo "app.elf $(sha256sum "$ELF" | cut -d' ' -f1)"
-        run "$ELF" python "$ROOT/tests/emu/speculos_base.py" --vectors "$ENVDIR/base/vectors" --hash "${BASE_HASH:-keccak256}" ;;
     *)
-        sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+        sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

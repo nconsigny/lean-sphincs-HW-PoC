@@ -11,8 +11,7 @@
 # (overlayfs does not allow one upper directory under two mounts).
 # Inside, the caller appears as uid 0; only uid 0 and gid 0 exist, so apt needs
 #   -o APT::Sandbox::User=root
-# scripts/build.sh runs every build through this wrapper, with the layer env/full-app/overlay that
-# scripts/setup-overlay.sh prepares.
+# rust/build.sh and the Thumb-2 part of tests/signer/run.sh run through this wrapper.
 set -euo pipefail
 
 [ $# -ge 2 ] || { echo "usage: $0 <image-dir> <overlay-dir> [-b host:guest]... [-w dir] [-e K=V]... -- cmd [args]" >&2; exit 2; }

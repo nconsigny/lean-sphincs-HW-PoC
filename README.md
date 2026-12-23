@@ -44,7 +44,8 @@ The tools these need are in [rust/README.md](rust/README.md); loading and testin
 | | |
 |---|---|
 | `ledger-app/src/crypto`, `tests/signer` | The signing engine the Rust app compiles, and its tests |
-| `ledger-app`, `unit-tests`, `fuzzing`, `tests`, `dist`, `scripts` | The C app 0.8.0 the Rust one came from: [doc/C-REFERENCE.md](doc/C-REFERENCE.md). `ledger_app.toml` and Ledger's CI workflows still build this one |
+| `scripts` | The builder image and the emulator, without Docker or root |
+| `doc` | [DESIGN.md](doc/DESIGN.md), the design of the engine; [TRANSACTION.md](doc/TRANSACTION.md), the demonstration format; [C-REFERENCE.md](doc/C-REFERENCE.md), the C app this one replaced, removed on 2026-12-23 and still in the history |
 | `legacy-p99r` | The first proof of concept, with its device measurements and the safety record |
 | `host`, `leanvm-pow`, `trezor`, `BENCHMARK.md`, `results` | The benchmark this repository is a fork of ([TomWambsgans/hardware-wallet-benchmark](https://github.com/TomWambsgans/hardware-wallet-benchmark)) |
 

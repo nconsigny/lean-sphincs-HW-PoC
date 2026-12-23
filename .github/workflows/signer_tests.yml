@@ -1,16 +1,12 @@
 ---
-name: Signer tests and the default build's flags
+name: Signing engine tests
 
-# Two checks of this repository's own (doc/DESIGN.md 13.1), not Ledger's reusable workflows:
-#
-# - tests/signer/run.sh: the signing engine (ledger-app/src/crypto) against the reference tests/signer/ref.py
-#   (lean-sphincs commit 898685d) and its vectors, natively with gcc, also under AddressSanitizer and UBSan, with
-#   the mutants, the slices, the injected faults and the stores of apps 0.5.0 to 0.7.0, which it builds from this
-#   repository's history: the clone needs the whole history (fetch-depth: 0). LSF_THUMB2=0 leaves out its Thumb-2
-#   part, which needs qemu-arm and the builder image (run here locally only). The lean-sphincs repository is not
-#   available to CI: run.sh then checks ref.py by its SHA-256 and says that it did not compare it byte for byte.
-# - scripts/check-default-flags.sh: no flag that Ledger forbids, and the production values of the app's switches,
-#   in every compile command of the default build, in Ledger's builder image with the SDK at v26.6.4.
+# tests/signer/run.sh: the signing engine (ledger-app/src/crypto) against the reference tests/signer/ref.py
+# (lean-sphincs commit 898685d) and its vectors, natively with gcc, also under AddressSanitizer and UBSan, with
+# the mutants, the slices, the injected faults and the stores of apps 0.5.0 to 0.7.0, which it builds from this
+# repository's history: the clone needs the whole history (fetch-depth: 0). LSF_THUMB2=0 leaves out its Thumb-2
+# part, which needs qemu-arm and the builder image (run here locally only). The lean-sphincs repository is not
+# available to CI: run.sh then checks ref.py by its SHA-256 and says that it did not compare it byte for byte.
 
 on:
   workflow_dispatch:
@@ -47,19 +43,3 @@ jobs:
         env:
           LSF_THUMB2: "0"
         run: PY="$(command -v python)" tests/signer/run.sh
-
-  default_flags:
-    name: Flags of the default build (scripts/check-default-flags.sh)
-    runs-on: ubuntu-24.04
-    container: ghcr.io/ledgerhq/ledger-app-builder/ledger-app-builder-lite:latest
-    steps:
-      - name: Clone the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-
-      - name: Check the SDK out at v26.6.4 (API level 26, the device's firmware)
-        run: |
-          git config --global --add safe.directory "${BOLOS_SDK}"
-          git -C "${BOLOS_SDK}" fetch -apt && git -C "${BOLOS_SDK}" checkout v26.6.4
-
-      - name: Run scripts/check-default-flags.sh in the image
-        run: scripts/check-default-flags.sh --here

@@ -1,8 +1,9 @@
 # The C app 0.8.0 (reference)
 
-> **The app is now the Rust one: [`../rust`](../rust/README.md).** This page describes the C app it came from, kept
-> as the reference of the signing engine and of its tests. `ledger_app.toml`, Ledger's CI workflows,
-> `scripts/build.sh` and `dist/` are still the C app's. Paths below are from the root of the repository.
+> **The C app was removed on 2026-12-23; the app is the Rust one, [`../rust`](../rust/README.md).** This page is kept
+> for what it says of the signing engine (`ledger-app/src/crypto`), which the Rust app compiles, and of its tests
+> (`tests/signer`). Everything else it names is at commit `142d702`: the app, `unit-tests/`, `fuzzing/`, `dist/`,
+> `tests/emu`, `tests/standalone`, the build scripts and Ledger's CI workflows.
 
 **Status: app 0.8.0 (the C app). It has not run on a device. No build of it is approved for loading**: `scripts/APPROVED-SHA256`
 lists no build on purpose, so `scripts/load.sh` refuses every file of `dist/` before it touches a device. Every
@@ -30,7 +31,7 @@ device shows the standard review of a transaction and computes the signature in 
 screen. Nothing of the signature can be read, and nothing is written to flash, before the user approves; the last
 part of the signature is computed only after the approval. The key's seed comes from the device's **recovery
 phrase**. The design, which is the contract of this version, is [`doc/DESIGN.md`](DESIGN.md); the commands are
-[`doc/APDU.md`](APDU.md), the transaction format [`doc/TRANSACTION.md`](TRANSACTION.md), the changes
+[`doc/APDU.md`](https://github.com/nconsigny/lean-sphincs-HW-PoC/blob/142d702/doc/APDU.md), the transaction format [`doc/TRANSACTION.md`](TRANSACTION.md), the changes
 [`CHANGELOG.md`](../CHANGELOG.md).
 
 ## Written in C, although Ledger asks for Rust (decided since: the app is in Rust)

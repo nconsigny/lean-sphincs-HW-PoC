@@ -7,5 +7,4 @@ Measured on the devices with the upstream benchmark app ("PQ Bench", [`../BENCHM
 - `trezor-safe3.json`: Trezor Safe 3, the same three hashes.
 
 The device results of the P99r proof of concept are in [`../legacy-p99r/results/`](../legacy-p99r/results/README.md).
-The app of the repository root (`../README.md`: the h = 28 variant) has not run on a device yet; `host/bench.py` writes its sessions to
-`results/session-final/`.
+Those of the Rust app are in [`../rust/results/device`](../rust/results/device).

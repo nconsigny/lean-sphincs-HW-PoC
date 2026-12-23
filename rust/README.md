@@ -39,7 +39,7 @@ scripts/oci-pull.sh ledgerhq/ledger-app-builder/ledger-app-builder \
 scripts/speculos-rootless.sh setup
 ```
 
-The native checks require GCC with AddressSanitizer and UndefinedBehaviorSanitizer, Cargo and Clippy. The Rust app has its own build scripts. The root manifest, CI, C host benchmark and `dist/` belong to the older C application.
+The native checks require GCC with AddressSanitizer and UndefinedBehaviorSanitizer, Cargo and Clippy. The Rust app has its own build scripts.
 
 ## Key handling and consent
 
@@ -65,9 +65,11 @@ Use CLA `E0`, short APDUs and big-endian integers. P1 and P2 default to zero. Se
 | `09` | Request creation or resumption of a key. The user must confirm |
 | `0B` | `pr90` only: read the owner address of the ECDSA secp256k1 key of a hybrid account ([doc/HYBRID.md](doc/HYBRID.md)) |
 | `0C` | `pr90` only: submit a request of a lean-account in chunks, as `06`: a user operation, an installation, a proof of signers, a validation update, a message, a frame transaction or the operation of a delegated EOA ([doc/HYBRID.md](doc/HYBRID.md), sections 9 and 10). P2 of the last chunk is 00 for an account with both signers and 01 for one with leanSPHINCS alone. After approval, receive its hash, the ECDSA signature (both signers only) and the two-byte length of the leanSPHINCS signature |
-| `0A` | Read key state, count, limit, flags, countermeasures and progress in the 13-byte layout of the [reference app](../doc/APDU.md#16-get_key_info-e0-0a) |
+| `0A` | Read the key's state, in 13 bytes: state (1), signatures made (4), limit (4), flags (1), countermeasures (1), key creation in thousandths (2) |
 
-There is no blind signing or test command set. Rejection returns `6985`. The SDK rejects a second command during transaction review with `6901`. The next signing request invalidates the previously released signature.
+The states of `0A` are 0 no key for the current recovery phrase (also when a stored key is of another phrase), 1 creation interrupted, 2 ready, 4 the store is damaged, 5 the seed cannot be obtained, 7 the counter is lost and the key has signed. Bit 3 of the flags says that a released signature can be read. The countermeasures are `31` for `pr90` and `3F` for `stand`.
+
+There is no test command set. One request signs what the device cannot show, the hash of an ERC-1271 message, and its review says "Content not shown". Rejection returns `6985`. The SDK rejects a second command during transaction review with `6901`. The next signing request invalidates the previously released signature.
 
 ## Verification and release limits
 

@@ -188,7 +188,7 @@ every other. The `stand` profile keeps every countermeasure. The signatures are 
 | The wallet's real transaction format | The requests of a lean-account (`HYBRID.md`); the LSTX demo format is still there |
 | Rebuild a damaged key cache in place | Not implemented |
 | Flash layout changes (`FLASH.md`) | Applied to `pr90` on 2026-12-20 |
-| Which app the repository's manifest and CI describe | The root manifest still describes the C app |
+| Which app the repository's manifest and CI describe | The Rust app: the C app was removed on 2026-12-23 |
 | The second computations in `pr90` | Left out on 2026-12-20 (4.5) |
 | Signing for lean-account with ECDSA k1 and leanSPHINCS | In the `pr90` build, run on a Nano S Plus and on hegota-devnet-0 (`HYBRID.md`, sections 8 to 11) |
 

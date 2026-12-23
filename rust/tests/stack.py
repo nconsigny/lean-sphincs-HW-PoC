@@ -1,4 +1,4 @@
-"""Deepest stack of the Rust app under Speculos (the method of ../tests/emu/speculos_app_stack.py).
+"""Deepest stack of the Rust app under Speculos.
 
     env/venv-speculos/bin/python rust/tests/stack.py ELF PROFILE MODEL [SCRIPT ...]
 

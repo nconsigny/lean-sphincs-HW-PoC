@@ -1,8 +1,8 @@
 ---
 name: Rust app (rust/) host tests and device builds
 
-# The Rust app of rust/ (0.9.0). Checks of this repository's own, not Ledger's reusable workflows: the root
-# manifest (ledger_app.toml) still describes the C app, so Ledger's workflows build that one.
+# The Rust app of rust/ (0.9.0). Checks of this repository's own, not Ledger's reusable workflows, which
+# read ledger_app.toml and have not been tried on this app.
 #
 # - host_tests: needs only cargo and gcc. The shell crate's tests (the transaction parser and the chunk
 #   reassembly on random input) and its lints; the engine's two storage policies under AddressSanitizer
