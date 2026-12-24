@@ -7,8 +7,12 @@ by leanSPHINCS alone or together with an ECDSA secp256k1 key, in one review.
 > **Unaudited research code, not approved by Ledger.** Any crash of an unsigned app may wipe a device
 > ([legacy-p99r/SAFETY.md](legacy-p99r/SAFETY.md)). Load it only on a device set up with a throwaway recovery phrase.
 
-The app is in [`rust/`](rust/README.md): a Rust application (screens, parsing, event loop) around a signing engine in C
-and Thumb-2 assembly.
+**The app to review is in [nconsigny/app-leansphincs](https://github.com/nconsigny/app-leansphincs)**: the app alone, with
+its tests and its documents. This repository is where it was developed. It keeps the device scripts, the records of the
+device sessions, and a build with an older revision of the scheme (`app-144`) for the test network hegota-devnet-0.
+
+The app as developed here is in [`rust/`](rust/README.md): a Rust application (screens, parsing, event loop) around a
+signing engine in C and Thumb-2 assembly.
 
 | | |
 |---|---|

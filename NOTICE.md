@@ -2,14 +2,16 @@
 
 [`LICENSE`](LICENSE) (MIT) covers the work of nconsigny in this repository. The parts below are other people's.
 
-## Tom Wambsgans' benchmark: no licence published
+## Tom Wambsgans' benchmark
 
 This repository is a fork of [TomWambsgans/hardware-wallet-benchmark](https://github.com/TomWambsgans/hardware-wallet-benchmark),
-which had no licence file on 2026-12-23. What is still his here is not licensed by this repository:
+which has no licence file. His Keccak, which the app compiles, is used with his permission:
 
-- `rust/engine/keccak.c` and `keccak.h`, in good part. **The Rust app compiles them.**
-- `legacy-p99r/scripts/gen_asm.py`, in good part: it generates `rust/engine/keccak_v2_thumb2.S`, which the
-  Rust app also compiles.
+- `rust/engine/keccak.c` and `keccak.h`, in good part.
+- `legacy-p99r/scripts/gen_asm.py`, in good part: it generates `rust/engine/keccak_v2_thumb2.S`.
+
+What else is his here is not licensed by this repository:
+
 - `host/`; `leanvm-pow/` except `vendor/`; `BENCHMARK.md`, `results/`, `vectors/`, `trezor/`.
 - `tests/emu/`, and parts of `legacy-p99r/`. `git blame` gives the lines.
 

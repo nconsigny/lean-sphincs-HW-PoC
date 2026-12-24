@@ -11,7 +11,8 @@ plugged into.
 2. Firmware 1.6.x (the build pins API level 26). The loader checks and refuses otherwise.
 3. Auto-lock off or long. The device plugged in directly, no hub. Ledger Live closed.
 4. Approve the build: add the two lines `sha256sum rust/out/leansphincs.elf rust/out/leansphincs.apdu` prints to
-   `APPROVED-SHA256` (file names without their directory). The loader sends nothing else.
+   `APPROVED-SHA256` (file names without their directory). The loader sends nothing else. A build of
+   [app-leansphincs](https://github.com/nconsigny/app-leansphincs) is loaded from the directory given to `load.sh`.
 5. A Python with `hidapi`, `ledgerblue` and `pycryptodome` (`../../host/requirements.txt`). The loader looks
    for `.venv` in this tree, then in the `leanSPHINCS-ledger-poc` checkout next to it; or set `PY`.
 
@@ -22,7 +23,7 @@ the device first**: both have the same keys and each counts its signatures on it
 ## The session
 
 ```sh
-rust/device/load.sh                      # asks the throwaway question, checks the firmware, installs, opens
+rust/device/load.sh [directory]          # asks the throwaway question, checks the firmware, installs, opens
 $PY rust/device/session.py               # about 15 minutes; asks before each thing to do on the device
 ```
 

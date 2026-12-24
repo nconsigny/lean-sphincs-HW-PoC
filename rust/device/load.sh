@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Installs the app (rust/out/leansphincs.apdu, built by rust/build.sh) on a USB-connected,
-# unlocked Nano S Plus, then opens it. Run on the machine the device is plugged into.
+# Installs the app on a USB-connected, unlocked Nano S Plus, then opens it. Run on the machine the device is
+# plugged into.
+#
+#   rust/device/load.sh              rust/out/leansphincs.{apdu,elf}, built by rust/build.sh
+#   rust/device/load.sh <directory>  leansphincs.{apdu,elf} of that directory: a build of app-leansphincs
 #
 # ALLOW-LIST: the .apdu and its .elf are sent only if the SHA-256 of each is in rust/device/APPROVED-SHA256
 # under its own file name. That list is the device owner's. Nothing is sent before these checks and the question.
@@ -15,13 +18,14 @@ APP_NAME="leanSPHINCS"
 export APP_NAME
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-APDU="$HERE/../out/leansphincs.apdu"
-ELF="$HERE/../out/leansphincs.elf"
+DIR="$(cd "${1:-$HERE/../out}" && pwd)"
+APDU="$DIR/leansphincs.apdu"
+ELF="$DIR/leansphincs.elf"
 APPROVED="$HERE/APPROVED-SHA256"
 PY="${PY:-$ROOT/.venv/bin/python}"
 [ -x "$PY" ] || PY="$ROOT/../leanSPHINCS-ledger-poc/.venv/bin/python"
 [ -x "$PY" ] || { echo "no Python with hidapi and ledgerblue: set PY (host/requirements.txt)" >&2; exit 1; }
-[ -f "$APDU" ] && [ -f "$ELF" ] || { echo "no $APDU: run rust/build.sh" >&2; exit 1; }
+[ -f "$APDU" ] && [ -f "$ELF" ] || { echo "no leansphincs.apdu and leansphincs.elf in $DIR: build the app" >&2; exit 1; }
 for f in "$APDU" "$ELF"; do
     h="$(sha256sum "$f" | cut -d' ' -f1)"; n="$(basename "$f")"
     grep -v '^#' "$APPROVED" | grep -qxF "$h  $n" || {
