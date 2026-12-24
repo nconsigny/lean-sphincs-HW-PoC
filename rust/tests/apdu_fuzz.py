@@ -22,10 +22,10 @@ from Crypto.Hash import keccak
 from transport import Dev
 import userop_ref as U
 
-pr90 = sys.argv[1] == "pr90"
+app = sys.argv[1] == "app"  # or app-144, the earlier scheme
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/signer"))
-if pr90:
-    import ref_pr90 as ref
+if app:
+    import ref_160 as ref
 else:
     import ref
 ref.keccak256 = lambda data: keccak.new(digest_bits=256, data=data).digest()
@@ -35,7 +35,7 @@ rng = random.Random(int(os.environ.get("FUZZ_SEED", "20261219")))
 CASES = int(os.environ.get("FUZZ_CASES", "1500"))
 model_name = os.environ.get("DEVICE", "nanosplus")
 touch = model_name in ("flex", "stax")
-NAME = b"leanSPHINCS" if pr90 else b"leanSPHINCS stand"
+NAME = b"leanSPHINCS" if app else b"leanSPHINCS 144"
 MAX_TX, MAX_OP, CHUNKS = 510, 2048, (ref.SIG + 239) // 240
 d = Dev()
 seen = Counter()
@@ -124,7 +124,7 @@ class Model:
             self.reset_rx()
         if ins != 12:
             self.reset_rxop()
-        if pr90 and ins == 12:
+        if app and ins == 12:
             # A chunk of a user operation. What random bytes complete is never an operation: 6A80.
             self.sig = False
             if p1 == 0:
@@ -147,7 +147,7 @@ class Model:
                 return 0x6A80, b"", None
             return None, None, "review"
         if ins != 6:
-            if ins not in (3, 4, 5, 8, 9, 10) and not (pr90 and ins == 11):
+            if ins not in (3, 4, 5, 8, 9, 10) and not (app and ins == 11):
                 return 0x6D00, b"", None
             if p2 != 0 or not (p1 == 0 or ins == 8 or (ins == 5 and p1 == 1)):
                 return 0x6A86, b"", None
@@ -224,7 +224,7 @@ def operation():
 
 def random_command():
     """A command, biased to the ones that get far."""
-    kind = rng.randrange(22 if pr90 else 20)
+    kind = rng.randrange(22 if app else 20)
     if kind >= 20:  # a chunk of a user operation, mostly the one that is expected
         p1 = m.nextop if rng.randrange(8) else rng.choice([0, 1, 254, 255, rng.randrange(256)])
         p2 = rng.choice([0, 128, 128, 128, 1, 2, rng.randrange(256)])
@@ -258,7 +258,7 @@ def info():
 
 def step(count):
     changed = False
-    if pr90 and rng.randrange(25) == 0:
+    if app and rng.randrange(25) == 0:
         # A whole user operation, valid or with one bit changed, in its chunks: only the last may open a screen.
         whole = bytearray(operation())
         if rng.randrange(3):
@@ -348,14 +348,14 @@ def malformed():
         assert lc_ok or sw != 0x9000, ("a malformed frame was accepted", c.hex(), got.hex())
         if sw != 0x9000:
             assert got == b"", (c.hex(), got.hex())
-    assert "Review" not in d.screen() and "key" not in d.screen().replace("PR90", ""), d.screen()
+    assert "Review" not in d.screen() and "key" not in d.screen(), d.screen()
     assert raw(apdu(0xE0, 3, 0, 0, b"")) == (bytes([0, 9, 0]), 0x9000)  # (ends what a frame may have begun)
     m.reset_rx()
 
 
 print(d.wait_screen(lambda s: "Post-quantum" in s))
 d.pause()
-if pr90:
+if app:
     m.owner, sw = raw(apdu(0xE0, 11, 0, 0, b""))
     assert sw == 0x9000 and len(m.owner) == 20, (m.owner.hex(), hex(sw))
 assert info()[0] == 0

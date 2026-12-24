@@ -1,12 +1,12 @@
 # Flash footprint of the Rust app
 
-State: 2026-12-20, `pr90`. Sizes from the built ELFs; costs counted natively in Keccak permutations
+State: 2026-12-20, `app`. Sizes from the built ELFs; costs counted natively in Keccak permutations
 (`tests/cost.c`). Device times are not measured: at the rate the earlier design work assumed (about 5,700
 permutations a second on a Nano S Plus) 10,000 permutations are about 1.8 s.
 
 ## What changed
 
-The `pr90` store went from 96,768 to 57,856 bytes. The Nano S Plus build went from 163.4 KB to 123.5 KB of
+The `app` store went from 96,768 to 57,856 bytes. The Nano S Plus build went from 163.4 KB to 123.5 KB of
 flash. Signing costs the same number of permutations and writes as before. Key generation makes 154 page
 writes instead of 232.
 
@@ -17,8 +17,8 @@ writes instead of 232.
 | 25 nodes a cache page instead of 24 | 2,048 | Nothing |
 | No spare page after the store | 512 | Nothing |
 
-The header format version is 6. A `pr90` store of version 5 is not loaded; no such key exists on a device.
-The `stand` profile keeps its layout: it shares its store format with the C app 0.8.0 and that app's tests.
+The header format version is 6. A `app` store of version 5 is not loaded; no such key exists on a device.
+The `app-144` profile keeps its layout: it shares its store format with the C app 0.8.0 and that app's tests.
 Only its spare page went.
 
 On 2026-12-23, with the requests of `HYBRID.md` and the ECDSA key, the builds are larger by their code alone (the

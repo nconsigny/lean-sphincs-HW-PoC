@@ -1,5 +1,5 @@
 // The top-layer tags of the smaller store (the compact record: lsf_dev.h, LSF_TAG_COMPACT) against injected
-// faults. A test harness build of the pr90 engine with the fault injector (tagfault.sh); never a device build.
+// faults. A test harness build of the app's engine with the fault injector (tagfault.sh); never a device build.
 //
 // A top leaf's one-time key must sign one middle root only: the tag, written at the leaf's first signature, is
 // what sees a middle tree that came out different. So:

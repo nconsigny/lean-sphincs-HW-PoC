@@ -149,8 +149,8 @@ static void check8(const char tag[4], const uint8_t *P, uint32_t index, const ui
 // signed with other counters: second codewords. The assertion below stops such a build. (The profile b is
 // also hashed into P, lsf.h: the same seed under another b is another key.)
 #define HDR_MAGIC   0x3146534Cu  // "LSF1" little-endian
-#if defined(LSF_PR90)
-// Distinct from both the original v4 and the PR90 proof of concept's v4 flash-seed layout.
+#if LSF_N == 20u
+// Distinct from both the original v4 and an earlier proof of concept's v4 flash-seed layout.
 // P at 52, zero PRF slot at 72, root at 104, surrogates at 124, checksum at 324.
 // Version 6: the smaller store (25 nodes a page, a ring of 8 pages, tag records of 10 bytes; lsf_dev.h). Version 5
 // had the same header over 24 nodes a page, a ring of 32 pages and tag records of 34 bytes.
@@ -166,14 +166,14 @@ static void check8(const char tag[4], const uint8_t *P, uint32_t index, const ui
 #define HDR_SUR     (HDR_ROOT + LSF_N)
 #define HDR_DATA    (HDR_SUR + LSF_SURROGATES * LSF_N)
 #define HDR_BYTES   (HDR_DATA + 8u)
-#if defined(LSF_PR90)
+#if LSF_N == 20u
 LSF_STATIC_ASSERT(HDR_P == 52u && HDR_ZERO == 72u && HDR_ROOT == 104u && HDR_SUR == 124u &&
                   HDR_DATA == 324u && HDR_BYTES == 332u && HDR_BYTES <= LSF_PAGE, header_layout);
 LSF_STATIC_ASSERT(HDR_VERSION == 6u && LSF_SCHEME_ID == 0x1ACB5413u && LSF_N == 20u &&
                   LSF_HTOP == 20u && LSF_H1 == 5u && LSF_H0 == 5u && LSF_K == 17u &&
                   LSF_A == 10u && LSF_V == 40u && LSF_CHAIN == 16u && LSF_T == 375u &&
                   LSF_KEPT_B == 10u && LSF_MSG_BYTES == 40u && LSF_SEED_BYTES == 32u &&
-                  LSF_PRF_BYTES == 32u, header_pr90);
+                  LSF_PRF_BYTES == 32u, header_160);
 #else
 LSF_STATIC_ASSERT(HDR_P == 52u && HDR_ZERO == 70u && HDR_ROOT == 102u && HDR_SUR == 120u && HDR_DATA == 264u
                       && HDR_BYTES == 272u && HDR_BYTES <= LSF_PAGE,
@@ -1255,7 +1255,7 @@ static const uint32_t KP_SUB[LSF_KG_N] = {
     LSF_KEPT *CHECK8_PERMS(2u * LSF_N + 5u),
     CHECK8_PERMS(8u + LSF_N) + CHECK8_PERMS(HDR_DATA) + LSF_WRITE_COST,
 };
-#if defined(LSF_PR90)
+#if LSF_N == 20u
 #define KP_TOTAL 633903u  // 631,593 permutations and 154 writes (rust/tests/cost.c)
 #else
 #define KP_TOTAL 571160u  // 568,025 permutations and 209 writes

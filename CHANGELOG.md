@@ -4,7 +4,27 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-No version has been approved for loading on a device (`scripts/APPROVED-SHA256`).
+Entries up to 0.8.0 are of the C app, which 0.9.0 replaced; the files they name are at commit `142d702`.
+
+## [0.9.0] - unreleased
+
+The Rust app of `rust/`, with the scheme of lean-sphincs commit 1acb541 (40-byte key, 6,772-byte signature). Run on a
+Nano S Plus with a throwaway recovery phrase; Nano X, Stax and Flex in the emulator only.
+
+### Added
+
+- The requests of a lean-account, signed by leanSPHINCS alone or with an ECDSA secp256k1 key (`rust/doc/HYBRID.md`)
+- The key from the recovery phrase at `m/44'/1272979177'/0'/0'/0'`, as in lean-sphincs' `wallet/key-derivation.md`
+- A progress bar on the review screens while the signature is computed
+
+### Changed
+
+- The signing engine moved from `ledger-app/src/crypto` to `rust/engine`. The builds are named `app` and `app-144`
+  (`pr90` and `stand` before 2026-12-24), the parser crate `requests` (`lsf-shell`)
+
+### Removed
+
+- The C app, its tests, its builds and Ledger's CI workflows for it
 
 ## [0.8.0] - 2026-12-11
 

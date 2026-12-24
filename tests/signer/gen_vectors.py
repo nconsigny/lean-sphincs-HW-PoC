@@ -17,7 +17,7 @@ The output is the same at every run: tests/signer/kat.py --fresh compares the co
                of `keys` reaches a second unit; this one was found by a search over messages
     verifier   signatures only a verifier sees: at top leaves the standard signer never uses (accepted), at a
                digit sum next to the target, and made for another root (refused)
-    kat        known answers of the primitives of the scheme layer (ledger-app/src/crypto/lsf.c), each with the
+    kat        known answers of the primitives of the scheme layer (rust/engine/scheme-144/lsf.c), each with the
                Keccak-f permutations it stands for: a hash call of l bytes is l // 136 + 1, and SHAKE256 one
                more for each further 136 bytes of output
 
@@ -53,7 +53,7 @@ MESSAGES = [bytes(range(36)), bytes(range(0xA0, 0xC4)), upstream_message(0), ups
 # A walk of 4,450 attempts, found by a search over messages under this seed.
 LONG_WALK_SEED = bytes.fromhex("884eb70c8db9184ff29e7becf762a4e36ee55d734eef2643fe0ef8b642487566")
 LONG_WALK_MESSAGE = bytes.fromhex("00001005000000000001a2bca5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5")
-SIGNER_WALK_UNIT = 4096                 # ledger-app/src/crypto/lsf_dev.h, LSF_GRIND_UNIT: attempts in one unit of signing
+SIGNER_WALK_UNIT = 4096                 # rust/engine/lsf_dev.h, LSF_GRIND_UNIT: attempts in one unit of signing
 
 
 def hx(x):

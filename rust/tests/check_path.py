@@ -7,8 +7,8 @@ from pathlib import Path
 
 profile, file = sys.argv[1:]
 words, prefix_len = {
-    "stand": ((19539, 60, 345915949, 0), 3),
-    "pr90": ((44, zlib.crc32(b"leanSPHINCS"), 0, 0, 0), 2),
+    "app-144": ((19539, 60, 345915949, 0), 3),
+    "app": ((44, zlib.crc32(b"leanSPHINCS"), 0, 0, 0), 2),
 }[profile]
 path = tuple(i | 0x80000000 for i in words)
 # Ledger install parameter 04 contains the Ed25519 mask and a big-endian prefix.

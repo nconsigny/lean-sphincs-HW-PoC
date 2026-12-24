@@ -1,7 +1,7 @@
 ---
 name: Signing engine tests
 
-# tests/signer/run.sh: the signing engine (ledger-app/src/crypto) against the reference tests/signer/ref.py
+# tests/signer/run.sh: the signing engine (rust/engine) against the reference tests/signer/ref.py
 # (lean-sphincs commit 898685d) and its vectors, natively with gcc, also under AddressSanitizer and UBSan, with
 # the mutants, the slices, the injected faults and the stores of apps 0.5.0 to 0.7.0, which it builds from this
 # repository's history: the clone needs the whole history (fetch-depth: 0). LSF_THUMB2=0 leaves out its Thumb-2
@@ -22,9 +22,17 @@ permissions:
 
 jobs:
   signer_tests:
-    name: Native signer tests (tests/signer/run.sh)
+    name: Native signer tests (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: every stage but the mutants
+            args: ""
+          - part: mutants
+            args: --mutants
     steps:
       - name: Clone the repository with its history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -42,4 +50,5 @@ jobs:
       - name: Run tests/signer/run.sh without its Thumb-2 part
         env:
           LSF_THUMB2: "0"
-        run: PY="$(command -v python)" tests/signer/run.sh
+          LSF_MUTANTS: "0"  # the other job of the matrix runs them
+        run: PY="$(command -v python)" tests/signer/run.sh ${{ matrix.args }}

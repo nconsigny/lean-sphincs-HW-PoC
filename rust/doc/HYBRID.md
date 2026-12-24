@@ -1,6 +1,6 @@
 # Design: signing a user operation with ECDSA k1 and leanSPHINCS
 
-State: 2026-12-21. Implemented in the `pr90` build for the lean-account of
+State: 2026-12-21. Implemented in the `app` build for the lean-account of
 github.com/kassandraoftroy/lean-account (commit `c7b41de`); sections 8 to 12 say what is in and what is not,
 and section 11 what a Nano S Plus has signed on a test network. It follows the decisions of 2026-12-20: one app and one review produce both signatures;
 the k1 key comes from a hardened derivation under a master key string of its own; the ERC-4337 user
@@ -126,7 +126,7 @@ which the host then reads in chunks as today.
 
 | Part | Change |
 |---|---|
-| `lsf-shell` | A user-operation parser and the EIP-712 hashing, with the randomised tests the LSTX parser has; the LSTX parser goes (open point 5) |
+| `requests` | A user-operation parser and the EIP-712 hashing, with the randomised tests the LSTX parser has; the LSTX parser goes (open point 5) |
 | `src/platform.rs`, the shim | The second derivation, the scalar check, the three-way difference test, ECDSA through the OS |
 | The engine | Nothing: it signs a 40-byte message |
 | Flash | The OS provides ECDSA and Keccak; a few KB for the parser and the screens |
@@ -148,7 +148,7 @@ which the host then reads in chunks as today.
 | `0C`: a user operation in chunks, one review, both signatures | In |
 | `0C` for an account with leanSPHINCS alone (no ECDSA signer) | In: P2 of the last chunk is `01` (it is `00` for both signers). The review says "Signed by: leanSPHINCS" or "Signed by: ECDSA + leanSPHINCS"; the answer is `userOpHash (32) | 1a74`, and the account's `signature` is `1a74 | leanSPHINCS signature`. The two kinds can be signed in any order: they use the same leanSPHINCS key and counter |
 | The progress bar (`src/platform.rs`, `progress_bar`) | On every review in which leanSPHINCS signs: `06`, and `0C` in either kind |
-| The hash | In (`lsf-shell/src/userop.rs`), equal to the EntryPoint's on lean-account's own test operation and on 160 generated ones |
+| The hash | In (`requests/src/userop.rs`), equal to the EntryPoint's on lean-account's own test operation and on 160 generated ones |
 | The message leanSPHINCS signs | The hash then eight zero bytes: what lean-account's verifier checks |
 | The call data | lean-account executes ERC-7821 batches: `execute(bytes32 mode, bytes executionData)` in the atomic batch mode, with `abi.encode((address,uint256,bytes)[])`. Up to four calls, each a payment or an ERC-20 `transfer`, in the one layout a standard encoder writes |
 | Everything else in the call data | Refused (`6A80`): there is no device setting yet, and the account's own calls (replace the signers, migrate) are not decoded |
@@ -165,7 +165,7 @@ follows):
 The answer after the approval: `userOpHash (32) | r | s | v (65) | 1a74`, then the leanSPHINCS signature
 through `08` as before. The account's `signature` is `0041 | r | s | v | 1a74 | leanSPHINCS signature`.
 
-Tests: `lsf-shell/tests/userop.rs` (vectors worked out by `tests/gen_userop_vectors.py`, every single-bit
+Tests: `requests/tests/userop.rs` (vectors worked out by `tests/gen_userop_vectors.py`, every single-bit
 change of accepted operations, random bytes), `tests/hybrid.py` in the emulator, the two commands in
 `tests/apdu_fuzz.py`. Not done: a device session, the touch devices' review of an operation beyond the
 random-APDU test, the validation-update signature (`BL01`), ERC-1271 messages, installation digests.

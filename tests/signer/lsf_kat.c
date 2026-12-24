@@ -1,4 +1,4 @@
-// Native harness of the scheme layer alone (ledger-app/src/crypto/lsf.c; no lsf_dev.c, no store): every
+// Native harness of the scheme layer alone (rust/engine/scheme-144/lsf.c; no lsf_dev.c, no store): every
 // primitive of lsf.h on given inputs, the verifier, and a straight-line key generation and signer built from
 // the primitives the way lsf.h says to use them (the kept subtree in RAM, no countermeasure, no steps: the
 // device's signer is lsf_dev.c). tests/signer/kat.py drives it against tests/signer/vectors.json.

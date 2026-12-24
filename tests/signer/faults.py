@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fault injection against the signer's countermeasures (lean-sphincs commit 898685d, standard profile;
-ledger-app/src/crypto/lsf_dev.h, LSF_CM_*), through lsf_cli built with the test-only injector
+rust/engine/lsf_dev.h, LSF_CM_*), through lsf_cli built with the test-only injector
 (-DLSF_FAULT_HOOK=1).
 
 Default build (every countermeasure): each injected fault is refused, nothing is released, the counter

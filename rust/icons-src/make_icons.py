@@ -1,6 +1,6 @@
 """Draws the app's icons: the Ethereum diamond, from the outline of the logo on ethereum.org (a 256 x 417 box).
 
-    python rust/icons-src/make_icons.py      writes rust/pr90/icons and rust/stand/icons
+    python rust/icons-src/make_icons.py      writes rust/app/icons and rust/app-144/icons
 
 14 px (Nano: the dashboard and the home screen) is drawn by hand, one bit a pixel. 32 px (Stax) and 40 px (Flex)
 are the dashboard's icons: the logo's facets in light greys on black. 64 px is drawn by the app on its own white
@@ -60,10 +60,10 @@ def touch(size, margin, on_white=False):
     return im.point(lambda v: min(15, (v + 8) // 17) * 17)  # 16 levels
 
 
-for profile in ("pr90", "stand"):
+for profile in ("app", "app-144"):
     out = HERE.parent / profile / "icons"
     nano().save(out / "ethereum_14px.gif", optimize=False)
-    if profile == "pr90":
+    if profile == "app":
         for size, margin, on_white in ((32, 2, False), (40, 3, False), (64, 2, True)):
             touch(size, margin, on_white).save(out / f"ethereum_{size}px.gif", optimize=False)
 print("icons written")

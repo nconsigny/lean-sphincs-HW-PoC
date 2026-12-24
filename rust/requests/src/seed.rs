@@ -1,8 +1,8 @@
-//! Fixed SLIP-0010 path for leanSPHINCS:160-v1 and legacy path helpers for stand.
+//! Fixed SLIP-0010 path for leanSPHINCS:160-v1 and path helpers of the earlier 144-bit scheme.
 
 /// m/44'/1272979177'/0'/0'/0'. Only account 0 and index 0 are supported.
 /// The scheme number is the CRC-32 of the ASCII name leanSPHINCS.
-pub const PR90_PATH: [u32; 5] = [
+pub const KEY_PATH: [u32; 5] = [
     0x8000_002C,
     0xCBE0_1EE9,
     0x8000_0000,
@@ -10,7 +10,7 @@ pub const PR90_PATH: [u32; 5] = [
     0x8000_0000,
 ];
 
-// Only the historical stand target computes a parameter index.
+// Only the 144-bit scheme computes a parameter index.
 const RC: [u64; 24] = [
     0x0000000000000001,
     0x0000000000008082,
@@ -233,9 +233,9 @@ mod tests {
     }
 
     #[test]
-    fn pr90_fixed_hardened_path() {
+    fn fixed_hardened_path() {
         let expected = [44u32, 1_272_979_177, 0, 0, 0].map(|i| i | (1 << 31));
-        assert_eq!(PR90_PATH, expected);
+        assert_eq!(KEY_PATH, expected);
     }
 
     #[test]

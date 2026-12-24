@@ -1,7 +1,7 @@
-"""First device session of the Rust app (pr90) on a Nano S Plus. See README.md in this directory.
+"""Device sessions of the app on a Nano S Plus. See README.md in this directory.
 
     python rust/device/session.py                 the device, over USB (the app loaded by load.sh and open)
-    LSF_SESSION_EMULATOR=1 TEST_SCRIPT=../device/session.py TEST_TIMEOUT=900 rust/test.sh pr90
+    LSF_SESSION_EMULATOR=1 TEST_SCRIPT=../device/session.py TEST_TIMEOUT=900 rust/test.sh app
                                                   the same steps against Speculos, the buttons pressed by
                                                   this script: a rehearsal of the script, not a measurement
 
@@ -28,7 +28,7 @@ ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE.parent / "tests"), str(ROOT / "tests" / "signer"), str(ROOT / "host")]
 
 from Crypto.Hash import keccak  # noqa: E402
-import ref_pr90 as ref  # noqa: E402
+import ref_160 as ref  # noqa: E402
 import k1  # noqa: E402
 import userop_ref as U  # noqa: E402
 
@@ -224,7 +224,7 @@ def hybrid(dev, out_dir):
     v, name, i = call(dev, 3), call(dev, 4), info(dev)
     record("first contact", version=v.hex(), name=name.decode(), **i)
     if v != bytes([0, 9, 0]) or name != APP.encode() or i["flags"] != 0x31:
-        raise Stop("this is not the pr90 build 0.9.0 with its countermeasures (flags 31)")
+        raise Stop("this is not the app 0.9.0 with its countermeasures (flags 31)")
     if i["state"] == 0:
         dev.send(9)
         t_ok = dev.user('no key yet: the screen asks "Create signing key / From recovery phrase": go to "Continue" '
@@ -331,7 +331,7 @@ def life(dev, out_dir, config=None):
     v, name, i = call(dev, 3), call(dev, 4), info(dev)
     record("first contact", version=v.hex(), name=name.decode(), **i)
     if v != bytes([0, 9, 0]) or name != APP.encode() or i["flags"] != 0x31:
-        raise Stop("this is not the pr90 build 0.9.0 with its countermeasures (flags 31)")
+        raise Stop("this is not the app 0.9.0 with its countermeasures (flags 31)")
     if i["state"] == 0:
         dev.send(9)
         t_ok = dev.user('no key yet: the screen asks "Create signing key / From recovery phrase": go to "Continue" '
@@ -387,7 +387,7 @@ def session(dev, signatures):
     v, name, i = call(dev, 3), call(dev, 4), info(dev)
     record("first contact", version=v.hex(), name=name.decode(), **i)
     if v != bytes([0, 9, 0]) or name != APP.encode() or i["lifetime"] != LIFETIME or i["flags"] != 0x31:
-        raise Stop("this is not the pr90 build 0.9.0 with its countermeasures (flags 31)")
+        raise Stop("this is not the app 0.9.0 with its countermeasures (flags 31)")
     # 2. Refusals that need no key.
     for ins, p1, p2, data, sw in ((7, 0, 0, b"", 0x6D00), (3, 1, 0, b"", 0x6A86), (3, 0, 0, b"\0", 0x6A87),
                                   (6, 1, 0, b"\1", 0x6A86), (6, 0, 0, bytes(40), 0x6A80), (8, 0, 0, b"", 0xB008)):

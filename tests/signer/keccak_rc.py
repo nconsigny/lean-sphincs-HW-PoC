@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks the round constants of the device's Keccak-f[1600] (ledger-app/src/crypto/keccak_rc.S) and of the
+"""Checks the round constants of the device's Keccak-f[1600] (rust/engine/keccak_rc.S) and of the
 portable one (keccak.c, the host builds) against the definition of Keccak-f: the 24 constants computed here
 from the LFSR of the Keccak reference (x^8 + x^6 + x^5 + x^4 + 1), not copied from either file.
 
@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-CRYPTO = os.path.join(ROOT, "ledger-app", "src", "crypto")
+CRYPTO = os.path.join(ROOT, "rust", "engine")
 FAILS = 0
 
 
@@ -69,7 +69,7 @@ def main():
 
     path = os.path.join(CRYPTO, "keccak_rc.S")
     if not os.path.exists(path):
-        check(False, "ledger-app/src/crypto/keccak_rc.S exists")
+        check(False, "rust/engine/keccak_rc.S exists")
         return
     src = open(path, encoding="ascii").read()
     body = [re.sub(r"@.*$", "", ln).strip() for ln in src.split("\n")]
@@ -94,7 +94,7 @@ def main():
     check(crc == rcs, "keccak.c: the portable permutation's RC[24] are the same 24 constants")
 
     check(not os.path.exists(os.path.join(CRYPTO, "keccak_thumb2.S")),
-          "keccak_thumb2.S (the first version of the permutation) is no longer in ledger-app/src/crypto")
+          "keccak_thumb2.S (the first version of the permutation) is no longer in rust/engine")
 
     if a.git:
         old = subprocess.run(["git", "-C", ROOT, "show", a.git + ":ledger-app/src/crypto/keccak_thumb2.S"],

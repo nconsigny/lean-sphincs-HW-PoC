@@ -1,6 +1,6 @@
 # Security of the Rust app: threat model, evidence, what is left
 
-State: 2026-12-20, app 0.9.0, profiles `pr90` and `stand`. Sections 1 to 5 are the work done without a device, with public emulator phrases. Section 6 is the first
+State: 2026-12-20, app 0.9.0, builds `app` (the leanSPHINCS app) and `app-144` (a test build with the older scheme of lean-sphincs commit `898685d`, emulator only). Sections 1 to 5 are the work done without a device, with public emulator phrases. Section 6 is the first
 device session.
 
 ## 1. What the app protects
@@ -8,7 +8,7 @@ device session.
 | Asset | Where it lives | What must hold |
 |---|---|---|
 | The recovery phrase and the scheme seed (`SK.seed`, `SK.prf`) | The OS; in the app's RAM during an operation | Never in flash, never in an answer, wiped at the end of every operation and on every exit |
-| The signing key's lifetime (130,687 signatures for `pr90`, 287,700 for `stand`) | The counter ring in the app's flash | The counter is never below the signatures released by this installation |
+| The signing key's lifetime (130,687 signatures for `app`, 287,700 for `app-144`) | The counter ring in the app's flash | The counter is never below the signatures released by this installation |
 | The user's consent | The review screen | No signature byte is readable before the approval of that message; one approval releases one signature |
 | What the user sees | The parser and the screens | The screens determine the transaction: two transactions never show the same screens |
 | The key cache (public: top subtree, surrogates, tags) | The app's flash | A damaged cache is detected; it never yields a wrong public key or an invalid signature |
@@ -17,11 +17,11 @@ device session.
 
 | Attacker | In scope | Defence | Evidence |
 |---|---|---|---|
-| The host (USB or Bluetooth): any APDU, any order, any length | Yes | A fixed protocol; a transaction is parsed whole before anything is shown; a command during a screen is refused (6901); no host command sets a seed, a path, or resets the store | `tests/apdu_fuzz.py`, `lsf-shell/tests/random.rs`, `tests/review.py` |
-| A user who is tricked: a transaction that displays as another | Yes | The parser accepts one encoding for each transaction and the screens give it back byte for byte | `lsf-shell/tests/random.rs` |
+| The host (USB or Bluetooth): any APDU, any order, any length | Yes | A fixed protocol; a transaction is parsed whole before anything is shown; a command during a screen is refused (6901); no host command sets a seed, a path, or resets the store | `tests/apdu_fuzz.py`, `requests/tests/random.rs`, `tests/review.py` |
+| A user who is tricked: a transaction that displays as another | Yes | The parser accepts one encoding for each transaction and the screens give it back byte for byte | `requests/tests/random.rs` |
 | Power loss at any moment | Yes | Two header slots, a counter record written and read back before release, records that carry their own check | `tests/powerloss.c` |
 | Flash wear and bit errors | Yes | Every page and record carries a keyed check; the counter does not fall back | `tests/powerloss.c damage` |
-| A transient fault during signing (glitch) | Partly | `stand`: second computations, the top-layer tags, the verification before release. `pr90`: the tags, the second counter search, the walk run again and the verification before release, without the second computations (4.5) | The engine's suite (`../tests/signer`) for `stand`; for `pr90` only the tags, in `tests/tagfault.c` |
+| A transient fault during signing (glitch) | Partly | `app-144`: second computations, the top-layer tags, the verification before release. `app`: the tags, the second counter search, the walk run again and the verification before release, without the second computations (4.5) | The engine's suite (`../tests/signer`) for `app-144`; for `app` only the tags, in `tests/tagfault.c` |
 | An attacker who reads or writes the app's flash directly | No | None. Such an attacker can put back an older store and with it an older counter. See 4.1 | |
 | Side channels on the Keccak code, physical probing | No | Not evaluated. Needs a device and a lab | |
 | A malicious or outdated OS | No | The app refuses a firmware that ignores the master string (the two derivations must differ) | `shim/lsf_platform.c` |
@@ -34,18 +34,18 @@ All of it runs with `rust/check.sh` (builds first: `rust/build.sh`, and `DEVICE=
 
 Native, on the engine and the storage policy the app links, for both profiles.
 
-- **Key generation cut at every one of its writes** (154 for `pr90`, 209 for `stand`), each write left in
+- **Key generation cut at every one of its writes** (154 for `app`, 209 for `app-144`), each write left in
   seven states: not written, written, the page all `FF`, all zeros, half written, random, the record random.
   After each cut, up to three more cuts at the first write of each new start. Result: every case ends with
   the key of the seed, counter 0, and it signs. No case is refused.
 - **A signature cut at each of its writes** (the tag of a top leaf's first use, then the counter), at
-  counts 0, 1 and around the ring's first turn, in the same seven states: 50 cases per state for `pr90`, 47 for
-  `stand`. Result: no
+  counts 0, 1 and around the ring's first turn, in the same seven states: 50 cases per state for `app`, 47 for
+  `app-144`. Result: no
   signature is readable from a cut operation; the key loads; the counter is the count before or one above
   it; the same message and another then sign and verify.
 - **Every page of a ready store damaged four ways** (one bit, zeros, `FF`, random) at counts 0, 3, 40 and
   70, then the newest records of the counter ring lost one after another, then both headers lost: 1,852
-  cases for `pr90`, 2,892 for `stand`. Result: the
+  cases for `app`, 2,892 for `app-144`. Result: the
   store loads with the right key and the exact counter, or one above it, or it is refused. It never loads
   with a lower counter, another key, or as "no key".
 - The store never holds the seed or `SK.prf` (checked on every write and after every start).
@@ -67,7 +67,7 @@ Changes this testing led to:
    over a store it did not load as empty; before, only the Rust shell refused.
 4. **A refused transaction leaves no text in the screen buffers** (found by the parser tests).
 
-### 3.2 The transaction parser and the chunk reassembly (`lsf-shell/tests/random.rs`)
+### 3.2 The transaction parser and the chunk reassembly (`requests/tests/random.rs`)
 
 Random and mutated inputs from a fixed generator (200,000 cases per test by default; run once with
 3,000,000). The parser never panics; what it accepts passes the format's rules written again in the test;
@@ -78,7 +78,7 @@ fuzzing engine is installed in this sandbox.
 ### 3.3 The APDU interface in the emulator (`tests/apdu_fuzz.py`)
 
 About 4,600 commands per run in three phases (no key, a key, a released signature), on all four devices
-for `pr90` and on the Nano S Plus for `stand`. A model of the protocol gives the status word, the data and
+for `app` and on the Nano S Plus for `app-144`. A model of the protocol gives the status word, the data and
 the screen for every command. Each run opens and refuses about 260 reviews, with commands sent during
 them. Result: the app always answers or shows the one screen the command asks for; no signature byte is
 readable except after the one approval the test gives; the counter moves only by that approval.
@@ -94,9 +94,9 @@ Seen and kept as it is:
 
 Keys and signatures byte for byte against the upstream Python reference, the displayed fields, early
 approval, repeated rejection, altered signatures and messages: Nano S Plus (both profiles, two phrases),
-Nano X, Stax and Flex (`pr90`), including the touch review.
+Nano X, Stax and Flex (`app`), including the touch review.
 
-The older C engine suite (`../tests/signer/run.sh`, the `stand` scheme, without its Thumb-2 part) was run
+The older C engine suite (`../tests/signer/run.sh`, the `app-144` scheme, without its Thumb-2 part) was run
 after the storage changes, with four of its expectations and two of its mutants updated to the new counter
 rule and one mutant added for it: 3,193 checks pass, and each of the 90 mutants makes its test fail.
 
@@ -107,13 +107,13 @@ filling the stack area and reading it back.
 
 | Build | Stack area | Deepest | Free |
 |---|---:|---:|---:|
-| `pr90` Nano S Plus | 26,124 | 8,836 | 17,288 |
-| `stand` Nano S Plus | 27,452 | 5,628 | 21,824 |
-| `pr90` Nano X | 13,816 | 9,132 | 4,684 |
-| `pr90` Stax | 20,928 | 8,836 | 12,092 |
-| `pr90` Flex | 20,928 | 8,836 | 12,092 |
+| `app` Nano S Plus | 26,124 | 8,852 | 17,272 |
+| `app-144` Nano S Plus | 27,452 | 5,628 | 21,824 |
+| `app` Nano X | 13,816 | 9,164 | 4,652 |
+| `app` Stax | 20,928 | 8,852 | 12,076 |
+| `app` Flex | 20,928 | 8,852 | 12,076 |
 
-The `pr90` figures are with the requests of `HYBRID.md`: their 2,048-byte buffer and the parser's working
+The `app` figures are with the requests of `HYBRID.md`: their 2,048-byte buffer and the parser's working
 values are on the stack, which took the deepest point from about 5.7 KB to about 9 KB. The Nano X has under
 5 KB left; the buffer can move to static memory to get that margin back.
 
@@ -159,13 +159,13 @@ frames.
 - The work done before approval (at most two reviews per released signature compute with the secret).
 - The FFI boundary and the `unsafe` blocks of `src/platform.rs`.
 - The optimised Keccak, pending the discussion with Ledger.
-- The engine's own suite (`../tests/signer`) runs the `stand` scheme. Of its fault-injection stages only
-  the top-layer tags have a `pr90` counterpart (`tests/tagfault.c`, written for the compact tag record of
+- The engine's own suite (`../tests/signer`) runs the `app-144` scheme. Of its fault-injection stages only
+  the top-layer tags have a `app` counterpart (`tests/tagfault.c`, written for the compact tag record of
   `FLASH.md`).
 
-### 4.5 Accepted for `pr90`: no second computations (2026-12-20)
+### 4.5 Accepted for `app`: no second computations (2026-12-20)
 
-The `pr90` build computes the FORS key, the bottom tree and the middle tree once. Building each twice and
+The `app` build computes the FORS key, the bottom tree and the middle tree once. Building each twice and
 comparing was half of a signature's work: about 170,000 permutations a signature with them, about 93,000
 without (`tests/cost.c`), which on the Nano S Plus is about 32 s against about 18 s.
 
@@ -178,7 +178,7 @@ not justify the time.
 What stays: the top-layer tags (a top leaf's key signs one middle root only: `tests/tagfault.c`), the second
 counter search, the randomizer walk run again, and the verification of the whole signature before release.
 A fault at a top leaf's first signature now gives one signature that verifies, and that leaf then refuses
-every other. The `stand` profile keeps every countermeasure. The signatures are the same bytes either way.
+every other. The `app-144` profile keeps every countermeasure. The signatures are the same bytes either way.
 
 ## 5. Decisions for the owner
 
@@ -187,14 +187,14 @@ every other. The `stand` profile keeps every countermeasure. The signatures are 
 | How a restored wallet learns its index and who authorises the first signature under it | Nothing implemented; account 0 and index 0 fixed |
 | The wallet's real transaction format | The requests of a lean-account (`HYBRID.md`); the LSTX demo format is still there |
 | Rebuild a damaged key cache in place | Not implemented |
-| Flash layout changes (`FLASH.md`) | Applied to `pr90` on 2026-12-20 |
+| Flash layout changes (`FLASH.md`) | Applied to `app` on 2026-12-20 |
 | Which app the repository's manifest and CI describe | The Rust app: the C app was removed on 2026-12-23 |
-| The second computations in `pr90` | Left out on 2026-12-20 (4.5) |
-| Signing for lean-account with ECDSA k1 and leanSPHINCS | In the `pr90` build, run on a Nano S Plus and on hegota-devnet-0 (`HYBRID.md`, sections 8 to 11) |
+| The second computations in `app` | Left out on 2026-12-20 (4.5) |
+| Signing for lean-account with ECDSA k1 and leanSPHINCS | In the `app` build, run on a Nano S Plus and on hegota-devnet-0 (`HYBRID.md`, sections 8 to 11) |
 
 ## 6. First device session (2026-12-20, Nano S Plus, firmware 1.6.x, a throwaway phrase)
 
-The `pr90` build of commit `a353dad` (ELF SHA-256 `5fe3d4a7...c8b7c46b`), loaded with `device/load.sh` and
+The `app` build of commit `a353dad` (ELF SHA-256 `5fe3d4a7...c8b7c46b`), loaded with `device/load.sh` and
 driven by `device/session.py`. Records: `results/device/`.
 
 | Check | Result |

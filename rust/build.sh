@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Builds the app for DEVICE (nanosplus by default, nanox, stax, flex) in the local builder image: rust/out/leansphincs*.elf.
+#   rust/build.sh [app] [app-144]   app-144 is the same app over the earlier 144-bit scheme (Nano S Plus, emulator only)
 set -euo pipefail
 cd "$(dirname "$0")"
 envdir="$(realpath ../env)"
@@ -12,11 +14,12 @@ case "$device" in
 esac
 mkdir -p out "$cache"
 if (( $# == 0 )); then
-  if [[ $device == nanosplus ]]; then set -- stand pr90; else set -- pr90; fi
+  if [[ $device == nanosplus ]]; then set -- app-144 app; else set -- app; fi
 fi
 for profile in "$@"; do
-  case "$profile" in stand|pr90) ;; *) exit 2;; esac
-  [[ $device == nanosplus || $profile == pr90 ]] || exit 2
+  bin="leansphincs${profile#app}"  # leansphincs, or leansphincs-144
+  case "$profile" in app|app-144) ;; *) exit 2;; esac
+  [[ $device == nanosplus || $profile == app ]] || exit 2
   action="${ACTION:-build}"
   case "$action" in
     build) flags=(-- --locked) ;;
@@ -28,10 +31,10 @@ for profile in "$@"; do
       -e CARGO_HOME=/cargo -e LEDGER_SDK_PATH=/sdk26 -e HEAP_SIZE=2048 \
       -- cargo ledger "$action" "$device" "${flags[@]}"
   if [[ ${ACTION:-build} == build ]]; then
-    python3 tests/check_path.py "$profile" "$profile/target/$device/release/lsf-$profile"
-    cp "$profile/target/$device/release/lsf-$profile" "out/lsf-$profile$suffix.elf"
+    python3 tests/check_path.py "$profile" "$profile/target/$device/release/$bin"
+    cp "$profile/target/$device/release/$bin" "out/$bin$suffix.elf"
     # The install script of the same build (what device/load.sh sends), made by cargo ledger from this ELF.
-    cp "$profile/target/$device/release/lsf-$profile.apdu" "out/lsf-$profile$suffix.apdu"
-    sha256sum "out/lsf-$profile$suffix.elf"
+    cp "$profile/target/$device/release/$bin.apdu" "out/$bin$suffix.apdu"
+    sha256sum "out/$bin$suffix.elf"
   fi
 done

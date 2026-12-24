@@ -17,7 +17,7 @@ from transport import Dev
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/signer"))
 import k1
 import lean_ref as L
-import ref_pr90 as ref
+import ref_160 as ref
 import userop_ref as U
 
 ref.keccak256 = lambda data: keccak.new(digest_bits=256, data=data).digest()

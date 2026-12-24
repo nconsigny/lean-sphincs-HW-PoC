@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-profile="${1:?stand or pr90}"
+profile="${1:?app or app-144}"
 export DEVICE=${DEVICE:-nanosplus}
 case "$DEVICE" in
   nanosplus) suffix=; model=nanosp ;;
   nanox|stax|flex) suffix="-$DEVICE"; model=$DEVICE ;;
   *) exit 2 ;;
 esac
-elf="$PWD/out/lsf-$profile$suffix.elf"
+elf="$PWD/out/leansphincs${profile#app}$suffix.elf"
 api=$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 export SPECULOS_LOG="$PWD/out/speculos-$profile$suffix-${2:-default}${TEST_SCRIPT:+-fuzz}.log"
 case "${2:-default}" in

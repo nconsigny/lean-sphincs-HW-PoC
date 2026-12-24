@@ -4,7 +4,7 @@
 mod platform;
 use hw::{MSG, PK, SIG};
 use ledger_device_sdk::io::{init_comm, ApduHeader, Comm, Command, Event, Reply};
-use lsf_shell::{Reception, LENGTH, MAX_CHUNK, ORDER};
+use leansphincs_requests::{Reception, LENGTH, MAX_CHUNK, ORDER};
 use platform as hw;
 use zeroize::Zeroize;
 
@@ -36,14 +36,14 @@ struct App {
     bucket: u32,
     /// A user operation of a hybrid account (INS 0C): its bytes as they arrive, and, from the approval to the
     /// answer, the ECDSA signature of its hash.
-    #[cfg(pr90)]
-    rxop: Reception<{ lsf_shell::userop::MAX_OP }>,
-    #[cfg(pr90)]
+    #[cfg(not(scheme_144))]
+    rxop: Reception<{ leansphincs_requests::userop::MAX_OP }>,
+    #[cfg(not(scheme_144))]
     ecdsa: Option<[u8; 65]>,
-    #[cfg(pr90)]
+    #[cfg(not(scheme_144))]
     hybrid: bool,
     /// The review is of a user operation (INS 0C), with both signers or with leanSPHINCS alone.
-    #[cfg(pr90)]
+    #[cfg(not(scheme_144))]
     operation: bool,
 }
 
@@ -53,7 +53,7 @@ impl App {
         self.check.zeroize();
         self.pk.zeroize();
         self.rx.clear();
-        #[cfg(pr90)]
+        #[cfg(not(scheme_144))]
         {
             self.rxop.clear();
             if let Some(sig) = self.ecdsa.as_mut() {
@@ -126,12 +126,12 @@ impl App {
         if h.ins != 6 {
             self.rx.clear();
         }
-        #[cfg(pr90)]
+        #[cfg(not(scheme_144))]
         if h.ins != 12 {
             self.rxop.clear();
         }
-        if h.ins != 6 && !(cfg!(pr90) && h.ins == 12) {
-            if !matches!(h.ins, 3..=5 | 8..=10) && !(cfg!(pr90) && h.ins == 11) {
+        if h.ins != 6 && !(cfg!(not(scheme_144)) && h.ins == 12) {
+            if !matches!(h.ins, 3..=5 | 8..=10) && !(cfg!(not(scheme_144)) && h.ins == 11) {
                 return Err(0x6d00);
             }
             if h.p2 != 0 || !(h.p1 == 0 || h.ins == 8 || h.ins == 5 && h.p1 == 1) {
@@ -168,12 +168,12 @@ impl App {
                 self.op = Op::Deferred;
                 return Ok(None);
             }
-            #[cfg(pr90)]
+            #[cfg(not(scheme_144))]
             11 => {
                 out[..20].copy_from_slice(&hw::k1_address()?);
                 return Ok(Some(20));
             }
-            #[cfg(pr90)]
+            #[cfg(not(scheme_144))]
             12 => {
                 // A user operation of a hybrid account: the same review and the same engine as INS 06; the
                 // message is the operation's hash and eight zero bytes, and the approval also signs the hash
@@ -267,7 +267,7 @@ impl App {
                         self.begin()?;
                     }
                     // A hybrid account: the ECDSA signature of the hash first, kept until both are released.
-                    #[cfg(pr90)]
+                    #[cfg(not(scheme_144))]
                     if self.hybrid {
                         let mut hash = [0u8; 32];
                         hash.copy_from_slice(&self.message[..32]);
@@ -336,7 +336,7 @@ impl App {
                         let pk = hw::public_key()?;
                         self.finish(comm, SUCCESS, &pk);
                     }
-                    #[cfg(pr90)]
+                    #[cfg(not(scheme_144))]
                     hw::OK if hw::released() && self.hybrid => {
                         // The operation's hash, the ECDSA signature, the length of the leanSPHINCS signature.
                         let Some(ecdsa) = self.ecdsa else {
@@ -349,7 +349,7 @@ impl App {
                         self.finish(comm, SUCCESS, &out);
                         out.zeroize();
                     }
-                    #[cfg(pr90)]
+                    #[cfg(not(scheme_144))]
                     hw::OK if hw::released() && self.operation => {
                         // An account with leanSPHINCS alone: the operation's hash, the signature's length.
                         let mut out = [0; 32 + 2];
@@ -385,13 +385,13 @@ extern "C" fn app_body() {
         pk: [0; PK],
         credit: 2,
         bucket: 0,
-        #[cfg(pr90)]
+        #[cfg(not(scheme_144))]
         rxop: Reception::default(),
-        #[cfg(pr90)]
+        #[cfg(not(scheme_144))]
         ecdsa: None,
-        #[cfg(pr90)]
+        #[cfg(not(scheme_144))]
         hybrid: false,
-        #[cfg(pr90)]
+        #[cfg(not(scheme_144))]
         operation: false,
     };
     loop {

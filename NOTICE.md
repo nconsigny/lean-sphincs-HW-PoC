@@ -7,15 +7,15 @@
 This repository is a fork of [TomWambsgans/hardware-wallet-benchmark](https://github.com/TomWambsgans/hardware-wallet-benchmark),
 which had no licence file on 2026-12-23. What is still his here is not licensed by this repository:
 
-- `ledger-app/src/crypto/keccak.c` and `keccak.h`, in good part. **The Rust app compiles them.**
-- `legacy-p99r/scripts/gen_asm.py`, in good part: it generates `ledger-app/src/crypto/keccak_v2_thumb2.S`, which the
+- `rust/engine/keccak.c` and `keccak.h`, in good part. **The Rust app compiles them.**
+- `legacy-p99r/scripts/gen_asm.py`, in good part: it generates `rust/engine/keccak_v2_thumb2.S`, which the
   Rust app also compiles.
 - `host/`; `leanvm-pow/` except `vendor/`; `BENCHMARK.md`, `results/`, `vectors/`, `trezor/`.
 - `tests/emu/`, and parts of `legacy-p99r/`. `git blame` gives the lines.
 
 ## lean-sphincs: MIT or Apache-2.0
 
-`tests/signer/ref.py` and `rust/tests/ref_pr90.py` are `evm/sphincs.py` of
+`tests/signer/ref.py` and `rust/tests/ref_160.py` are `evm/sphincs.py` of
 [ethereum/lean-sphincs](https://github.com/ethereum/lean-sphincs) at commits `898685d` and `1acb541`, copied verbatim
 below a short header. They are used here under the MIT licence:
 
@@ -40,5 +40,5 @@ below a short header. They are used here under the MIT licence:
 
 - `leanvm-pow/vendor/leanVM`: MIT or Apache-2.0, its licence files are beside it.
 - `rust/tests/vectors/eip-8141-mixed-signatures.json`: from [ethereum/EIPs](https://github.com/ethereum/EIPs) (CC0).
-- The icons in `rust/pr90/icons` and `rust/stand/icons` are drawn from the Ethereum logo
+- The icons in `rust/app/icons` and `rust/app-144/icons` are drawn from the Ethereum logo
   ([ethereum.org/assets](https://ethereum.org/assets/)). The licence gives no right to the logo.

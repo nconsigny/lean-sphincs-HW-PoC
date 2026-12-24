@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# The signer's code under ledger-app/src/crypto against the reference (tests/signer/ref.py: lean-sphincs commit
+# The signer's code under rust/engine against the reference (tests/signer/ref.py: lean-sphincs commit
 # 898685d, evm/sphincs.py, verbatim) and its vectors (tests/signer/vectors.json, written by gen_vectors.py).
 #
 #   tests/signer/run.sh --scheme     the scheme-layer stage alone
 #   tests/signer/run.sh              that stage, then the device stages
+#   tests/signer/run.sh --mutants    the mutants alone (the CI runs them in a job of their own)
 #
 # STAGE 1, THE SCHEME LAYER (lsf.c alone, through tests/signer/lsf_kat.c and kat.py):
 #   the reference's fast Keccak        pycryptodome's Keccak-256 and SHAKE256 against ref.py's own sponges
@@ -126,14 +127,15 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 ENVDIR="${LEDGER_POC_ENV:-$ROOT/env}"
-S="$ROOT/ledger-app/src/crypto"
+S="$ROOT/rust/engine"
+SC="$S/scheme-144"  # the scheme these tests are written for
 T="$ROOT/tests/signer"
 OUT="${LSF_BUILD_DIR:-$T/build}"
 PY="${PY:-$ENVDIR/venv/bin/python}"
 CC="${CC:-gcc}"
 mkdir -p "$OUT"
 HARNESS="-DLSF_TEST_HARNESS=1"   # every build of lsf_cli: a harness of the tests, not a device build (lsf_dev.h)
-SRC="$HARNESS $T/lsf_cli.c $S/lsf.c $S/lsf_dev.c $S/keccak.c"
+SRC="$HARNESS $T/lsf_cli.c $SC/lsf.c $S/lsf_dev.c $S/keccak.c"
 WARN="-std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror"
 STATS="-DLSF_STATS=1"       # the builds of lsf_cli: the signer's own permutation counts, as a TEST build of the app
 SAN="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
@@ -141,15 +143,16 @@ NOT_RUN=""
 SCHEME_ONLY=0
 case "${1:-}" in
     --scheme) SCHEME_ONLY=1 ;;
+    --mutants) exec "$PY" -I "$T/mutants.py" --out "$OUT/mutants" --cc "$CC" ;;
     "") ;;
-    *) echo "usage: $0 [--scheme]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--scheme | --mutants]" >&2; exit 2 ;;
 esac
 QEMU=${LS_QEMU_ARM:-$ENVDIR/arch/root/usr/bin/qemu-arm-static}
 BUILDER=${LS_BUILDER_IMAGE:-$ENVDIR/builder}
 OVERLAY=${LSF_OVERLAY:-$ENVDIR/full-app/overlay}
 
 # ---- Stage 1: the scheme layer ----
-KAT_SRC="$T/lsf_kat.c $S/lsf.c $S/keccak.c"
+KAT_SRC="$T/lsf_kat.c $SC/lsf.c $S/keccak.c"
 REF_COMMIT=898685d6bc61ae81c58ebc292aaf3f18c593302a
 LS_REPO="${LEAN_SPHINCS_REPO:-$ROOT/../lean-sphincs}"
 echo "== scheme layer: the reference"
@@ -170,10 +173,10 @@ else
     echo "NOT CHECKED: keccak_rc.S against app 0.7.0's table byte for byte (commit ${RC_COMMIT:0:7} not in the git history)"
 fi
 echo "== scheme layer: native, -O2"
-$CC $WARN -O2 -I "$S" $KAT_SRC -o "$OUT/lsf_kat"
+$CC $WARN -O2 -I "$S" -I "$SC" $KAT_SRC -o "$OUT/lsf_kat"
 $PY -I "$T/kat.py" --cli "$OUT/lsf_kat" --fresh --random 400
 echo "== scheme layer: native, AddressSanitizer and UBSan"
-$CC $WARN -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -I "$S" $KAT_SRC -o "$OUT/lsf_kat_san"
+$CC $WARN -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -I "$S" -I "$SC" $KAT_SRC -o "$OUT/lsf_kat_san"
 $PY -I "$T/kat.py" --cli "$OUT/lsf_kat_san" --random 100
 if [ "${LSF_THUMB2:-1}" = 1 ]; then
     if [ ! -x "$QEMU" ] || [ ! -x "$BUILDER/rootfs/usr/bin/arm-none-eabi-gcc" ]; then
@@ -184,20 +187,20 @@ if [ "${LSF_THUMB2:-1}" = 1 ]; then
         mkdir -p "$OUT/thumb2-kat"
         cat > "$OUT/thumb2-kat/build.sh" <<'SH'
 set -e
-S=/app/ledger-app/src/crypto; T=/app/tests/signer
+S=/app/rust/engine; SC=$S/scheme-144; T=/app/tests/signer
 ARCH="-mcpu=cortex-m33 -mthumb"
 mkdir -p /tmp/o
-arm-none-eabi-gcc $ARCH -std=c99 -O3 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -fstack-usage -I $S -c $S/lsf.c -o /tmp/o/lsf.o
+arm-none-eabi-gcc $ARCH -std=c99 -O3 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -fstack-usage -I $S -I $SC -c $SC/lsf.c -o /tmp/o/lsf.o
 # the Keccak as the device has it: keccak.c every warning an error, the round constants, the permutation
-arm-none-eabi-gcc $ARCH -std=c99 -O3 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -I $S -c $S/keccak.c -o /tmp/o/keccak.o
+arm-none-eabi-gcc $ARCH -std=c99 -O3 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -I $S -I $SC -c $S/keccak.c -o /tmp/o/keccak.o
 arm-none-eabi-gcc $ARCH -c $S/keccak_rc.S -o /tmp/o/keccak_rc.o
 arm-none-eabi-gcc $ARCH -c $S/keccak_v2_thumb2.S -o /tmp/o/keccak_v2_thumb2.o
 echo "code size, arm-none-eabi-gcc -O3 as in the app (text data bss):"
 arm-none-eabi-size /tmp/o/lsf.o /tmp/o/keccak.o /tmp/o/keccak_rc.o /tmp/o/keccak_v2_thumb2.o | awk 'NR > 1 {sub("/tmp/o/", "", $6); printf "  %-18s %5d %3d %3d\n", $6, $1, $2, $3}'
 echo "largest stack frames of lsf.c, bytes (arm-none-eabi-gcc -O3):"
-cat /tmp/o/lsf.su | awk -F'\t' '{print "  " $2, $1}' | sed 's|/app/ledger-app/src/crypto/||' | sort -k1,1 -rn | head -8
-CORE="$S/keccak.c $S/keccak_rc.S $S/keccak_v2_thumb2.S $S/lsf.c"
-arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -I $S $T/lsf_kat.c $CORE -o /work/lsf_kat
+cat /tmp/o/lsf.su | awk -F'\t' '{print "  " $2, $1}' | sed 's|/app/rust/engine/||' | sort -k1,1 -rn | head -8
+CORE="$S/keccak.c $S/keccak_rc.S $S/keccak_v2_thumb2.S $SC/lsf.c"
+arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -I $S -I $SC $T/lsf_kat.c $CORE -o /work/lsf_kat
 SH
         "$ROOT/scripts/in-rootfs-overlay.sh" "$BUILDER" "$OVERLAY" -b "$ROOT:/app" -b "$OUT/thumb2-kat:/work" -- sh /work/build.sh
         $PY -I "$T/kat.py" --cli "$OUT/thumb2-kat/lsf_kat" --run "$QEMU -cpu cortex-m33" --random 100
@@ -222,17 +225,17 @@ oldstore() {  # oldstore <oldstore.py arguments>: the checks on stores of apps 0
 }
 
 echo "== native, the engine as a device build compiles it (no LSF_TEST_HARNESS): lsf_dev.h's #error, lsf_dev_reset"
-$CC $WARN -O2 -I "$S" -c "$S/lsf_dev.c" -o "$OUT/lsf_dev_device.o" \
+$CC $WARN -O2 -I "$S" -I "$SC" -c "$S/lsf_dev.c" -o "$OUT/lsf_dev_device.o" \
     || { echo "FAIL  the engine with its defaults does not compile as a device build"; exit 1; }
 if nm "$OUT/lsf_dev_device.o" | grep -q lsf_dev_reset; then
     echo "FAIL  a device build that is not a TEST build has lsf_dev_reset"; exit 1
 fi
-$CC $WARN -O2 -DLSF_TEST_MODE=1 -I "$S" -c "$S/lsf_dev.c" -o "$OUT/lsf_dev_test.o"
+$CC $WARN -O2 -DLSF_TEST_MODE=1 -I "$S" -I "$SC" -c "$S/lsf_dev.c" -o "$OUT/lsf_dev_test.o"
 nm "$OUT/lsf_dev_test.o" | grep -q ' T lsf_dev_reset' || { echo "FAIL  a TEST build has no lsf_dev_reset"; exit 1; }
 echo "PASS  the engine compiles as a device build with its defaults, without lsf_dev_reset (a TEST build has it)"
 for d in LSF_CM_TOP_TAGS=0 LSF_CM_DOUBLE_MIDDLE=0 LSF_CM_DOUBLE_BOTTOM=0 LSF_CM_DOUBLE_FORS=0 LSF_CM_COUNTER_RECHECK=0 LSF_CM_WALK_RECHECK=0 \
          LSF_LIFETIME=3u LSF_FAULT_HOOK=1; do
-    if $CC $WARN -O2 -D$d -I "$S" -c "$S/lsf_dev.c" -o "$OUT/lsf_dev_refused.o" 2>"$OUT/lsf_dev_refused.log"; then
+    if $CC $WARN -O2 -D$d -I "$S" -I "$SC" -c "$S/lsf_dev.c" -o "$OUT/lsf_dev_refused.o" 2>"$OUT/lsf_dev_refused.log"; then
         echo "FAIL  a device build that is not a TEST build compiles with $d"; exit 1
     fi
     grep -q 'a production build has its profile.s countermeasures' "$OUT/lsf_dev_refused.log" \
@@ -240,10 +243,10 @@ for d in LSF_CM_TOP_TAGS=0 LSF_CM_DOUBLE_MIDDLE=0 LSF_CM_DOUBLE_BOTTOM=0 LSF_CM_
 done
 echo "PASS  a device build that is not a TEST build does not compile with a countermeasure off, another lifetime or the fault injector (lsf_dev.h's #error, 8 builds)"
 echo "== native, -O2"
-$CC $WARN $STATS -O2 -I "$S" $SRC -o "$OUT/lsf_cli"
+$CC $WARN $STATS -O2 -I "$S" -I "$SC" $SRC -o "$OUT/lsf_cli"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli"
 echo "== native, AddressSanitizer and UBSan"
-$CC $WARN $STATS $SAN -I "$S" $SRC -o "$OUT/lsf_cli_san"
+$CC $WARN $STATS $SAN -I "$S" -I "$SC" $SRC -o "$OUT/lsf_cli_san"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_san" --quick
 SWEEP="${LSF_SWEEP:-5000}"
 echo "== native, slices: every budget from 1 to $SWEEP, the slice rule's bound, the approval and what is held back, abort, the carried state of a FORS tree"
@@ -255,14 +258,14 @@ fi
 echo "== native, slices under AddressSanitizer and UBSan"
 $PY -I "$T/slices.py" --cli "$OUT/lsf_cli_san" --quick
 echo "== native, LSF_STATS=0: the signer as the app's default build has it, without the statistics"
-$CC $WARN -O2 -I "$S" $SRC -o "$OUT/lsf_cli_nostats"
+$CC $WARN -O2 -I "$S" -I "$SC" $SRC -o "$OUT/lsf_cli_nostats"
 $PY -I "$T/slices.py" --cli "$OUT/lsf_cli_nostats" --quick
 echo "== native, LSF_SEED_STORED=0: the signer as the SLIP-21 build has it, no seed in the store"
-$CC $WARN $STATS -O2 -DLSF_SEED_STORED=0 -I "$S" $SRC -o "$OUT/lsf_cli_noseed"
+$CC $WARN $STATS -O2 -DLSF_SEED_STORED=0 -I "$S" -I "$SC" $SRC -o "$OUT/lsf_cli_noseed"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_noseed" --quick
 $PY -I "$T/slices.py" --cli "$OUT/lsf_cli_noseed" --quick
 echo "== native, LSF_TEST_MODE=1: the signer as the app's TEST build has it (header mode 'T', the seed kept, the statistics)"
-$CC $WARN -O2 -DLSF_TEST_MODE=1 -I "$S" $SRC -o "$OUT/lsf_cli_test"
+$CC $WARN -O2 -DLSF_TEST_MODE=1 -I "$S" -I "$SC" $SRC -o "$OUT/lsf_cli_test"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_test" --quick
 $PY -I "$T/slices.py" --cli "$OUT/lsf_cli_test" --quick
 echo "== native, stores written by app 0.5.0 (22 + 6 + 6), app 0.6.0 (16 + 6 + 6) and app 0.7.0 (18 + 5 + 5)"
@@ -272,22 +275,22 @@ oldstore --cli "$OUT/lsf_cli_san"
 echo "== native, stores written by apps 0.5.0 to 0.7.0, to the signer that keeps no seed (LSF_SEED_STORED=0)"
 oldstore --cli "$OUT/lsf_cli_noseed"
 echo "== native, LSF_LIFETIME=3"
-$CC $WARN $STATS -O2 -DLSF_LIFETIME=3u -I "$S" $SRC -o "$OUT/lsf_cli_life3"
+$CC $WARN $STATS -O2 -DLSF_LIFETIME=3u -I "$S" -I "$SC" $SRC -o "$OUT/lsf_cli_life3"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_life3" --lifetime 3
 echo "== native, LSF_GRIND_UNIT=8: the randomizer walk in runs of 8 digests"
-$CC $WARN $STATS -O2 -DLSF_GRIND_UNIT=8u -I "$S" $SRC -o "$OUT/lsf_cli_grind8"
+$CC $WARN $STATS -O2 -DLSF_GRIND_UNIT=8u -I "$S" -I "$SC" $SRC -o "$OUT/lsf_cli_grind8"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_grind8" --grind-unit 8
 $PY -I "$T/slices.py" --cli "$OUT/lsf_cli_grind8" --quick
 echo "== native, LSF_GRIND_UNIT=8 under AddressSanitizer and UBSan"
-$CC $WARN $STATS $SAN -DLSF_GRIND_UNIT=8u -I "$S" $SRC -o "$OUT/lsf_cli_grind8_san"
+$CC $WARN $STATS $SAN -DLSF_GRIND_UNIT=8u -I "$S" -I "$SC" $SRC -o "$OUT/lsf_cli_grind8_san"
 $PY -I "$T/check.py" --cli "$OUT/lsf_cli_grind8_san" --grind-unit 8 --quick
 echo "== native, fault injection (every countermeasure)"
-$CC $WARN $STATS -O2 -DLSF_FAULT_HOOK=1 -I "$S" $SRC -o "$OUT/lsf_cli_fault"
+$CC $WARN $STATS -O2 -DLSF_FAULT_HOOK=1 -I "$S" -I "$SC" $SRC -o "$OUT/lsf_cli_fault"
 $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_fault"
 echo "== native, fault injection, every signature in steps of 137 units"
 $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_fault" --budget 137
 echo "== native, fault injection under AddressSanitizer and UBSan"
-$CC $WARN $STATS $SAN -DLSF_FAULT_HOOK=1 -I "$S" $SRC -o "$OUT/lsf_cli_fault_san"
+$CC $WARN $STATS $SAN -DLSF_FAULT_HOOK=1 -I "$S" -I "$SC" $SRC -o "$OUT/lsf_cli_fault_san"
 $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_fault_san"
 echo "== native, fault injection under AddressSanitizer and UBSan, every signature in steps of 137 units"
 $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_fault_san" --budget 137
@@ -295,7 +298,7 @@ variant() {  # variant <name> <faults.py option> <defines...>: the vectors, the 
     local name="$1" opt="$2"
     shift 2
     echo "== native, variant: $name"
-    $CC $WARN $STATS -O2 -DLSF_FAULT_HOOK=1 "$@" -I "$S" $SRC -o "$OUT/lsf_cli_$opt"
+    $CC $WARN $STATS -O2 -DLSF_FAULT_HOOK=1 "$@" -I "$S" -I "$SC" $SRC -o "$OUT/lsf_cli_$opt"
     $PY -I "$T/check.py" --cli "$OUT/lsf_cli_$opt" --quick >/dev/null || { echo "FAIL  the vectors differ in this variant"; exit 1; }
     echo "PASS  the vectors are the same (honest signatures do not change)"
     $PY -I "$T/faults.py" --cli "$OUT/lsf_cli_$opt" "--$opt"
@@ -321,21 +324,21 @@ if [ "${LSF_THUMB2:-1}" = 1 ]; then
         mkdir -p "$OUT/thumb2"
         cat > "$OUT/thumb2/build.sh" <<'SH'
 set -e
-S=/app/ledger-app/src/crypto; T=/app/tests/signer
+S=/app/rust/engine; SC=$S/scheme-144; T=/app/tests/signer
 ARCH="-mcpu=cortex-m33 -mthumb"
 mkdir -p /tmp/o
-for f in lsf lsf_dev; do
-    arm-none-eabi-gcc $ARCH -std=c99 -Os -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -fstack-usage -I $S -c $S/$f.c -o /tmp/o/$f.o
+for f in $SC/lsf $S/lsf_dev; do
+    arm-none-eabi-gcc $ARCH -std=c99 -Os -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -fstack-usage -I $S -I $SC -c $f.c -o /tmp/o/$(basename $f).o
 done
 # the engine as the SLIP-21 build has it (no seed in the store): it compiles, every warning an error
-arm-none-eabi-gcc $ARCH -std=c99 -Os -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -DLSF_SEED_STORED=0 -I $S -c $S/lsf_dev.c -o /tmp/o/noseed.o
+arm-none-eabi-gcc $ARCH -std=c99 -Os -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -DLSF_SEED_STORED=0 -I $S -I $SC -c $S/lsf_dev.c -o /tmp/o/noseed.o
 echo "code size, arm-none-eabi-gcc -Os (text data bss):"
 arm-none-eabi-size /tmp/o/lsf.o /tmp/o/lsf_dev.o | awk 'NR > 1 {printf "  %-12s %5d %3d %3d\n", $6, $1, $2, $3}' | sed 's|/tmp/o/||'
 echo "largest stack frames, bytes (arm-none-eabi-gcc -Os):"
 cat /tmp/o/lsf*.su | awk -F'\t' '{print "  " $2, $1}' | sort -k1,1 -rn | head -8
-CORE="$S/keccak.c $S/keccak_rc.S $S/keccak_v2_thumb2.S $S/lsf.c $S/lsf_dev.c"
-arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_STATS=1 -DLSF_TEST_HARNESS=1 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli
-arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_STATS=1 -DLSF_TEST_HARNESS=1 -DLSF_FAULT_HOOK=1 -I $S $T/lsf_cli.c $CORE -o /work/lsf_cli_fault
+CORE="$S/keccak.c $S/keccak_rc.S $S/keccak_v2_thumb2.S $SC/lsf.c $S/lsf_dev.c"
+arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_STATS=1 -DLSF_TEST_HARNESS=1 -I $S -I $SC $T/lsf_cli.c $CORE -o /work/lsf_cli
+arm-none-eabi-gcc $ARCH -std=gnu99 -O2 -w --specs=rdimon.specs -DKECCAK_PERM=2 -DLSF_STATS=1 -DLSF_TEST_HARNESS=1 -DLSF_FAULT_HOOK=1 -I $S -I $SC $T/lsf_cli.c $CORE -o /work/lsf_cli_fault
 SH
         "$ROOT/scripts/in-rootfs-overlay.sh" "$BUILDER" "$OVERLAY" -b "$ROOT:/app" -b "$OUT/thumb2:/work" -- sh /work/build.sh
         $PY -I "$T/check.py" --cli "$OUT/thumb2/lsf_cli" --run "$QEMU -cpu cortex-m33" --quick

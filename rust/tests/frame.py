@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/signer"))
 import frame_ref as F
 import k1
 import lean_ref as L
-import ref_pr90 as ref
+import ref_160 as ref
 
 ref.keccak256 = lambda data: keccak.new(digest_bits=256, data=data).digest()
 ref.shake256 = lambda data, n: hashlib.shake_256(data).digest(n)

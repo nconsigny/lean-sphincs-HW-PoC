@@ -11,8 +11,8 @@ APPVERSION_P = 0
 APPVERSION = "$(APPVERSION_M).$(APPVERSION_N).$(APPVERSION_P)"
 
 APP_SOURCE_PATH += src
-# Keccak-f[1600]: PQ Bench's assembly (ledger-app/src/crypto).
-CRYPTO = ../../../ledger-app/src/crypto
+# Keccak-f[1600]: PQ Bench's assembly (rust/engine).
+CRYPTO = ../../../rust/engine
 APP_SOURCE_FILES += $(CRYPTO)/keccak.c $(CRYPTO)/keccak_thumb2.S
 INCLUDES_PATH += $(CRYPTO)
 # The verifier, a Rust static library (../build.sh builds it first).

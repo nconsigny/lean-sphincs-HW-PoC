@@ -4,16 +4,14 @@ name: Rust app (rust/) host tests and device builds
 # The Rust app of rust/ (0.9.0). Checks of this repository's own, not Ledger's reusable workflows, which
 # read ledger_app.toml and have not been tried on this app.
 #
-# - host_tests: needs only cargo and gcc. The shell crate's tests (the transaction parser and the chunk
+# - host_tests: needs only cargo and gcc. The requests crate's tests (the transaction parser and the chunk
 #   reassembly on random input) and its lints; the engine's two storage policies under AddressSanitizer
 #   (rust/native.sh); power loss at every store write and damage to every page (rust/powerloss.sh).
-# - device_builds: the four device binaries of the pr90 profile in Ledger's builder image, with the C SDK at
+# - device_builds: the app for the four devices in Ledger's builder image, with the C SDK at
 #   v26.6.4 as rust/build.sh pins it, and the derivation path of each binary against its install parameters.
 #
-# NOT RUN YET: this file was written in a sandbox without GitHub Actions. The host tests are the commands that
-# pass locally; the device build repeats rust/build.sh without its local rootless overlay and has not been tried
-# in this image by this workflow. The emulator tests (rust/test.sh: the review flow, tests/apdu_fuzz.py,
-# tests/stack.py) are not here: they use the local rootless Speculos setup of scripts/speculos-rootless.sh.
+# The emulator tests (rust/test.sh: the review flow, tests/apdu_fuzz.py, tests/stack.py) are not here: they use
+# the local rootless Speculos setup of scripts/speculos-rootless.sh.
 
 on:
   workflow_dispatch:
@@ -36,11 +34,11 @@ jobs:
       - name: Clone the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Shell crate tests and the engine's storage policies under the sanitizers
+      - name: Requests crate tests and the engine's storage policies under the sanitizers
         run: rust/native.sh
 
-      - name: Shell crate lints
-        run: cargo clippy --locked --manifest-path rust/lsf-shell/Cargo.toml --all-targets -- -D warnings
+      - name: Requests crate lints
+        run: cargo clippy --locked --manifest-path rust/requests/Cargo.toml --all-targets -- -D warnings
 
       - name: Power loss at every store write, damage to every page
         env:
@@ -48,7 +46,7 @@ jobs:
         run: rust/powerloss.sh
 
   device_builds:
-    name: Build pr90 for ${{ matrix.device }}
+    name: Build for ${{ matrix.device }}
     runs-on: ubuntu-24.04
     container: ghcr.io/ledgerhq/ledger-app-builder/ledger-app-builder@sha256:ed0e669bd02ffe3078305f038ea003c6b280761d1643835332c11b5619a05b05
     strategy:
@@ -63,14 +61,14 @@ jobs:
         run: git clone --depth 1 --branch v26.6.4 https://github.com/LedgerHQ/ledger-secure-sdk /tmp/sdk26
 
       - name: Build
-        working-directory: rust/pr90
+        working-directory: rust/app
         env:
           LEDGER_SDK_PATH: /tmp/sdk26
           HEAP_SIZE: "2048"
         run: cargo ledger build ${{ matrix.device }} -- --locked
 
       - name: The derivation path in the binary against its install parameters
-        run: python3 rust/tests/check_path.py pr90 rust/pr90/target/${{ matrix.device }}/release/lsf-pr90
+        run: python3 rust/tests/check_path.py app rust/app/target/${{ matrix.device }}/release/leansphincs
 
       - name: SHA-256 of the binary
-        run: sha256sum rust/pr90/target/${{ matrix.device }}/release/lsf-pr90
+        run: sha256sum rust/app/target/${{ matrix.device }}/release/leansphincs

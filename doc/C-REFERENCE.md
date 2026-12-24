@@ -1,7 +1,7 @@
 # The C app 0.8.0 (reference)
 
 > **The C app was removed on 2026-12-23; the app is the Rust one, [`../rust`](../rust/README.md).** This page is kept
-> for what it says of the signing engine (`ledger-app/src/crypto`), which the Rust app compiles, and of its tests
+> for what it says of the signing engine (now in `rust/engine`), which the Rust app compiles, and of its tests
 > (`tests/signer`). Everything else it names is at commit `142d702`: the app, `unit-tests/`, `fuzzing/`, `dist/`,
 > `tests/emu`, `tests/standalone`, the build scripts and Ledger's CI workflows.
 

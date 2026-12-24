@@ -1,4 +1,4 @@
-"""Writes lsf-shell/tests/userop_vectors.txt: user operations, their hash and their screens as this script
+"""Writes requests/tests/userop_vectors.txt: user operations, their hash and their screens as this script
 works them out (tests/userop_ref.py and the formatting below, written independently of the app), and
 operations the app must refuse. One case a line: the bytes sent, then the hash and the screens joined by
 '|', or REFUSED and why. A fixed generator: the file is the same at every run."""
@@ -148,7 +148,7 @@ import datetime
 
 import lean_ref as L
 
-# The keys the test gives the app (lsf-shell/tests/userop.rs): an ECDSA owner address and a leanSPHINCS key.
+# The keys the test gives the app (requests/tests/userop.rs): an ECDSA owner address and a leanSPHINCS key.
 OWNER, PK = bytes(range(0xA0, 0xB4)), bytes(range(0x10, 0x38))
 
 
@@ -401,6 +401,6 @@ for raw, why in (
 ):
     refuse(raw, why)
 
-out = Path(__file__).resolve().parents[1] / "lsf-shell/tests/userop_vectors.txt"
+out = Path(__file__).resolve().parents[1] / "requests/tests/userop_vectors.txt"
 out.write_text("\n".join(lines) + "\n")
 print(f"{len(lines)} cases -> {out}")

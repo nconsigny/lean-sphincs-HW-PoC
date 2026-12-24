@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "lsf-shell"
+name = "leansphincs-requests"
 version = "0.0.1"

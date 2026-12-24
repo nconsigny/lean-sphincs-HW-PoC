@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the pr90 build of the Rust app (rust/out/lsf-pr90.apdu, built by rust/build.sh) on a USB-connected,
+# Installs the app (rust/out/leansphincs.apdu, built by rust/build.sh) on a USB-connected,
 # unlocked Nano S Plus, then opens it. Run on the machine the device is plugged into.
 #
 # ALLOW-LIST: the .apdu and its .elf are sent only if the SHA-256 of each is in rust/device/APPROVED-SHA256
@@ -15,8 +15,8 @@ APP_NAME="leanSPHINCS"
 export APP_NAME
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-APDU="$HERE/../out/lsf-pr90.apdu"
-ELF="$HERE/../out/lsf-pr90.elf"
+APDU="$HERE/../out/leansphincs.apdu"
+ELF="$HERE/../out/leansphincs.elf"
 APPROVED="$HERE/APPROVED-SHA256"
 PY="${PY:-$ROOT/.venv/bin/python}"
 [ -x "$PY" ] || PY="$ROOT/../leanSPHINCS-ledger-poc/.venv/bin/python"

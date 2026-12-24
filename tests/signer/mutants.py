@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""That the device tests can fail: copies of the signer (ledger-app/src/crypto) with ONE check, ONE second
+"""That the device tests can fail: copies of the signer (rust/engine) with ONE check, ONE second
 computation, ONE limit of the slice rule, ONE wipe or ONE test of the approval taken out, each built with lsf_cli
 and run through the test that must then fail.
 
@@ -46,7 +46,8 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(HERE, "..", "..", "ledger-app", "src", "crypto")
+SRC = os.path.join(HERE, "..", "..", "rust", "engine")
+SCHEME = os.path.join(SRC, "scheme-144")
 FORS_HEAD = "static int fors_run(lsf_dev_t *d, bool to_sig, uint8_t root_out[LSF_N], uint32_t limit) {"
 FORS_NEXT = "        ok = lsf_secrets_next(&d->u.s.fs, secret) && ok;\n"
 FORS_CALL = "        lsf_fors_secrets(&d->u.s.fs, &d->key, tree, keypair, c);\n"
@@ -392,9 +393,10 @@ def make(out, name, edits):
     d = os.path.join(out, name)
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
-    for f in os.listdir(SRC):
-        if os.path.isfile(os.path.join(SRC, f)):
-            shutil.copy(os.path.join(SRC, f), d)
+    for src in (SRC, SCHEME):
+        for f in os.listdir(src):
+            if os.path.isfile(os.path.join(src, f)):
+                shutil.copy(os.path.join(src, f), d)
     shutil.copy(os.path.join(HERE, "lsf_cli.c"), d)
     for edit in edits:
         fn, old, new = edit[:3]

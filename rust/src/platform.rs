@@ -20,7 +20,7 @@ mod lsf {
 const SEED: usize = 32;
 
 use ledger_device_sdk::nbgl::NbglGlyph;
-use lsf_shell::{Fields, Text, MAX_CHUNK, PAIRS};
+use leansphincs_requests::{Fields, Text, MAX_CHUNK, PAIRS};
 use zeroize::{Zeroize, Zeroizing};
 pub const MSG: usize = lsf::LSF_MSG_BYTES as usize;
 pub const PK: usize = lsf::LSF_PK_BYTES as usize;
@@ -34,12 +34,12 @@ pub const WAIT: i32 = 2;
 const _: () =
     assert!(lsf::LSF_SEED_BYTES == 32 && SIG <= u16::MAX as usize && lsf::LSF_FLAGS == FLAGS);
 /// The fault countermeasures the engine was built with, as INFO reports them (lsf_dev.h, LSF_CM_FLAGS): every one
-/// for `stand`; for `pr90` the tags, the second counter search and the walk run again, without the three second
+/// for the 144-bit scheme; for the app the tags, the second counter search and the walk run again, without the three second
 /// computations.
 // (The binding's type follows the value's size, so each profile names its own.)
-#[cfg(pr90)]
+#[cfg(not(scheme_144))]
 const FLAGS: u16 = 0x31;
-#[cfg(not(pr90))]
+#[cfg(scheme_144)]
 const FLAGS: u32 = 0x3f;
 /// What the review callback stores: two words whose every bit differs. The approval word is the engine's token.
 const APPROVE: u32 = lsf::LSF_APPROVE_TOKEN;
@@ -65,16 +65,16 @@ unsafe extern "C" {
     // The review's progress bar: `lit` of the 128 pixels of the screen's bottom edge (the shim).
     #[cfg(not(any(ledger_device = "stax", ledger_device = "flex")))]
     fn lsf_bar(lit: u32);
-    #[cfg(pr90)]
+    #[cfg(not(scheme_144))]
     fn lsf_k1_address(path: *const u32, out: *mut u8) -> u32;
-    #[cfg(pr90)]
+    #[cfg(not(scheme_144))]
     fn lsf_k1_sign(path: *const u32, hash: *const u8, out: *mut u8) -> u32;
 }
 /// The master key string of the user's decision (16 ASCII bytes).
 const MASTER_KEY: &[u8; 16] = b"leanSPHINCS seed";
-// Keep the legacy parameter-derived path exclusive to stand.
-#[cfg(not(pr90))]
-const CONTEXT: [u8; 40] = lsf_shell::seed::context(
+// Only the 144-bit scheme has the earlier path, derived from its parameters.
+#[cfg(scheme_144)]
+const CONTEXT: [u8; 40] = leansphincs_requests::seed::context(
     lsf::LSF_N,
     [lsf::LSF_H0, lsf::LSF_H1, lsf::LSF_HTOP],
     lsf::LSF_K,
@@ -83,10 +83,10 @@ const CONTEXT: [u8; 40] = lsf_shell::seed::context(
     lsf::LSF_V,
     lsf::LSF_T,
 );
-#[cfg(not(pr90))]
-const PARAM_INDEX: u32 = lsf_shell::seed::param_index(lsf::LSF_SCHEME_ID, &CONTEXT);
+#[cfg(scheme_144)]
+const PARAM_INDEX: u32 = leansphincs_requests::seed::param_index(lsf::LSF_SCHEME_ID, &CONTEXT);
 
-#[cfg(pr90)]
+#[cfg(not(scheme_144))]
 const _: () = assert!(
     lsf::LSF_SCHEME_ID == 0x1acb5413
         && lsf::LSF_KEPT_B == 10
@@ -103,7 +103,7 @@ const _: () = assert!(
         && MSG == 40
         && PK == 40
 );
-#[cfg(not(pr90))]
+#[cfg(scheme_144)]
 const _: () = assert!(
     PARAM_INDEX == 345915949
         && lsf::LSF_SCHEME_ID == 0x898685d6
@@ -111,9 +111,9 @@ const _: () = assert!(
         && MSG == 36
         && PK == 36
 );
-#[cfg(pr90)]
-const DEFAULT_PATH: [u32; 5] = lsf_shell::seed::PR90_PATH;
-#[cfg(not(pr90))]
+#[cfg(not(scheme_144))]
+const DEFAULT_PATH: [u32; 5] = leansphincs_requests::seed::KEY_PATH;
+#[cfg(scheme_144)]
 const DEFAULT_PATH: [u32; 4] = [
     0x8000_4C53,
     0x8000_003C,
@@ -126,9 +126,9 @@ const DEFAULT_PATH: [u32; 4] = [
 pub static LSF_PATH: [u32; lsf::LSF_PATH_WORDS as usize] = DEFAULT_PATH;
 
 fn frame_ok() -> bool {
-    #[cfg(pr90)]
+    #[cfg(not(scheme_144))]
     let context: &[u8] = b"leanSPHINCS:160-v1";
-    #[cfg(not(pr90))]
+    #[cfg(scheme_144)]
     let context: &[u8] = &CONTEXT;
     // SAFETY: lsf_frame returns its immutable static frame with the length from the same C header.
     let f = unsafe { core::slice::from_raw_parts(lsf::lsf_frame(), lsf::LSF_FRAME_BYTES as usize) };
@@ -290,10 +290,10 @@ extern "C" fn sample_main(_arg0: u32) {
 }
 
 use core::{ffi::CStr, fmt::Write, ptr::null};
-pub const NAME: &CStr = if cfg!(pr90) {
+pub const NAME: &CStr = if cfg!(not(scheme_144)) {
     c"leanSPHINCS"
 } else {
-    c"leanSPHINCS stand"
+    c"leanSPHINCS 144"
 };
 
 pub fn init() {
@@ -501,7 +501,7 @@ pub fn transaction(tx: &[u8]) -> Result<([u8; MSG], u8), u16> {
     Ok((m, n))
 }
 /// The owner address of the hybrid account's ECDSA key.
-#[cfg(pr90)]
+#[cfg(not(scheme_144))]
 pub fn k1_address() -> Result<[u8; 20], u16> {
     if locked() {
         return Err(0xb00c);
@@ -514,7 +514,7 @@ pub fn k1_address() -> Result<[u8; 20], u16> {
     Ok(out)
 }
 /// The ECDSA signature of a user operation's hash: r, s, v.
-#[cfg(pr90)]
+#[cfg(not(scheme_144))]
 pub fn k1_sign(hash: &[u8; 32]) -> Result<[u8; 65], u16> {
     if locked() {
         return Err(0xb00c);
@@ -531,13 +531,13 @@ pub fn k1_sign(hash: &[u8; 32]) -> Result<[u8; 65], u16> {
 /// message, a frame transaction): its screens, and the 40-byte message leanSPHINCS signs for it, which is the
 /// request's digest followed by eight zero bytes, or a frame transaction's 40-byte signature hash. The ECDSA
 /// key signs its first 32 bytes.
-#[cfg(pr90)]
+#[cfg(not(scheme_144))]
 pub fn user_op(raw: &[u8], hybrid: bool) -> Result<([u8; MSG], u8), u16> {
     // The device's own keys: they say which signatures the approval gives, and they are the initial signers of
     // the account a wallet is installed on.
     let pk = public_key()?;
     let device_owner = k1_address()?;
-    let keys = lsf_shell::userop::Keys {
+    let keys = leansphincs_requests::userop::Keys {
         owner: hybrid.then_some(&device_owner),
         device_owner: &device_owner,
         public_key: &pk,
@@ -578,8 +578,8 @@ pub fn home() {
             NAME.as_ptr(),
             &raw const (*u).icon,
             // The touch devices show the name above this text; the Nano devices show this text alone.
-            if cfg!(not(pr90)) {
-                c"leanSPHINCS stand\nPost-quantum demo"
+            if cfg!(scheme_144) {
+                c"leanSPHINCS 144\nPost-quantum demo"
             } else if cfg!(any(ledger_device = "stax", ledger_device = "flex")) {
                 c"Post-quantum signer\nfor Ethereum"
             } else {

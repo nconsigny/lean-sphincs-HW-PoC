@@ -1,8 +1,8 @@
 //! The user-operation parser against vectors worked out independently (rust/tests/gen_userop_vectors.py and
 //! userop_ref.py, the latter checked against lean-account's contracts), and on random and mutated input.
 
-use lsf_shell::userop::{keccak256, Keys, MAX_OP};
-use lsf_shell::{Fields, INVALID, PAIRS};
+use leansphincs_requests::userop::{keccak256, Keys, MAX_OP};
+use leansphincs_requests::{Fields, INVALID, PAIRS};
 
 fn unhex(s: &str) -> Vec<u8> {
     (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect()

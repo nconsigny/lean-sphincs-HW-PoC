@@ -43,7 +43,7 @@ The tools these need are in [rust/README.md](rust/README.md); loading and testin
 
 | | |
 |---|---|
-| `ledger-app/src/crypto`, `tests/signer` | The signing engine the Rust app compiles, and its tests |
+| `rust/engine`, `tests/signer` | The signing engine the Rust app compiles, and its tests |
 | `scripts` | The builder image and the emulator, without Docker or root |
 | `doc` | [DESIGN.md](doc/DESIGN.md), the design of the engine; [TRANSACTION.md](doc/TRANSACTION.md), the demonstration format; [C-REFERENCE.md](doc/C-REFERENCE.md), the C app this one replaced, removed on 2026-12-23 and still in the history |
 | `legacy-p99r` | The first proof of concept, with its device measurements and the safety record |

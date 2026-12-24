@@ -104,11 +104,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#if defined(LSF_PR90)
-#include "engine/lsf.h"
-#else
-#include "lsf.h"
-#endif
+#include "lsf.h"  // the scheme: scheme/ (160-bit hashes, the app's), or scheme-144/ (the earlier one, for tests)
 
 #ifndef LSF_TEST_MODE
 #define LSF_TEST_MODE 0
@@ -121,9 +117,9 @@
 #define LSF_HDR_OFF      0u
 #define LSF_TREE_OFF     (2u * LSF_PAGE)
 #define LSF_NODES        (2u * LSF_KEPT - 1u)  // 2,047
-// The profile of lean-sphincs commit 1acb541 (LSF_PR90) has a smaller store: 25 nodes a page, a counter ring of 8
+// The scheme of lean-sphincs commit 1acb541 (LSF_N = 20) has a smaller store: 25 nodes a page, a counter ring of 8
 // pages, and a tag record of 10 bytes (its check, its kind, a zero) in place of the root, the counter and those.
-#if defined(LSF_PR90)
+#if LSF_N == 20u
 #define LSF_NODES_PER_PG 25u
 #define LSF_RING_SLOTS   8u
 #define LSF_TAG_COMPACT  1
@@ -142,7 +138,7 @@
 #define LSF_TAG_PAGES    ((LSF_KEPT + LSF_TAGS_PER_PG - 1u) / LSF_TAGS_PER_PG)
 #define LSF_STORE_BYTES  (LSF_TAG_OFF + LSF_TAG_PAGES * LSF_PAGE)
 
-#if defined(LSF_PR90)
+#if LSF_N == 20u
 LSF_STATIC_ASSERT(LSF_TREE_PAGES == 82u && LSF_LEAF_PAGES == 40u && LSF_TAGS_PER_PG == 51u && LSF_TAG_PAGES == 21u &&
                   LSF_RING_OFF == 43008u && LSF_TAG_OFF == 47104u && LSF_STORE_BYTES == 57856u &&
                   LSF_NODES_PER_PG * LSF_N + 8u <= LSF_PAGE, store_layout);
@@ -159,12 +155,12 @@ LSF_STATIC_ASSERT(LSF_NODES_PER_PG *LSF_N + 8u <= LSF_PAGE && LSF_KEPT % LSF_TAG
 #define LSF_CM_TOP_TAGS 1
 #endif
 // The three second computations (the FORS key, the bottom tree, the middle tree at a top leaf's first signature)
-// are half of a signature's work. The profile of lean-sphincs commit 1acb541 (LSF_PR90) leaves them out: the
+// are half of a signature's work. The scheme of lean-sphincs commit 1acb541 (LSF_N = 20) leaves them out: the
 // owner's decision of 2026-12-20 (rust/doc/SECURITY.md, 4.5). What they stop is a transient fault that makes a
 // one-time key sign a wrong value, used by someone who holds the unlocked device and has fault equipment; such
 // a person can already sign anything. The tags, the second counter search, the walk run again and the
 // verification before release stay.
-#if defined(LSF_PR90)
+#if LSF_N == 20u
 #define LSF_CM_DOUBLE_DEFAULT 0
 #else
 #define LSF_CM_DOUBLE_DEFAULT 1

@@ -10,10 +10,10 @@ from pathlib import Path
 from Crypto.Hash import keccak
 from transport import Dev
 
-pr90 = sys.argv[1] == "pr90"
+app = sys.argv[1] == "app"  # or app-144, the earlier scheme
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/signer"))
-if pr90:
-    import ref_pr90 as ref
+if app:
+    import ref_160 as ref
 else:
     import ref
 ref.keccak256 = lambda data: keccak.new(digest_bits=256, data=data).digest()
@@ -25,7 +25,7 @@ seed = bytes.fromhex(
     )
 )
 material = hmac.digest(b"leanSPHINCS seed", seed, "sha512")
-path = (44, 1272979177, 0, 0, 0) if pr90 else (19539, 60, 345915949, 0)
+path = (44, 1272979177, 0, 0, 0) if app else (19539, 60, 345915949, 0)
 for index in path:
     material = hmac.digest(
         material[32:],
@@ -33,7 +33,7 @@ for index in path:
         "sha512",
     )
 expected_pk, sk = ref.keygen(material[:32], 10)
-if pr90:
+if app:
     # Independent public test vectors for the two fixtures selected by test.sh.
     if "TEST_BIP39" in os.environ:
         seed_hex = "9637caa3ce3042843bd2bc80edec4b3a574a484d6bb18c5da29fa2f58bff156c"

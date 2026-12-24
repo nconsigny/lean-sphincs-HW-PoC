@@ -1,5 +1,5 @@
 // Never part of a device build. From the engine's change of interface (doc/DESIGN.md 15, WP1) until the
-// application shell is replaced, ledger-app/src/main.c does not compile against ledger-app/src/crypto. For
+// application shell is replaced, ledger-app/src/main.c does not compile against rust/engine. For
 // `make ENABLE_SDK_WERROR=1 scan-build`, a scratch copy of ledger-app/ takes this file in place of its
 // src/main.c: the two store functions as the app gives them (bounded to the store), and each entry of
 // lsf_dev.h called once, so that the analyser walks the engine.

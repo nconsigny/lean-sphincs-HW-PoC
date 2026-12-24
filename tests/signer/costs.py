@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Keccak-f permutations of key generation and of a signature, by phase, measured on lsf_cli over N messages
-under vector key 0, and what each fault countermeasure adds (ledger-app/src/crypto/lsf_dev.h, LSF_CM_*).
+under vector key 0, and what each fault countermeasure adds (rust/engine/lsf_dev.h, LSF_CM_*).
 
     env/venv/bin/python -I tests/signer/costs.py --cli tests/signer/build/lsf_cli [--n 400] [--json FILE]
 

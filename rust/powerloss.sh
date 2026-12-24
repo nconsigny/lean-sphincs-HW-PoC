@@ -3,17 +3,16 @@
 # About 15 minutes on 16 cores. Logs in out/powerloss/.
 set -euo pipefail
 cd "$(dirname "$0")"
-src=../ledger-app/src/crypto
+src=engine
 mkdir -p .build out/powerloss
-for profile in stand pr90; do
-  opts=(); scheme="$src"
-  if [[ $profile == pr90 ]]; then opts=(-DLSF_PR90=1); scheme=engine; fi
+for profile in app-144 app; do
+  scheme="$src/scheme${profile#app}"
   gcc -O2 -Wall -Wextra -Werror -DLSF_SLIP10=1 -DLSF_SEED_STORED=0 -DLSF_TEST_MODE=0 -DLSF_FAULT_HOOK=0 \
-      "${opts[@]}" -I"$src" -I. tests/powerloss.c "$src/keccak.c" "$scheme/lsf.c" "$src/lsf_dev.c" \
+      -I"$src" -I"$scheme" tests/powerloss.c "$src/keccak.c" "$scheme/lsf.c" "$src/lsf_dev.c" \
       -o ".build/powerloss-$profile"
 done
 jobs=()
-for profile in ${PROFILES:-stand pr90}; do
+for profile in ${PROFILES:-app-144 app}; do
   jobs+=("$profile damage 0")
   for mode in 0 1 2 3 4 5 6; do jobs+=("$profile keygen $mode" "$profile sign $mode"); done
 done

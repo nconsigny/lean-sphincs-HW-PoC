@@ -1,4 +1,4 @@
-// Native harness of the signer (ledger-app/src/crypto/lsf_dev.c; lean-sphincs commit 898685d, standard profile)
+// Native harness of the signer (rust/engine/lsf_dev.c; lean-sphincs commit 898685d, standard profile)
 // over a byte-array store. Reads commands from stdin, one per line, and answers one line each:
 // THE SEED. The signer is handed the seed with each operation (lsf_dev.h). This harness passes, as the
 // application does, the seed the store keeps (lsf_dev_stored_seed) in a build that keeps it, and otherwise the

@@ -1,5 +1,5 @@
-# The Rust app, for Ledger's tools. `stand` is an emulator build of an older parameter set and is not listed.
+# The Rust app, for Ledger's tools. rust/app-144, an emulator build over an earlier scheme, is not listed.
 [app]
-build_directory = "./rust/pr90/"
+build_directory = "./rust/app/"
 sdk = "Rust"
 devices = ["nanos+", "nanox", "stax", "flex"]

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Slices of the signer and its approval (lsf_cli, any build of it; lean-sphincs commit 898685d, standard profile):
 a signature made in steps of any budget, approved at any time, is the signature of the vectors and costs the same
-permutations in every phase; no step does more than the slice rule allows (ledger-app/src/crypto/lsf_dev.h, "THE
+permutations in every phase; no step does more than the slice rule allows (rust/engine/lsf_dev.h, "THE
 SLICE RULE"); and nothing of what is held back exists, and nothing is written, before the approval (lsf_dev.h,
 "THE APPROVAL AND WHAT IS HELD BACK"); key generation by leaves and sub-steps under the same rule, resumable after a
 power cut at any of its writes, and a key whose counter record is lost (doc/DESIGN.md 8.2).

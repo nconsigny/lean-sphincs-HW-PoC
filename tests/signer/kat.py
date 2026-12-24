@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks the scheme layer alone (ledger-app/src/crypto/lsf.c through tests/signer/lsf_kat, any build of it)
+"""Checks the scheme layer alone (rust/engine/scheme-144/lsf.c through tests/signer/lsf_kat, any build of it)
 against tests/signer/vectors.json, the vectors of the reference (ref.py: lean-sphincs commit 898685d).
 
   - the parameters, sizes and offsets of lsf.h;

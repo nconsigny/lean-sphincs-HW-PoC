@@ -6,7 +6,7 @@
 //! different transactions never show the same screens). What it refuses leaves no text behind.
 //! Reassembly: on any sequence of chunks it behaves as a model that keeps the bytes in a `Vec`.
 
-use lsf_shell::{Fields, Reception, INVALID, LENGTH, MAX_TX, ORDER, PAIRS};
+use leansphincs_requests::{Fields, Reception, INVALID, LENGTH, MAX_TX, ORDER, PAIRS};
 
 struct Rng(u64);
 impl Rng {

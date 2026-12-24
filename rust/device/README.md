@@ -1,4 +1,4 @@
-# Device sessions of the Rust app (pr90, Nano S Plus)
+# Device sessions (Nano S Plus)
 
 The app first ran on a device on 2026-12-20 (`../doc/SECURITY.md`, section 6); the records are in
 `../results/device`. This directory holds what a session needs. Everything runs on the machine the device is
@@ -10,7 +10,7 @@ plugged into.
    (`../../legacy-p99r/SAFETY.md`). No passkeys, no Passwords entries, nothing you need.
 2. Firmware 1.6.x (the build pins API level 26). The loader checks and refuses otherwise.
 3. Auto-lock off or long. The device plugged in directly, no hub. Ledger Live closed.
-4. Approve the build: add the two lines `sha256sum rust/out/lsf-pr90.elf rust/out/lsf-pr90.apdu` prints to
+4. Approve the build: add the two lines `sha256sum rust/out/leansphincs.elf rust/out/leansphincs.apdu` prints to
    `APPROVED-SHA256` (file names without their directory). The loader sends nothing else.
 5. A Python with `hidapi`, `ledgerblue` and `pycryptodome` (`../../host/requirements.txt`). The loader looks
    for `.venv` in this tree, then in the `leanSPHINCS-ledger-poc` checkout next to it; or set `PY`.
@@ -78,5 +78,5 @@ device has none.
 The same steps run against the emulator, with the buttons pressed by the script:
 
 ```sh
-LSF_SESSION_EMULATOR=1 TEST_SCRIPT=../device/session.py TEST_TIMEOUT=900 rust/test.sh pr90
+LSF_SESSION_EMULATOR=1 TEST_SCRIPT=../device/session.py TEST_TIMEOUT=900 rust/test.sh app
 ```

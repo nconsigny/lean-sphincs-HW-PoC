@@ -255,19 +255,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
-name = "lsf-shell"
-version = "0.0.1"
-
-[[package]]
-name = "lsf-stand"
+name = "leansphincs"
 version = "0.9.0"
 dependencies = [
  "bindgen",
  "cc",
  "ledger_device_sdk",
- "lsf-shell",
+ "leansphincs-requests",
  "zeroize",
 ]
+
+[[package]]
+name = "leansphincs-requests"
+version = "0.0.1"
 
 [[package]]
 name = "memchr"
