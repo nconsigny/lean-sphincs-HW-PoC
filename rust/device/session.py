@@ -262,11 +262,12 @@ def hybrid(dev, out_dir):
         return t
 
     shown = ('the review ("Review operation of your account") shows Account 0x1d14..f211, Send 1.5 ETH, '
-             'To 0x0062..42c5, Max fees 0.0053 ETH, Chain ID 31337, Nonce 0, Signed by "ECDSA + leanSPHINCS", '
+             'To 0x0062..42c5, Max fees 0.0053 ETH, Chain ID 31337, Nonce 0, Signed by "leanSPHINCS & ECDSA", '
              "then Signature")
     # A rejection first.
     send()
-    dev.user(shown + ': check them, then go to "Reject transaction" and press both buttons', "Reject transaction")
+    dev.user('REJECT this first review: go to "Reject transaction" and press both buttons. On the way, check that '
+             + shown, "Reject transaction")
     answer = dev.recv(240)
     if answer != (b"", 0x6985):
         raise Stop("the rejection was not answered 6985: " + ("no answer" if answer is None else f"{answer[1]:04X}"))
@@ -359,7 +360,7 @@ def life(dev, out_dir, config=None):
         if early is not None:
             record(what, answered_early=f"{early[1]:04X}")
             raise Stop(f"request {number} ({what}) was answered {early[1]:04X} before any review")
-        signed_by = "leanSPHINCS" if alone else "ECDSA + leanSPHINCS"
+        signed_by = "leanSPHINCS" if alone else "leanSPHINCS & ECDSA"
         dev.user(f"review {number} of {len(steps)} ({what}). Check these lines, then sign:\n      "
                  + "\n      ".join(line.replace("=", ": ", 1) for line in shown + ["Signed by=" + signed_by]),
                  "Sign transaction")
