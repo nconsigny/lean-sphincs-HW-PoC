@@ -1,5 +1,8 @@
 # leanSPHINCS: a post-quantum signer for Ethereum on Ledger devices
 
+> **The app now lives in [nconsigny/app-leansphincs](https://github.com/nconsigny/app-leansphincs): review that one.** It
+> is Rust, but for the Keccak assembly. The app in this repository is an older version, 0.9.0, with its signing engine in C.
+
 A Ledger app that signs with [leanSPHINCS](https://github.com/ethereum/lean-sphincs), a hash-based signature that a
 quantum computer is not known to break. It signs for a [lean-account](https://github.com/kassandraoftroy/lean-account),
 by leanSPHINCS alone or together with an ECDSA secp256k1 key, in one review.
@@ -7,9 +10,8 @@ by leanSPHINCS alone or together with an ECDSA secp256k1 key, in one review.
 > **Unaudited research code, not approved by Ledger.** Any crash of an unsigned app may wipe a device
 > ([legacy-p99r/SAFETY.md](legacy-p99r/SAFETY.md)). Load it only on a device set up with a throwaway recovery phrase.
 
-**The app to review is in [nconsigny/app-leansphincs](https://github.com/nconsigny/app-leansphincs)**: the app alone, with
-its tests and its documents. This repository is where it was developed. It keeps the device scripts, the records of the
-device sessions, and a build with an older revision of the scheme (`app-144`) for the test network hegota-devnet-0.
+This repository is where the app was developed. It keeps the device scripts, the records of the device sessions, and a
+build with an older revision of the scheme (`app-144`) for the test network hegota-devnet-0.
 
 The app as developed here is in [`rust/`](rust/README.md): a Rust application (screens, parsing, event loop) around a
 signing engine in C and Thumb-2 assembly.
