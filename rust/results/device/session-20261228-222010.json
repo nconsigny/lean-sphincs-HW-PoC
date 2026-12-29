@@ -1,0 +1,31 @@
+{
+ "started": "2026-12-28 22:20:10",
+ "steps": [
+  {
+   "step": "first contact",
+   "version": "000b00",
+   "name": "leanSPHINCS",
+   "state": 0,
+   "count": 0,
+   "lifetime": 130687,
+   "released": 0,
+   "flags": 49,
+   "progress": 0
+  },
+  {
+   "step": "key creation",
+   "seconds": 110.9
+  },
+  {
+   "step": "keys",
+   "public_key": "ed8ccd311b87eb46baed967fd1e4f2f820944204e98a629d4aaab93f834dce2bcbec4a61070a17f5",
+   "ecdsa_owner": "0xea3b8a33539caecef5d6d727a72e033a9e325c44",
+   "counter": 0
+  }
+ ],
+ "app": [
+  "leanSPHINCS",
+  "0.11.0"
+ ],
+ "stopped": "KeyboardInterrupt: "
+}

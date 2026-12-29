@@ -31,7 +31,7 @@ $PY rust/device/session.py               # about 15 minutes; asks before each th
 
 | Step | What it shows |
 |---|---|
-| First contact, six refusals | The app answers as in the emulator |
+| First contact, eight refusals | The app answers as in the emulator |
 | Key creation, with consent | Whether production firmware honours the master string "leanSPHINCS seed" and the path (refusal `B00C` if not); how long key generation takes |
 | The public key on the screen | The screen and the host agree |
 | A signature approved at once | A full signature after the approval: its time; the signature verifies under the device's key with the upstream reference |
@@ -48,6 +48,19 @@ Results go to `rust/results/device/session-<time>.json`. If the session stops it
 **At the first abnormal sign** (a USB error or a timeout where an answer was due, the Ledger logo or a reboot,
 a PIN prompt you did not cause, "Booting n%", a frozen screen): stop, send nothing more, do not rerun, write
 down what the screen shows.
+
+`session.py` speaks to app-leansphincs 0.12.0, whose commands name an account: 0, or the one given with `--account`. For an
+app before that version, use the `session.py` of the commit that came with it.
+
+## Two accounts
+
+```sh
+$PY rust/device/session.py --accounts 1  # about 10 minutes; the keys of accounts 0 and 1 in one app
+```
+
+It creates the keys that are missing, signs with account 1, account 0 and account 1 again, and checks after each signature
+that only that account's counter moved; then the same after a power cycle. It also measures how long the app takes to go
+from one key to another and to find that an account has none.
 
 ## The lean-account sessions
 
