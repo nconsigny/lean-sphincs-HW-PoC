@@ -36,7 +36,7 @@ ref.keccak256 = lambda data: keccak.new(digest_bits=256, data=data).digest()
 ref.shake256 = lambda data, n: hashlib.shake_256(data).digest(n)
 
 APP, CLA, LIFETIME = "leanSPHINCS", 0xE0, 130687
-VERSIONS = (bytes([0, 12, 0]),)  # app-leansphincs. (The versions before have no accounts: their session.py is in git)
+VERSIONS = (bytes([0, 12, 0]), bytes([0, 13, 0]))  # app-leansphincs. (Before: no accounts; their session.py is in git)
 CHUNKS = (ref.SIG + 239) // 240
 OUT = HERE.parent / "results" / "device"
 STOPPED = OUT / "SESSION-STOPPED"
@@ -261,7 +261,7 @@ def hybrid(dev, out_dir):
     v, name, i = call(dev, 3), call(dev, 4), info(dev)
     record("first contact", version=v.hex(), name=name.decode(), **i)
     if v not in VERSIONS or name != APP.encode() or i["flags"] != 0x31:
-        raise Stop("this is not the app 0.12.0 with its countermeasures (flags 31)")
+        raise Stop("this is not the app 0.12.0 or 0.13.0 with its countermeasures (flags 31)")
     if i["state"] == 0:
         create(dev)
         i = info(dev)
@@ -363,7 +363,7 @@ def life(dev, out_dir, config=None):
     v, name, i = call(dev, 3), call(dev, 4), info(dev)
     record("first contact", version=v.hex(), name=name.decode(), **i)
     if v not in VERSIONS or name != APP.encode() or i["flags"] != 0x31:
-        raise Stop("this is not the app 0.12.0 with its countermeasures (flags 31)")
+        raise Stop("this is not the app 0.12.0 or 0.13.0 with its countermeasures (flags 31)")
     if i["state"] == 0:
         create(dev)
         i = info(dev)
@@ -414,7 +414,7 @@ def accounts(dev, other):
     v, name = call(dev, 3), call(dev, 4)
     record("first contact", version=v.hex(), name=name.decode())
     if v not in VERSIONS or name != APP.encode():
-        raise Stop("this is not the app 0.12.0")
+        raise Stop("this is not the app 0.12.0 or 0.13.0")
     both = (ACCOUNT, other)
     owners = [call(dev, 11, data=number(account)) for account in both]
     if owners[0] == owners[1]:
@@ -470,7 +470,7 @@ def session(dev, signatures):
     v, name, i = call(dev, 3), call(dev, 4), info(dev)
     record("first contact", version=v.hex(), name=name.decode(), **i)
     if v not in VERSIONS or name != APP.encode() or i["lifetime"] != LIFETIME or i["flags"] != 0x31:
-        raise Stop("this is not the app 0.12.0 with its countermeasures (flags 31)")
+        raise Stop("this is not the app 0.12.0 or 0.13.0 with its countermeasures (flags 31)")
     # 2. Refusals that need no key.
     for ins, p1, p2, data, sw in ((7, 0, 0, b"", 0x6D00), (3, 1, 0, b"", 0x6A86), (3, 0, 0, b"\0", 0x6A87),
                                   (6, 1, 0, b"\1", 0x6A86), (6, 0, 0, bytes(40), 0x6A80), (8, 0, 0, b"", 0xB008), (10, 0, 0, b"", 0x6A87),

@@ -49,8 +49,8 @@ Results go to `rust/results/device/session-<time>.json`. If the session stops it
 a PIN prompt you did not cause, "Booting n%", a frozen screen): stop, send nothing more, do not rerun, write
 down what the screen shows.
 
-`session.py` speaks to app-leansphincs 0.12.0, whose commands name an account: 0, or the one given with `--account`. For an
-app before that version, use the `session.py` of the commit that came with it.
+`session.py` speaks to app-leansphincs 0.12.0 and 0.13.0, whose commands name an account: 0, or the one given with
+`--account`. For an app before 0.12.0, use the `session.py` of the commit that came with it.
 
 ## Two accounts
 
